@@ -1,0 +1,643 @@
+(function () {
+  'use strict';
+
+  var NS = window.__DUOCRYPT__;
+  if (!NS || !NS.data || !NS.utils) {
+    throw new Error('config.js and prng-utils.js must load before data-cards.js');
+  }
+
+  // 1. 升級卡池（Phase 2.6 防膨脹收斂：每級 +6%~8%，上限 Lv.5）
+  var UPGRADE_CARDS = {
+    atk_up: {
+      id: 'atk_up',
+      name: '鋒刃鍛造',
+      maxLevel: 5,
+      role: null,
+      tag: '輸出',
+      desc: '全攻擊傷害 +7% / 級（加算）',
+      perLevel: { dmgPct: 0.07 }
+    },
+    atk_speed: {
+      id: 'atk_speed',
+      name: '疾風節奏',
+      maxLevel: 5,
+      role: null,
+      tag: '攻速',
+      desc: '普攻連段速度 +7% / 級',
+      perLevel: { atkSpeedPct: 0.07 }
+    },
+    charge_fast: {
+      id: 'charge_fast',
+      name: '瞬蓄心流',
+      maxLevel: 5,
+      role: null,
+      tag: '蓄力',
+      desc: '蓄力／詠唱速度 +8% / 級',
+      perLevel: { chargeSpeedPct: 0.08 }
+    },
+    charge_step: {
+      id: 'charge_step',
+      name: '靈步蓄勢',
+      maxLevel: 5,
+      role: null,
+      tag: '手感',
+      desc: '蓄力期間移速倍率 +0.05 / 級',
+      perLevel: { chargeMoveBonus: 0.05 }
+    },
+    ranged_reload_mag: {
+      id: 'ranged_reload_mag',
+      name: '快速裝填與擴容',
+      maxLevel: 5,
+      role: 'ranged',
+      tag: '遠程專用',
+      desc: '裝填時間 -8% / 級、彈匣上限 +14% / 級',
+      perLevel: { reloadCdrPct: 0.08, magCapPct: 0.14 }
+    },
+    dodge_crit: {
+      id: 'dodge_crit',
+      name: '幻影反擊',
+      maxLevel: 5,
+      role: null,
+      tag: '暴擊',
+      desc: '閃避後下次攻擊必暴，暴傷 +8% / 級',
+      perLevel: { postDodgeCritDmg: 0.08 }
+    },
+    poise_breaker: {
+      id: 'poise_breaker',
+      name: '碎岩衝擊',
+      maxLevel: 5,
+      role: null,
+      tag: '削韌',
+      desc: '全攻擊削韌效率 +8% / 級',
+      perLevel: { poisePct: 0.08 }
+    },
+    potion_flow: {
+      id: 'potion_flow',
+      name: '靈泉汲取',
+      maxLevel: 5,
+      role: null,
+      tag: '續航',
+      desc: '藥水擊殺充能效率 +12% / 級',
+      perLevel: { potionChargePct: 0.12 }
+    },
+    revive_haste: {
+      id: 'revive_haste',
+      name: '雙契急援',
+      maxLevel: 5,
+      role: null,
+      tag: '合作',
+      desc: '拉起倒地隊友速度 +12% / 級',
+      perLevel: { reviveSpeedPct: 0.12 }
+    },
+    skill_haste: {
+      id: 'skill_haste',
+      name: '秘紋循環',
+      maxLevel: 5,
+      role: null,
+      tag: '冷卻',
+      desc: '技能 1 / 2 冷卻縮短 6% / 級',
+      perLevel: { cdrPct: 0.06 }
+    },
+    vitality_up: {
+      id: 'vitality_up',
+      name: '堅毅體魄',
+      maxLevel: 5,
+      role: null,
+      tag: '生存',
+      desc: '最大生命值 +7% / 級',
+      perLevel: { hpPct: 0.07 }
+    }
+  };
+
+  // 2. 通關卡池（方案 A：聚焦機制質變、手感、冷卻、元素與雙人聯動，大幅收斂純增傷倍率）
+  var STAGE_CARDS = {
+    shield_reflect: {
+      id: 'shield_reflect',
+      name: '晨曦反震',
+      rarity: 'rare',
+      weaponId: 'melee_shield',
+      tag: '劍盾專屬',
+      desc: '聖盾削韌 +18%，壁壘領域額外 +55 護盾，減傷 +5%',
+      mods: { poisePct: 0.18, shieldBonus: 55, dmgReduction: 0.05 }
+    },
+    shield_bastion_nova: {
+      id: 'shield_bastion_nova',
+      name: '破盾震爆',
+      rarity: 'epic',
+      weaponId: 'melee_shield',
+      tag: '劍盾專屬',
+      desc: '蓄力衝鋒速度 +15%，舉盾衝擊波傷害 +14%（加算）',
+      mods: { chargeSpeedPct: 0.15, chargeDmgPct: 0.14 }
+    },
+    gs_lava_crack: {
+      id: 'gs_lava_crack',
+      name: '熾焰裂痕',
+      rarity: 'rare',
+      weaponId: 'melee_greatsword',
+      tag: '大劍專屬',
+      desc: '145° 裂地重劈附加 3.5 秒燃燒，蓄力傷害 +12%（加算）',
+      mods: { chargeDmgPct: 0.12, bonusBurnSec: 3.5 }
+    },
+    gs_titan_poise: {
+      id: 'gs_titan_poise',
+      name: '泰坦斷鋼',
+      rarity: 'epic',
+      weaponId: 'melee_greatsword',
+      tag: '大劍專屬',
+      desc: '削韌 +22%，蓄力速度 +14%，減傷 +6%',
+      mods: { poisePct: 0.22, chargeSpeedPct: 0.14, dmgReduction: 0.06 }
+    },
+    db_crimson_reap: {
+      id: 'db_crimson_reap',
+      name: '血影連閃',
+      rarity: 'rare',
+      weaponId: 'melee_dualblade',
+      tag: '雙劍專屬',
+      desc: '暴擊率 +10%，普攻攻速 +14%',
+      mods: { critChance: 0.10, atkSpeedPct: 0.14 }
+    },
+    db_phantom_surge: {
+      id: 'db_phantom_surge',
+      name: '殘影追襲',
+      rarity: 'epic',
+      weaponId: 'melee_dualblade',
+      tag: '雙劍專屬',
+      desc: '閃避冷卻 -24%，移動速度 +10%，全傷害 +10%（加算）',
+      mods: { dodgeCdrPct: 0.24, moveSpeedPct: 0.10, dmgPct: 0.10 }
+    },
+    lb_pierce_amp: {
+      id: 'lb_pierce_amp',
+      name: '貫星增幅',
+      rarity: 'rare',
+      weaponId: 'ranged_longbow',
+      tag: '長弓專屬',
+      desc: '蓄力速度 +14%，蓄力傷害 +14%（加算），暴擊率 +8%',
+      mods: { chargeSpeedPct: 0.14, chargeDmgPct: 0.14, critChance: 0.08 }
+    },
+    lb_starfall_echo: {
+      id: 'lb_starfall_echo',
+      name: '星輝餘震',
+      rarity: 'epic',
+      weaponId: 'ranged_longbow',
+      tag: '長弓專屬',
+      desc: '技能冷卻 -18%，裝填速度 +15%，全傷害 +10%（加算）',
+      mods: { cdrPct: 0.18, reloadCdrPct: 0.15, dmgPct: 0.10 }
+    },
+    cb_twin_gears: {
+      id: 'cb_twin_gears',
+      name: '機巧齒輪',
+      rarity: 'rare',
+      weaponId: 'ranged_crossbow',
+      tag: '連弩專屬',
+      desc: '攻速 +15%，裝填時間 -16%，彈匣上限 +20%',
+      mods: { atkSpeedPct: 0.15, reloadCdrPct: 0.16, magCapPct: 0.20 }
+    },
+    cb_explosive_bolts: {
+      id: 'cb_explosive_bolts',
+      name: '爆裂弩矢',
+      rarity: 'epic',
+      weaponId: 'ranged_crossbow',
+      tag: '連弩專屬',
+      desc: '彈幕削韌 +22%，命中附加燃燒，全傷害 +10%（加算）',
+      mods: { poisePct: 0.22, bonusBurnSec: 2.5, dmgPct: 0.10 }
+    },
+    mb_ricochet_surge: {
+      id: 'mb_ricochet_surge',
+      name: '秘能彈射增幅',
+      rarity: 'rare',
+      weaponId: 'ranged_magicbow',
+      tag: '魔弓專屬',
+      desc: '蓄力彈射能量箭額外 +2 次彈射，彈射與蓄力傷害 +14%（加算）',
+      mods: { bonusBounces: 2, chargeDmgPct: 0.14 }
+    },
+    mb_vortex_singularity: {
+      id: 'mb_vortex_singularity',
+      name: '奇點引力漩渦',
+      rarity: 'rare',
+      weaponId: 'ranged_magicbow',
+      tag: '魔弓專屬',
+      desc: '能量漩渦半徑 +25%、吸力 +30%、持續時間 +1.0 秒',
+      mods: { vortexRadiusPct: 0.25, vortexPullPct: 0.30, vortexDurationBonus: 1.0 }
+    },
+    mb_storm_conduit: {
+      id: 'mb_storm_conduit',
+      name: '高壓連鎖導雷',
+      rarity: 'epic',
+      weaponId: 'ranged_magicbow',
+      tag: '魔弓專屬',
+      desc: '易傷連鎖閃電跳數 +2，電擊易傷倍率提升至 +45%，技能冷卻 -12%',
+      mods: { chainJumpsBonus: 2, shockVulnBonus: 0.15, cdrPct: 0.12 }
+    },
+    mb_solo_nova: {
+      id: 'mb_solo_nova',
+      name: '單體聚能核爆',
+      rarity: 'epic',
+      weaponId: 'ranged_magicbow',
+      tag: '魔弓專屬',
+      desc: '單體保底聚能爆破每次剩餘彈射倍率再 +15%，全攻擊削韌 +20%',
+      mods: { soloBounceBonusPct: 0.15, poisePct: 0.20 }
+    },
+    elem_ember_brand: {
+      id: 'elem_ember_brand',
+      name: '餘燼烙印',
+      rarity: 'rare',
+      weaponId: null,
+      tag: '元素連鎖',
+      desc: '重擊與技能附加 3.5 秒燃燒，全傷害 +6%（加算）',
+      mods: { bonusBurnSec: 3.5, dmgPct: 0.06 }
+    },
+    elem_frost_bind: {
+      id: 'elem_frost_bind',
+      name: '霜霧遲緩',
+      rarity: 'rare',
+      weaponId: null,
+      tag: '元素控制',
+      desc: '命中附加 2.8 秒減速，技能冷卻 -10%',
+      mods: { bonusSlowSec: 2.8, cdrPct: 0.10 }
+    },
+    duo_resonance: {
+      id: 'duo_resonance',
+      name: '雙契共鳴',
+      rarity: 'rare',
+      weaponId: null,
+      tag: '雙人祝福',
+      desc: '雙人同場全傷害 +9%（加算）、移動速度 +10%',
+      mods: { dmgPct: 0.09, moveSpeedPct: 0.10 }
+    },
+    duo_aegis_pact: {
+      id: 'duo_aegis_pact',
+      name: '同契庇佑',
+      rarity: 'epic',
+      weaponId: null,
+      tag: '雙人祝福',
+      desc: '最大生命 +40，進房獲得 50 點護盾，救援加速 +20%',
+      mods: { flatHp: 40, roomStartShield: 50, reviveSpeedPct: 0.20 }
+    },
+    legend_void_edge: {
+      id: 'legend_void_edge',
+      name: '虛空裂界刃',
+      rarity: 'legendary',
+      weaponId: null,
+      tag: '傳說質變',
+      desc: '全傷害 +15%（加算）、暴擊率 +12%、削韌 +22%',
+      mods: { dmgPct: 0.15, critChance: 0.12, poisePct: 0.22 }
+    },
+    legend_eternal_spark: {
+      id: 'legend_eternal_spark',
+      name: '永恆星火契印',
+      rarity: 'legendary',
+      weaponId: null,
+      tag: '傳說質變',
+      desc: '技能冷卻 -20%、蓄力速度 +18%、藥水充能 +30%',
+      mods: { cdrPct: 0.20, chargeSpeedPct: 0.18, potionChargePct: 0.30 }
+    }
+  };
+
+  // 3. 通用遺物池（上限 6 格；增傷改入加算池並適度收斂）
+  var RELICS = {
+    relic_iron_pendant: {
+      id: 'relic_iron_pendant',
+      name: '鐵衛吊墜',
+      rarity: 'rare',
+      price: 75,
+      salvageGold: 35,
+      desc: '最大生命 +40，減傷 +7%',
+      mods: { flatHp: 40, dmgReduction: 0.07 }
+    },
+    relic_whetstone: {
+      id: 'relic_whetstone',
+      name: '秘銀磨刀石',
+      rarity: 'rare',
+      price: 80,
+      salvageGold: 38,
+      desc: '全傷害 +9%（加算），暴擊率 +6%',
+      mods: { dmgPct: 0.09, critChance: 0.06 }
+    },
+    relic_wind_anklet: {
+      id: 'relic_wind_anklet',
+      name: '疾行腳環',
+      rarity: 'rare',
+      price: 70,
+      salvageGold: 32,
+      desc: '移動速度 +12%，閃避冷卻 -15%',
+      mods: { moveSpeedPct: 0.12, dodgeCdrPct: 0.15 }
+    },
+    relic_poise_gauntlet: {
+      id: 'relic_poise_gauntlet',
+      name: '震岳護手',
+      rarity: 'epic',
+      price: 105,
+      salvageGold: 50,
+      desc: '全攻擊削韌 +20%，全傷害 +6%（加算）',
+      mods: { poisePct: 0.20, dmgPct: 0.06 }
+    },
+    relic_crimson_flask: {
+      id: 'relic_crimson_flask',
+      name: '猩紅聖瓶',
+      rarity: 'epic',
+      price: 95,
+      salvageGold: 45,
+      desc: '藥水充能效率 +28%，喝藥額外獲 35 點護盾',
+      mods: { potionChargePct: 0.28, potionShield: 35 }
+    },
+    relic_gold_compass: {
+      id: 'relic_gold_compass',
+      name: '貪婪羅盤',
+      rarity: 'rare',
+      price: 85,
+      salvageGold: 42,
+      desc: '擊殺金幣獲取 +30%，免費重骰 +1',
+      mods: { goldPct: 0.30, bonusFreeReroll: 1 }
+    },
+    relic_chrono_lens: {
+      id: 'relic_chrono_lens',
+      name: '時砂鏡片',
+      rarity: 'epic',
+      price: 110,
+      salvageGold: 52,
+      desc: '技能冷卻 -15%，蓄力速度 +12%',
+      mods: { cdrPct: 0.15, chargeSpeedPct: 0.12 }
+    },
+    relic_pact_ring: {
+      id: 'relic_pact_ring',
+      name: '雙生誓約戒',
+      rarity: 'epic',
+      price: 100,
+      salvageGold: 48,
+      desc: '救援速度 +35%，全傷害 +8%（加算）',
+      mods: { reviveSpeedPct: 0.35, dmgPct: 0.08 }
+    },
+    boss_mist_heart: {
+      id: 'boss_mist_heart',
+      name: '古樹靈核（Ch1 傳說）',
+      rarity: 'legendary',
+      bossExclusive: true,
+      chapterId: 'ch1_mist',
+      price: 180,
+      salvageGold: 90,
+      desc: '最大生命 +65、全傷害 +14%（加算）、破韌回復 12% 生命',
+      mods: { flatHp: 65, dmgPct: 0.14, healOnPoiseBreakPct: 0.12 }
+    },
+    boss_forge_core: {
+      id: 'boss_forge_core',
+      name: '熔核重鎧（Ch2 預留）',
+      rarity: 'legendary',
+      bossExclusive: true,
+      chapterId: 'ch2_forge',
+      price: 180,
+      salvageGold: 90,
+      desc: '減傷 +12%、蓄力傷害 +18%（加算）',
+      mods: { dmgReduction: 0.12, chargeDmgPct: 0.18 }
+    },
+    boss_void_crown: {
+      id: 'boss_void_crown',
+      name: '雙契虛空冠（Ch3 預留）',
+      rarity: 'legendary',
+      bossExclusive: true,
+      chapterId: 'ch3_void',
+      price: 200,
+      salvageGold: 100,
+      desc: '暴擊率 +15%、技能冷卻 -20%',
+      mods: { critChance: 0.15, cdrPct: 0.20 }
+    }
+  };
+
+  var RANDOM_EVENTS = [
+    {
+      id: 'mist_altar',
+      title: '迷霧古祭壇',
+      desc: '青綠霧氣環繞著古老石碑，碑面刻著雙人契印。觸碰祭壇可能驚動潛伏的遺跡守衛。',
+      choices: [
+        {
+          id: 'offer_blood',
+          label: '獻祭 20% 生命，祈求遺跡遺物',
+          hint: '立即獲得 1 件隨機遺物；70% 機率觸發伏擊戰（額外經驗＋金幣）',
+          hpCostPct: 0.20,
+          rewardRelic: true,
+          goldDelta: 30,
+          xpBonus: 70,
+          ambushChance: 0.70
+        },
+        {
+          id: 'pry_gems',
+          label: '撬取碑座金幣與結晶',
+          hint: '獲得 75 金幣；65% 機率觸發伏擊戰',
+          hpCostPct: 0,
+          rewardRelic: false,
+          goldDelta: 75,
+          xpBonus: 55,
+          ambushChance: 0.65
+        },
+        {
+          id: 'meditate',
+          label: '在霧泉邊短暫調息',
+          hint: '回復 35% 生命並補充 1 格藥水（無伏擊）',
+          healPct: 0.35,
+          potionAdd: 1,
+          xpBonus: 35,
+          ambushChance: 0
+        }
+      ]
+    },
+    {
+      id: 'cursed_cache',
+      title: '藤蔓封鎖的軍械箱',
+      desc: '殘破石柱下埋藏著上古探索隊的物資箱，周圍毒霧隱隱躁動。',
+      choices: [
+        {
+          id: 'force_open',
+          label: '強行斬開藤蔓取寶',
+          hint: '獲得 90 金幣與 1 張額外升級卡次數；75% 機率觸發伏擊戰',
+          goldDelta: 90,
+          extraUpgradeDraft: 1,
+          xpBonus: 75,
+          ambushChance: 0.75
+        },
+        {
+          id: 'salvage_safe',
+          label: '謹慎回收外層補給',
+          hint: '獲得 45 金幣並補滿藥水；30% 機率觸發伏擊戰',
+          goldDelta: 45,
+          potionAdd: 2,
+          xpBonus: 45,
+          ambushChance: 0.30
+        }
+      ]
+    }
+  ];
+
+  var CHAPTER_RARITY_WEIGHTS = [
+    { rare: 72, epic: 24, legendary: 4 },
+    { rare: 36, epic: 50, legendary: 14 },
+    { rare: 0, epic: 62, legendary: 38 }
+  ];
+
+  function getRerollGoldCost(rerollCount) {
+    var base = NS.config.REROLL_BASE_COST || 35;
+    var step = NS.config.REROLL_STEP_COST || 20;
+    return base + Math.max(0, rerollCount | 0) * step;
+  }
+
+  function rollUpgradeChoices(ownedMap, count, actorRole) {
+    var owned = ownedMap || {};
+    var pool = [];
+    var keys = Object.keys(UPGRADE_CARDS);
+    for (var i = 0; i < keys.length; i++) {
+      var card = UPGRADE_CARDS[keys[i]];
+      if (card.role && actorRole && card.role !== actorRole) continue;
+      if (card.role && !actorRole) continue;
+      var lv = owned[card.id] || 0;
+      if (lv < card.maxLevel) pool.push(card);
+    }
+    var shuffled = NS.utils.prngShuffle(pool);
+    return shuffled.slice(0, count || 3).map(function (c) {
+      var curLv = owned[c.id] || 0;
+      return {
+        id: c.id,
+        kind: 'upgrade',
+        name: c.name,
+        tag: c.tag,
+        desc: c.desc,
+        currentLevel: curLv,
+        nextLevel: curLv + 1,
+        maxLevel: c.maxLevel
+      };
+    });
+  }
+
+  function rollStageChoices(chapterIdx, weaponId, ownedList, count, rarityBoostPct) {
+    var owned = ownedList || [];
+    var weights = CHAPTER_RARITY_WEIGHTS[NS.utils.clamp(chapterIdx || 0, 0, 2)];
+    var rBoost = Math.max(0, Number(rarityBoostPct) || 0);
+    var candidates = [];
+    var keys = Object.keys(STAGE_CARDS);
+    for (var i = 0; i < keys.length; i++) {
+      var card = STAGE_CARDS[keys[i]];
+      if (owned.indexOf(card.id) !== -1) continue;
+      if (card.weaponId && card.weaponId !== weaponId) continue;
+      candidates.push(card);
+    }
+
+    var picked = [];
+    var remain = candidates.slice();
+    var targetCount = Math.min(count || 3, remain.length);
+    for (var p = 0; p < targetCount; p++) {
+      var chosen = NS.utils.prngWeightedPick(remain, function (item) {
+        var rWeight = weights[item.rarity] || 10;
+        if (rBoost > 0 && (item.rarity === 'epic' || item.rarity === 'legendary')) {
+          rWeight *= (1 + rBoost * 1.4);
+        }
+        var branchBoost = item.weaponId === weaponId ? 2.6 : 1.0;
+        return rWeight * branchBoost;
+      });
+      if (!chosen) break;
+      picked.push({
+        id: chosen.id,
+        kind: 'stage',
+        name: chosen.name,
+        rarity: chosen.rarity,
+        tag: chosen.tag,
+        desc: chosen.desc,
+        weaponId: chosen.weaponId
+      });
+      remain = remain.filter(function (x) { return x.id !== chosen.id; });
+    }
+    return picked;
+  }
+
+  function rollRelic(opts) {
+    var o = opts || {};
+    var exclude = o.excludeIds || [];
+    var rBoost = Math.max(0, Number(o.rarityBoostPct) || 0);
+    var pool = [];
+    var keys = Object.keys(RELICS);
+    for (var i = 0; i < keys.length; i++) {
+      var r = RELICS[keys[i]];
+      if (r.bossExclusive && !o.allowBoss) continue;
+      if (exclude.indexOf(r.id) !== -1) continue;
+      pool.push(r);
+    }
+    if (!pool.length) {
+      for (var j = 0; j < keys.length; j++) {
+        if (!RELICS[keys[j]].bossExclusive) pool.push(RELICS[keys[j]]);
+      }
+    }
+    if (rBoost > 0 && pool.length > 1) {
+      return NS.utils.prngWeightedPick(pool, function (item) {
+        return item.rarity === 'epic' || item.rarity === 'legendary' ? (1 + rBoost * 1.5) : 1.0;
+      });
+    }
+    return NS.utils.prngPick(pool);
+  }
+
+  function rollShopStock(chapterIdx, weaponId, ownedRelics, ownedStageCards, opts) {
+    var o = opts || {};
+    var disc = NS.utils.clamp(Number(o.discountPct) || 0, 0, 0.35);
+    var rBoost = Math.max(0, Number(o.rarityBoostPct) || 0);
+    function applyDisc(basePrice) {
+      return Math.max(15, Math.round(basePrice * (1 - disc)));
+    }
+    var stock = [];
+    var usedRelicIds = (ownedRelics || []).slice();
+    for (var i = 0; i < 3; i++) {
+      var relic = rollRelic({ excludeIds: usedRelicIds, allowBoss: false, rarityBoostPct: rBoost });
+      if (relic) {
+        usedRelicIds.push(relic.id);
+        stock.push({
+          type: 'relic',
+          id: relic.id,
+          name: relic.name,
+          rarity: relic.rarity,
+          desc: relic.desc,
+          price: applyDisc(relic.price),
+          origPrice: relic.price,
+          sold: false
+        });
+      }
+    }
+    var cardChoices = rollStageChoices(chapterIdx, weaponId, ownedStageCards, 1, rBoost);
+    if (cardChoices.length > 0) {
+      var sc = cardChoices[0];
+      var baseCardPrice = sc.rarity === 'legendary' ? 135 : (sc.rarity === 'epic' ? 95 : 65);
+      stock.push({
+        type: 'stage_card',
+        id: sc.id,
+        name: sc.name,
+        rarity: sc.rarity,
+        desc: sc.desc,
+        price: applyDisc(baseCardPrice),
+        origPrice: baseCardPrice,
+        sold: false
+      });
+    }
+    stock.push({
+      type: 'service_heal',
+      id: 'shop_heal_potion',
+      name: '秘泉修補（回血 50% ＋ 滿藥水）',
+      rarity: 'common',
+      desc: '立即回復 50% 最大生命並將藥水充能補滿',
+      price: applyDisc(45),
+      origPrice: 45,
+      sold: false
+    });
+    return stock;
+  }
+
+  function rollRandomEvent() {
+    var ev = NS.utils.prngPick(RANDOM_EVENTS);
+    return ev || RANDOM_EVENTS[0];
+  }
+
+  NS.data.cards = {
+    upgradeCards: UPGRADE_CARDS,
+    stageCards: STAGE_CARDS,
+    relics: RELICS,
+    events: RANDOM_EVENTS,
+    getRerollGoldCost: getRerollGoldCost,
+    rollUpgradeChoices: rollUpgradeChoices,
+    rollStageChoices: rollStageChoices,
+    rollRelic: rollRelic,
+    rollShopStock: rollShopStock,
+    rollRandomEvent: rollRandomEvent
+  };
+})();

@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0f141e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>地城雙契 DuoCrypt</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f141e'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%23f5c542' stroke-width='4'/%3E%3Cpath d='M32 14 L43 39 L32 33 L21 39 Z' fill='%23ff6b1a'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css?v=0.3.9">
+  <script>
+    (function () {
+      'use strict';
+      var NS = window.__DUOCRYPT__ = window.__DUOCRYPT__ || {};
+      var threeStatus = 'loading';
+      var threeError = '';
+      var threeWaiters = [];
+      var fallbackInjected = false;
+
+      function flushThreeWaiters() {
+        while (threeWaiters.length > 0) {
+          var cb = threeWaiters.shift();
+          try { cb(threeStatus === 'ready', threeError); } catch (_e) {}
+        }
+      }
+
+      NS._whenThreeReady = function (cb) {
+        if (window.THREE) threeStatus = 'ready';
+        if (threeStatus === 'ready' || threeStatus === 'failed') {
+          cb(threeStatus === 'ready', threeError);
+          return;
+        }
+        threeWaiters.push(cb);
+      };
+
+      NS._showBootError = function (title, detail) {
+        var overlay = document.getElementById('boot-error-overlay');
+        var titleEl = document.getElementById('boot-error-title');
+        var detailEl = document.getElementById('boot-error-detail');
+        if (titleEl) titleEl.textContent = title || '開機或執行期發生錯誤';
+        if (detailEl) detailEl.textContent = String(detail || '未知錯誤');
+        if (overlay) {
+          overlay.style.display = 'flex';
+          overlay.style.position = 'fixed';
+          overlay.style.inset = '0';
+          overlay.style.backgroundColor = 'rgba(16,8,12,0.96)';
+          overlay.style.color = '#fee2e2';
+          overlay.style.zIndex = '9999';
+          overlay.classList.add('is-visible');
+        }
+      };
+
+      function injectLocalThreeFallback() {
+        if (fallbackInjected) return;
+        fallbackInjected = true;
+        var s = document.createElement('script');
+        s.id = 'three-fallback-script';
+        s.src = 'vendor/three.min.js';
+        s.addEventListener('load', function () {
+          threeStatus = window.THREE ? 'ready' : 'failed';
+          if (threeStatus !== 'ready') threeError = 'vendor/three.min.js 已載入但未定義 window.THREE';
+          flushThreeWaiters();
+        });
+        s.addEventListener('error', function () {
+          threeStatus = 'failed';
+          threeError = '無法載入 CDN 與本機備援 vendor/three.min.js';
+          flushThreeWaiters();
+        });
+        (document.head || document.documentElement).appendChild(s);
+      }
+
+      window.addEventListener('error', function (ev) {
+        var target = ev && ev.target;
+        if (target && target.tagName === 'SCRIPT') {
+          if (target.id === 'three-cdn-script') {
+            injectLocalThreeFallback();
+            return;
+          }
+          if (target.id === 'three-fallback-script') return;
+          NS._showBootError('腳本載入失敗', '檔案缺失或網路受阻：\n' + (target.src || target.id || 'unknown script'));
+          return;
+        }
+        var msg = (ev && ev.message) || 'Uncaught Error';
+        var loc = ev && ev.filename ? ('\n@ ' + ev.filename + ':' + ev.lineno + ':' + ev.colno) : '';
+        var stack = (ev && ev.error && ev.error.stack) ? ('\n\n' + ev.error.stack) : '';
+        NS._showBootError('執行期例外攔截', msg + loc + stack);
+      }, true);
+
+      window.addEventListener('unhandledrejection', function (ev) {
+        var reason = ev && ev.reason;
+        var text = (reason && reason.stack) ? reason.stack : String(reason || 'Unhandled Promise Rejection');
+        NS._showBootError('未處理的非同步例外', text);
+      });
+
+      document.addEventListener('DOMContentLoaded', function () {
+        var reloadBtn = document.getElementById('boot-reload-btn');
+        if (reloadBtn) {
+          reloadBtn.addEventListener('click', function () { window.location.reload(); });
+        }
+        if (window.THREE && threeStatus !== 'ready') {
+          threeStatus = 'ready';
+          flushThreeWaiters();
+        }
+      });
+    })();
+  </script>
+</head>
+<body>
+  <div id="canvas-wrap" aria-label="地城雙契 3D 舞台"></div>
+  <div id="vignette-overlay" aria-hidden="true"></div>
+
+  <div id="floating-layer">
+    <div id="dummy-hud">
+      <div class="dc-dummy-head">
+        <span id="dummy-name">試招木樁</span>
+        <span id="dummy-hp-val">1200/1200</span>
+      </div>
+      <div class="dc-bar-track"><div id="dummy-hp-fill"></div></div>
+      <div class="dc-bar-track is-poise"><div id="dummy-poise-fill"></div></div>
+      <div id="dummy-status">韌性 140/140</div>
+    </div>
+    <div id="partner-overhead-hud" aria-label="隊友頭頂血條">
+      <div id="partner-oh-status">AI</div>
+      <div class="dc-oh-track">
+        <div id="partner-oh-hp-fill"></div>
+        <div id="partner-oh-shield-fill"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="boss-hud">
+    <div class="dc-boss-head">
+      <span id="boss-name">遠古樹靈守衛</span>
+      <span id="boss-hp-val">1173 / 1173</span>
+    </div>
+    <div class="dc-bar-track"><div id="boss-hp-fill"></div></div>
+    <div class="dc-bar-track is-poise"><div id="boss-poise-fill"></div></div>
+    <div id="boss-status">韌性 240/240</div>
+  </div>
+
+  <div id="partner-edge" aria-label="隊友方位指示">
+    <span id="partner-edge-arrow">&#10148;</span>
+    <span id="partner-edge-text">隊友</span>
+    <span class="dc-mini-bar"><span id="partner-edge-hp"></span></span>
+  </div>
+
+  <header id="hud-top">
+    <div class="dc-topleft-group">
+      <button type="button" id="btn-build-stub" class="dc-top-btn is-loadout" title="配裝一覽與 6 格遺物 (Tab)">配裝</button>
+      <div id="partner-mini" class="dc-hud-card dc-partner-card" aria-label="隊友即時狀態">
+        <div class="dc-partner-head">
+          <span id="partner-mini-text">AI 長弓專精</span>
+          <span id="partner-mode-badge">自由</span>
+        </div>
+        <div class="dc-partner-track">
+          <div id="partner-hp-fill"></div>
+          <div id="partner-shield-fill"></div>
+          <span id="partner-hp-text">220 / 220</span>
+        </div>
+      </div>
+      <div id="hud-wave-pill" class="dc-wave-pill">
+        <span id="hud-wave-text">苔石前庭 1/3</span>
+      </div>
+    </div>
+
+    <div class="dc-top-actions">
+      <button type="button" id="btn-start-run" class="dc-top-btn is-launch">出戰</button>
+      <button type="button" id="btn-retreat" class="dc-top-btn is-danger dc-hidden">撤退</button>
+      <button type="button" id="btn-customize" class="dc-top-btn is-accent">外觀</button>
+      <button type="button" id="btn-test-dmg" class="dc-top-btn" title="扣除 30% HP 以測試藥水">-30%</button>
+      <button type="button" id="btn-fps-toggle" class="dc-top-btn" title="畫面幀率：60 FPS（流暢） / 點擊切換 30 FPS 省電">60FPS</button>
+      <button type="button" id="btn-mute" class="dc-top-btn">音效</button>
+      <button type="button" id="btn-fullscreen" class="dc-top-btn">全螢幕</button>
+    </div>
+  </header>
+
+  <div id="stage1-hint">點按連段 · 長按 0.25s 蓄力破韌 · Space 閃避 · F 切換 AI · Tab 配裝</div>
+
+  <nav id="lobby-meta-bar" aria-label="大廳局外成長、雙人連線與存檔入口">
+    <button type="button" id="btn-meta-talent" class="dc-lobby-btn is-talent">天賦</button>
+    <button type="button" id="btn-meta-ach" class="dc-lobby-btn is-ach">成就外觀</button>
+    <button type="button" id="btn-meta-coop" class="dc-lobby-btn is-coop">雙人連線</button>
+    <button type="button" id="btn-meta-cloud" class="dc-lobby-btn is-cloud">雲端存檔</button>
+    <span id="lobby-ver-tag" class="dc-ver-tag">v0.3.9</span>
+  </nav>
+
+  <div id="coop-status-banner" role="status" aria-live="polite"></div>
+  <div id="levelup-banner" role="status" aria-live="polite"></div>
+  <button type="button" id="btn-room-interact" class="dc-interact-btn" aria-label="場景互動"></button>
+
+  <div id="noncombat-bar">
+    <span id="noncombat-label">非戰鬥整備</span>
+    <button type="button" id="btn-open-relics" class="dc-top-btn">遺物</button>
+    <button type="button" id="btn-ready" class="dc-top-btn is-launch">準備完成</button>
+  </div>
+
+  <div id="touch-left-zone" aria-label="虛擬移動搖桿區">
+    <div id="joy-base">
+      <div id="joy-dir-arc"></div>
+      <div id="joy-knob"></div>
+    </div>
+  </div>
+
+  <section id="hud-bottom-center" class="dc-hud-card" aria-label="玩家核心狀態列">
+    <div class="dc-bc-meta">
+      <span id="hud-lv-text" class="dc-lv-badge">Lv.1</span>
+      <span id="hud-weapon-title">劍盾專精</span>
+      <span id="hud-gold-text" class="dc-gold-val">0G</span>
+    </div>
+    <div class="dc-hp-track">
+      <div id="hud-hp-fill"></div>
+      <div id="hud-shield-fill"></div>
+      <div id="hud-hp-text">270 / 270</div>
+    </div>
+    <div class="dc-xp-track" aria-label="經驗值進度">
+      <div id="hud-xp-fill"></div>
+    </div>
+  </section>
+
+  <button type="button" id="btn-ai-toggle" class="dc-act-btn dc-ai-btn" title="切換 AI 隊友模式 (F)">
+    <span id="ai-mode-label">自由</span>
+    <span class="dc-key-hint">F</span>
+  </button>
+
+  <div id="hud-bottom-right" aria-label="戰鬥動作控制區">
+    <button type="button" id="btn-potion" class="dc-act-btn" title="POE 充能藥水 (R)">
+      <span class="dc-potion-inner">
+        <span>藥 <strong id="potion-count">1</strong></span>
+        <span class="dc-key-hint">R</span>
+      </span>
+    </button>
+    <button type="button" id="btn-skill2" class="dc-act-btn" title="武器戰術大招 (E)">
+      <span id="skill2-label">壁壘</span>
+      <span class="dc-key-hint">E</span>
+      <span id="skill2-cd" class="dc-cd-overlay"></span>
+    </button>
+    <button type="button" id="btn-skill1" class="dc-act-btn" title="武器核心技 (Q)">
+      <span id="skill1-label">震擊</span>
+      <span class="dc-key-hint">Q</span>
+      <span id="skill1-cd" class="dc-cd-overlay"></span>
+    </button>
+    <button type="button" id="btn-dodge" class="dc-act-btn" title="閃避翻滾 / 取消蓄力 (Space)">
+      <span>閃避</span>
+      <span class="dc-key-hint">Space</span>
+      <span id="dodge-cd" class="dc-cd-overlay"></span>
+    </button>
+    <div id="hud-ammo-wrap" aria-label="遠程彈匣與裝填狀態">
+      <span id="hud-ammo-text">彈藥 6/6</span>
+      <span class="dc-ammo-track"><span id="hud-ammo-fill"></span></span>
+    </div>
+    <div id="hud-ammo-arc" aria-hidden="true"></div>
+    <button type="button" id="btn-attack" class="dc-act-btn" title="點按連段 / 長按 0.25s 蓄力">
+      <div id="hud-charge-bar"><div id="hud-charge-fill"></div></div>
+      <span>普攻</span>
+      <span class="dc-key-hint">長按</span>
+    </button>
+  </div>
+
+  <aside id="build-drawer" aria-label="配裝與 6 格遺物抽屜">
+    <div class="dc-drawer-head">
+      <h2>配裝一覽與 6 格遺物</h2>
+      <button type="button" id="btn-close-build" class="dc-top-btn">關閉</button>
+    </div>
+    <div id="build-body"></div>
+  </aside>
+
+  <aside id="customize-drawer" aria-label="大廳外觀與武器切換">
+    <div class="dc-drawer-head">
+      <h2>營火大廳 · 角色與 6 大武器</h2>
+      <button type="button" id="btn-close-customize" class="dc-top-btn">關閉</button>
+    </div>
+
+    <div class="dc-section-label">角色底模</div>
+    <div id="gender-group" class="dc-row-wrap"></div>
+
+    <div class="dc-section-label">髮色</div>
+    <div id="hair-group" class="dc-row-wrap"></div>
+
+    <div class="dc-section-label">服裝主色</div>
+    <div id="outfit-group" class="dc-row-wrap"></div>
+
+    <div class="dc-section-label">6 大武器分支（大廳試招；難度 I 出戰以初始武器開局）</div>
+    <div id="weapon-group" class="dc-weapon-grid"></div>
+
+    <div class="dc-vol-row">
+      <label for="vol-slider">主音量</label>
+      <input id="vol-slider" type="range" min="0" max="100" value="72">
+    </div>
+  </aside>
+
+  <div id="run-modal" role="dialog" aria-modal="true" aria-label="地城互動視窗">
+    <div id="run-modal-card" class="dc-modal-card">
+      <div class="dc-modal-head">
+        <h2 id="run-modal-title">地城視窗</h2>
+        <div id="run-modal-sub" class="dc-run-modal-sub"></div>
+      </div>
+      <div id="run-modal-lock" class="dc-draft-lock-bar">
+        <span id="run-modal-lock-text">選卡保護中…</span>
+        <span class="dc-lock-track"><span id="run-modal-lock-fill" class="dc-lock-fill"></span></span>
+      </div>
+      <div id="run-modal-body"></div>
+      <div id="run-modal-footer" class="dc-modal-footer"></div>
+    </div>
+  </div>
+
+  <div id="meta-modal" role="dialog" aria-modal="true" aria-label="大廳天賦、成就外觀與雲端存檔">
+    <div class="dc-modal-card dc-meta-card">
+      <div class="dc-modal-head">
+        <h2 id="meta-modal-title">大廳系統</h2>
+        <div id="meta-modal-sub" class="dc-meta-head-sub"></div>
+      </div>
+      <div id="meta-modal-tabs" class="dc-meta-tabs"></div>
+      <div id="meta-modal-body"></div>
+      <div id="meta-modal-footer" class="dc-modal-footer"></div>
+    </div>
+  </div>
+
+  <section id="debug-panel" aria-label="本機開發除錯與快速切關">
+    <pre id="debug-stats">FPS: --</pre>
+    <div id="debug-scene-bar" class="dc-debug-scene-bar" aria-label="本機一鍵切換 8 大場景">
+      <button type="button" class="dc-scene-chip" data-scene="lobby">大廳</button>
+      <button type="button" class="dc-scene-chip" data-scene="ch1_moss_courtyard">1苔石</button>
+      <button type="button" class="dc-scene-chip" data-scene="ch1_shadow_path">2幽林</button>
+      <button type="button" class="dc-scene-chip" data-scene="ch1_spirit_altar">3靈火</button>
+      <button type="button" class="dc-scene-chip" data-scene="ch1_ancient_spring">4幽泉</button>
+      <button type="button" class="dc-scene-chip" data-scene="ch1_merchant_camp">5商店</button>
+      <button type="button" class="dc-scene-chip" data-scene="ch1_shelter_fire">6篝火</button>
+      <button type="button" class="dc-scene-chip" data-scene="ch1_treant_sanctum">7古樹</button>
+    </div>
+    <div class="dc-debug-controls">
+      <select id="debug-weapon-select" aria-label="Debug 武器切換"></select>
+      <button type="button" id="debug-collider-btn">碰撞框: 關</button>
+      <button type="button" id="debug-spawnmobs-btn">刷測試怪</button>
+      <button type="button" id="debug-god-btn">無敵: 關</button>
+      <button type="button" id="debug-lvup-btn">強制升等</button>
+      <button type="button" id="debug-gold-btn">+200G/遺物</button>
+      <button type="button" id="debug-selfdmg-btn">扣血 30%</button>
+      <button type="button" id="debug-reset-btn">回大廳</button>
+      <select id="debug-jump-select" aria-label="跳轉第一章 7 種場景變體">
+        <option value="ch1_moss_courtyard">1. 苔石前庭（普通前段）</option>
+        <option value="ch1_shadow_path">2. 幽林古道（普通中後段）</option>
+        <option value="ch1_spirit_altar">3. 巨石靈火祭壇（菁英）</option>
+        <option value="ch1_ancient_spring">4. 秘境古碑幽泉（事件）</option>
+        <option value="ch1_merchant_camp">5. 行商篷車營位（商店）</option>
+        <option value="ch1_shelter_fire">6. 遺跡避風篝火（營地）</option>
+        <option value="ch1_treant_sanctum">7. 古樹聖心圓壇（Boss）</option>
+      </select>
+      <button type="button" id="debug-jump-btn">跳轉房間</button>
+    </div>
+  </section>
+
+  <div id="dc-toast"></div>
+
+  <div id="smoke-overlay" role="dialog" aria-modal="true" aria-label="Smoke Test 健檢報告">
+    <div class="dc-smoke-card">
+      <div id="smoke-status" class="dc-smoke-badge">RUNNING</div>
+      <pre id="smoke-body"></pre>
+      <button type="button" id="smoke-close-btn" class="dc-top-btn is-accent">關閉並進入大廳</button>
+    </div>
+  </div>
+
+  <div id="ctx-lost-banner">WebGL 內容暫時遺失，正在自動復原畫面...</div>
+
+  <div id="boot-error-overlay" role="alertdialog" aria-modal="true">
+    <div class="dc-err-card">
+      <h1 id="boot-error-title">開機診斷攔截</h1>
+      <pre id="boot-error-detail"></pre>
+      <button type="button" id="boot-reload-btn">重新載入</button>
+    </div>
+  </div>
+
+  <!-- Three.js r149 UMD (CDN primary; capture-phase listener falls back to vendor/three.min.js) -->
+  <script id="three-cdn-script" src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
+  <!-- Local-Pinned Official Supabase JS v2 UMD (zero external CDN, zero unsafe-eval) -->
+  <script src="vendor/supabase.min.js?v=0.3.9"></script>
+  <!-- DuoCrypt Zero-Build Ordered Scripts (Spec Section 2 Contract v0.3.9) -->
+  <script src="js/config.js?v=0.3.9"></script>
+  <script src="js/prng-utils.js?v=0.3.9"></script>
+  <script src="js/data-weapons.js?v=0.3.9"></script>
+  <script src="js/data-cards.js?v=0.3.9"></script>
+  <script src="js/data-chapters.js?v=0.3.9"></script>
+  <script src="js/data-meta.js?v=0.3.9"></script>
+  <script src="js/engine-save.js?v=0.3.9"></script>
+  <script src="js/engine-rig.js?v=0.3.9"></script>
+  <script src="js/engine-audio.js?v=0.3.9"></script>
+  <script src="js/engine-net.js?v=0.3.9"></script>
+  <script src="js/engine-combat.js?v=0.3.9"></script>
+  <script src="js/engine-ai.js?v=0.3.9"></script>
+  <script src="js/engine-camera.js?v=0.3.9"></script>
+  <script src="js/engine-ui.js?v=0.3.9"></script>
+  <script src="js/engine-boot.js?v=0.3.9"></script>
+</body>
+</html>

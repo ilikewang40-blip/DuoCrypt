@@ -1,0 +1,15 @@
+# Local verification screenshots & temporary audit scripts (never push to GitHub / Vercel)
+_verify_shots/
+.vercel/
+verify_*.ps1
+verify_*.py
+find_*.ps1
+serve_preview.ps1
+smoke_*.html
+smoke_*.err
+audit*.html
+audit*.err
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
