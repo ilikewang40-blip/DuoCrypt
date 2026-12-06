@@ -6,7 +6,7 @@
     throw new Error('config.js and prng-utils.js must load before data-cards.js');
   }
 
-  // 1. 升級卡池（Phase 2.6 防膨脹收斂：每級 +6%~8%，上限 Lv.5）
+  // 1. 升級卡池（Phase 3C 防膨脹再收斂：純數值單級 +5%~6%，拉高流派通關卡與 L2/L3 天賦實戰比重）
   var UPGRADE_CARDS = {
     atk_up: {
       id: 'atk_up',
@@ -14,8 +14,8 @@
       maxLevel: 5,
       role: null,
       tag: '輸出',
-      desc: '全攻擊傷害 +7% / 級（加算）',
-      perLevel: { dmgPct: 0.07 }
+      desc: '全攻擊傷害 +5% / 級（加算）',
+      perLevel: { dmgPct: 0.05 }
     },
     atk_speed: {
       id: 'atk_speed',
@@ -23,8 +23,8 @@
       maxLevel: 5,
       role: null,
       tag: '攻速',
-      desc: '普攻連段速度 +7% / 級',
-      perLevel: { atkSpeedPct: 0.07 }
+      desc: '普攻連段速度 +6% / 級',
+      perLevel: { atkSpeedPct: 0.06 }
     },
     charge_fast: {
       id: 'charge_fast',
@@ -104,8 +104,8 @@
       maxLevel: 5,
       role: null,
       tag: '生存',
-      desc: '最大生命值 +7% / 級',
-      perLevel: { hpPct: 0.07 }
+      desc: '最大生命值 +6% / 級',
+      perLevel: { hpPct: 0.06 }
     }
   };
 
@@ -367,9 +367,50 @@
       desc: '救援速度 +35%，全傷害 +8%（加算）',
       mods: { reviveSpeedPct: 0.35, dmgPct: 0.08 }
     },
+    // Phase 4A: 4 件第二章熔岩主題遺物（第二章商店／菁英／Boss 權重加成）
+    obsidian_hearth: {
+      id: 'obsidian_hearth',
+      name: '黑曜爐心',
+      rarity: 'epic',
+      chapterTheme: 'ch2_forge',
+      price: 108,
+      salvageGold: 52,
+      desc: '對灼燒或破防敵人 +22% 加算增傷；敵人破韌時引爆熔岩震波',
+      mods: { dmgVsBurnOrBrokenPct: 0.22, poiseBreakLavaNovaDmg: 95 }
+    },
+    forged_counter_bracer: {
+      id: 'forged_counter_bracer',
+      name: '鍛鐵反震護腕',
+      rarity: 'rare',
+      chapterTheme: 'ch2_forge',
+      price: 82,
+      salvageGold: 40,
+      desc: '受擊或格擋獲 10% 最大生命護盾（冷卻 8s）並對周身 3.2m 反彈火傷',
+      mods: { counterShieldPct: 0.10, counterShieldCd: 8.0, counterFireReflectDmg: 48, counterFireReflectRadius: 3.2 }
+    },
+    ember_whetstone: {
+      id: 'ember_whetstone',
+      name: '餘燼淬刃石',
+      rarity: 'rare',
+      chapterTheme: 'ch2_forge',
+      price: 84,
+      salvageGold: 40,
+      desc: '蓄力攻擊與技能 E 附加灼燒，削韌效率 +20%',
+      mods: { poisePct: 0.20, emberChargeSkillBurnSec: 3.5 }
+    },
+    molten_striders: {
+      id: 'molten_striders',
+      name: '熔核急行靴',
+      rarity: 'common',
+      chapterTheme: 'ch2_forge',
+      price: 62,
+      salvageGold: 30,
+      desc: '閃避後 2.5s 移速 +18%、攻速 +12%；熔岩噴口與熔池傷害 -35%',
+      mods: { postDodgeHasteSec: 2.5, postDodgeMovePct: 0.18, postDodgeAtkSpdPct: 0.12, lavaHazardDrPct: 0.35 }
+    },
     boss_mist_heart: {
       id: 'boss_mist_heart',
-      name: '古樹靈核（Ch1 傳說）',
+      name: '古樹靈核',
       rarity: 'legendary',
       bossExclusive: true,
       chapterId: 'ch1_mist',
@@ -380,18 +421,18 @@
     },
     boss_forge_core: {
       id: 'boss_forge_core',
-      name: '熔核重鎧（Ch2 預留）',
+      name: '熔核重鎧',
       rarity: 'legendary',
       bossExclusive: true,
       chapterId: 'ch2_forge',
       price: 180,
       salvageGold: 90,
-      desc: '減傷 +12%、蓄力傷害 +18%（加算）',
-      mods: { dmgReduction: 0.12, chargeDmgPct: 0.18 }
+      desc: '減傷 +12%、蓄力傷害 +18%（加算）、熔岩減傷 +20%',
+      mods: { dmgReduction: 0.12, chargeDmgPct: 0.18, lavaHazardDrPct: 0.20 }
     },
     boss_void_crown: {
       id: 'boss_void_crown',
-      name: '雙契虛空冠（Ch3 預留）',
+      name: '雙契虛空冠',
       rarity: 'legendary',
       bossExclusive: true,
       chapterId: 'ch3_void',
@@ -461,6 +502,49 @@
           potionAdd: 2,
           xpBonus: 45,
           ambushChance: 0.30
+        }
+      ]
+    }
+  ];
+
+  var CH2_RANDOM_EVENTS = [
+    {
+      id: 'forge_stele',
+      title: '古鍛神鑄碑',
+      desc: '熾熱熔金在黑曜石碑縫隙間流淌，碑銘記載著失落的爐心淬火古法。觸動機關可能引來工坊衛兵巡查。',
+      choices: [
+        {
+          id: 'forge_temper',
+          label: '淬火換傷：獻出 18% 生命強化鍛刃',
+          hint: '獲得 1 次額外升級卡＋60 金幣；無伏擊',
+          hpCostPct: 0.18,
+          goldDelta: 60,
+          extraUpgradeDraft: 1,
+          xpBonus: 75,
+          ambushChance: 0
+        },
+        {
+          id: 'forge_reforge',
+          label: '重鍛換遺物：以熔爐銘文鑄造遺物',
+          hint: '立即獲得 1 件熔岩主題遺物；65% 機率觸發伏擊戰',
+          hpCostPct: 0.12,
+          rewardRelic: true,
+          preferChapterTheme: 'ch2_forge',
+          goldDelta: 35,
+          xpBonus: 80,
+          ambushChance: 0.65
+        },
+        {
+          id: 'forge_trial',
+          label: '試煉伏擊戰：喚醒鑄碑守衛',
+          hint: '必定觸發高報酬伏擊戰（110 金幣＋隨機遺物＋滿藥水）',
+          hpCostPct: 0,
+          rewardRelic: true,
+          preferChapterTheme: 'ch2_forge',
+          goldDelta: 110,
+          potionAdd: 2,
+          xpBonus: 95,
+          ambushChance: 1.0
         }
       ]
     }
@@ -549,6 +633,7 @@
     var o = opts || {};
     var exclude = o.excludeIds || [];
     var rBoost = Math.max(0, Number(o.rarityBoostPct) || 0);
+    var themeChapter = o.chapterId || (o.chapterIdx === 1 ? 'ch2_forge' : '');
     var pool = [];
     var keys = Object.keys(RELICS);
     for (var i = 0; i < keys.length; i++) {
@@ -562,9 +647,11 @@
         if (!RELICS[keys[j]].bossExclusive) pool.push(RELICS[keys[j]]);
       }
     }
-    if (rBoost > 0 && pool.length > 1) {
+    if (pool.length > 1 && (rBoost > 0 || themeChapter)) {
       return NS.utils.prngWeightedPick(pool, function (item) {
-        return item.rarity === 'epic' || item.rarity === 'legendary' ? (1 + rBoost * 1.5) : 1.0;
+        var w = (rBoost > 0 && (item.rarity === 'epic' || item.rarity === 'legendary')) ? (1 + rBoost * 1.5) : 1.0;
+        if (themeChapter && item.chapterTheme === themeChapter) w *= 3.2;
+        return w;
       });
     }
     return NS.utils.prngPick(pool);
@@ -574,26 +661,48 @@
     var o = opts || {};
     var disc = NS.utils.clamp(Number(o.discountPct) || 0, 0, 0.35);
     var rBoost = Math.max(0, Number(o.rarityBoostPct) || 0);
+    var themeCh = o.chapterId || (chapterIdx === 1 ? 'ch2_forge' : '');
     function applyDisc(basePrice) {
       return Math.max(15, Math.round(basePrice * (1 - disc)));
     }
     var stock = [];
     var usedRelicIds = (ownedRelics || []).slice();
-    for (var i = 0; i < 3; i++) {
-      var relic = rollRelic({ excludeIds: usedRelicIds, allowBoss: false, rarityBoostPct: rBoost });
-      if (relic) {
-        usedRelicIds.push(relic.id);
-        stock.push({
-          type: 'relic',
-          id: relic.id,
-          name: relic.name,
-          rarity: relic.rarity,
-          desc: relic.desc,
-          price: applyDisc(relic.price),
-          origPrice: relic.price,
-          sold: false
-        });
+    // Chapter 2 shop guarantees at least 1 unowned Molten Forge relic when available
+    if (themeCh === 'ch2_forge') {
+      var ch2Keys = ['obsidian_hearth', 'forged_counter_bracer', 'ember_whetstone', 'molten_striders'];
+      var availCh2 = ch2Keys.filter(function (k) { return usedRelicIds.indexOf(k) === -1 && RELICS[k]; });
+      if (availCh2.length > 0) {
+        var featuredId = NS.utils.prngPick(availCh2);
+        var fRelic = RELICS[featuredId];
+        if (fRelic) {
+          usedRelicIds.push(fRelic.id);
+          stock.push({
+            type: 'relic',
+            id: fRelic.id,
+            name: fRelic.name,
+            rarity: fRelic.rarity,
+            desc: fRelic.desc,
+            price: applyDisc(fRelic.price),
+            origPrice: fRelic.price,
+            sold: false
+          });
+        }
       }
+    }
+    while (stock.length < 3) {
+      var relic = rollRelic({ excludeIds: usedRelicIds, allowBoss: false, rarityBoostPct: rBoost, chapterIdx: chapterIdx, chapterId: themeCh });
+      if (!relic) break;
+      usedRelicIds.push(relic.id);
+      stock.push({
+        type: 'relic',
+        id: relic.id,
+        name: relic.name,
+        rarity: relic.rarity,
+        desc: relic.desc,
+        price: applyDisc(relic.price),
+        origPrice: relic.price,
+        sold: false
+      });
     }
     var cardChoices = rollStageChoices(chapterIdx, weaponId, ownedStageCards, 1, rBoost);
     if (cardChoices.length > 0) {
@@ -613,7 +722,7 @@
     stock.push({
       type: 'service_heal',
       id: 'shop_heal_potion',
-      name: '秘泉修補（回血 50% ＋ 滿藥水）',
+      name: themeCh === 'ch2_forge' ? '淬火修補（回血 50% ＋ 滿藥水）' : '秘泉修補（回血 50% ＋ 滿藥水）',
       rarity: 'common',
       desc: '立即回復 50% 最大生命並將藥水充能補滿',
       price: applyDisc(45),
@@ -623,7 +732,11 @@
     return stock;
   }
 
-  function rollRandomEvent() {
+  function rollRandomEvent(chapterId) {
+    if (chapterId === 'ch2_forge' && CH2_RANDOM_EVENTS.length > 0) {
+      var ev2 = NS.utils.prngPick(CH2_RANDOM_EVENTS);
+      return ev2 || CH2_RANDOM_EVENTS[0];
+    }
     var ev = NS.utils.prngPick(RANDOM_EVENTS);
     return ev || RANDOM_EVENTS[0];
   }
@@ -632,7 +745,9 @@
     upgradeCards: UPGRADE_CARDS,
     stageCards: STAGE_CARDS,
     relics: RELICS,
+    ch2RelicIds: ['obsidian_hearth', 'forged_counter_bracer', 'ember_whetstone', 'molten_striders'],
     events: RANDOM_EVENTS,
+    ch2Events: CH2_RANDOM_EVENTS,
     getRerollGoldCost: getRerollGoldCost,
     rollUpgradeChoices: rollUpgradeChoices,
     rollStageChoices: rollStageChoices,

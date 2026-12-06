@@ -299,6 +299,10 @@
     var p = NS.state.player;
     var cos = (NS.state.meta && NS.state.meta.cosmetics) || {};
     var disp = getLocalHandle();
+    var meta = NS.state.meta || {};
+    var equippedSkinForWep = (NS.engine.save && NS.engine.save.getEquippedSkinForWeapon)
+      ? NS.engine.save.getEquippedSkinForWeapon(p ? p.weaponId : 'melee_shield', meta)
+      : (meta.equippedSkin || cos.equippedSkin || 'skin_default');
     return {
       clientId: _selfClientId,
       joinedAt: _joinedAt,
@@ -309,8 +313,11 @@
       gender: cos.gender || 'male',
       hairColor: cos.hairColor || '#3b2f2f',
       outfitColor: cos.outfitColor || '#2d5a88',
-      skinId: (NS.state.meta && NS.state.meta.equippedSkin) || cos.equippedSkin || 'skin_default',
+      skinId: equippedSkinForWep,
+      weaponAuraEnabled: !!(meta.weaponAuraUnlocked && meta.weaponAuraEnabled),
       weaponId: p ? p.weaponId : 'melee_shield',
+      unlockedChapter: Math.max(1, Math.min(3, (meta.unlockedChapter | 0) || 1)),
+      unlockedDifficulty: Math.max(1, Math.min(3, (meta.unlockedDifficulty | 0) || 1)),
       ready: !!NS.state.coop.selfReady,
       activity: getLocalActivityLabel()
     };
@@ -678,6 +685,12 @@
     coop.peerHandle = sanitizePeerName(prof.displayName || prof.handle || coop.peerHandle);
     coop.peerReady = !!prof.ready;
     coop.peerActivity = prof.activity || '待機中';
+    if (prof.unlockedChapter !== undefined) {
+      coop.peerUnlockedChapter = Math.max(1, Math.min(3, (prof.unlockedChapter | 0) || 1));
+    }
+    if (prof.unlockedDifficulty !== undefined) {
+      coop.peerUnlockedDifficulty = Math.max(1, Math.min(3, (prof.unlockedDifficulty | 0) || 1));
+    }
     if (prof.clientId && (prof.slot === 'P1' || prof.slot === 'P2')) {
       _registeredSlots[prof.slot] = prof.clientId;
     }
@@ -699,7 +712,8 @@
         partner.rig.setGender(prof.gender === 'female' ? 'female' : 'male');
         partner.rig.applyWeaponAndSkin(partner.weaponId, prof.skinId || 'skin_default', {
           hairColor: prof.hairColor || '#d8dee9',
-          outfitColor: prof.outfitColor || '#2f6f4e'
+          outfitColor: prof.outfitColor || '#2f6f4e',
+          weaponAuraEnabled: !!prof.weaponAuraEnabled
         });
       }
     }
@@ -1242,6 +1256,8 @@
       peerAiTakeover: false,
       peerHandle: '',
       peerActivity: '待機中',
+      peerUnlockedChapter: 1,
+      peerUnlockedDifficulty: 1,
       peerReady: false,
       selfReady: false,
       peerDisconnectedSec: 0,
@@ -1673,7 +1689,8 @@
       a.spectating ? 1 : 0,
       a.name || '無名旅人',
       q(a.bleedTimer || 0),
-      q(a.reviveProgress || 0)
+      q(a.reviveProgress || 0),
+      q(a.moltenBurnTimer || 0)
     ];
   }
 
@@ -1721,7 +1738,16 @@
         e.defId || (e.isDummy ? 'training_dummy' : ''),
         e.isDummy ? 1 : 0,
         q(e.vx || 0),
-        q(e.vz || 0)
+        q(e.vz || 0),
+        (e.poiseArmorActive && e.stunTimer <= 0) ? 1 : 0,
+        e.isTotem ? 1 : 0,
+        q(e.channelTimer || 0),
+        q(e.channelDuration || 0),
+        Math.round(e.interruptPoise || 0),
+        Math.round(e.interruptMaxPoise || 0),
+        e.phase || 1,
+        e.hammerOverheated ? 1 : 0,
+        q(e.phaseTransitionTimer || 0)
       ]);
     }
     var tgs = [];
@@ -1745,10 +1771,30 @@
       ]);
     }
 
+    var lvs = [];
+    var rawVents = NS.state.lavaVents || [];
+    for (var lvi = 0; lvi < rawVents.length; lvi++) {
+      var lv = rawVents[lvi];
+      if (!lv) continue;
+      lvs.push([
+        lv.id || ('lv_' + lvi),
+        q(lv.x),
+        q(lv.z),
+        q(lv.radius || 2.15),
+        lv.phase === 'erupt' ? 2 : (lv.phase === 'warn' ? 1 : 0),
+        q(lv.timer || 0),
+        q(lv.phaseDur || 1.0),
+        lv.trapType || 'fissure_vent',
+        q(lv.length || 0),
+        q(lv.width || 0),
+        q(lv.facing || 0)
+      ]);
+    }
+
     var p1Snap = encodeActorSnap(p1Actor);
     var p2Snap = encodeActorSnap(p2Actor);
     if (compactMode) {
-      // Phase 3B.3 Compact 10Hz STATE_SYNC: omit unchanged static room metadata & redundant h/g aliases!
+      // Phase 3B.3/4A Compact 10Hz STATE_SYNC: omit unchanged static room metadata & redundant h/g aliases!
       var compact = {
         seq: ++_txStateSeq,
         roomId: run.active ? (run.currentNodeId || 'n_start') : 'lobby',
@@ -1761,6 +1807,7 @@
         en: enemies
       };
       if (tgs.length > 0) compact.tg = tgs;
+      if (lvs.length > 0) compact.lv = lvs;
       return compact;
     }
 
@@ -1798,6 +1845,7 @@
       en: enemies
     };
     if (tgs.length > 0) full.tg = tgs;
+    if (lvs.length > 0) full.lv = lvs;
     return full;
   }
 
@@ -2062,6 +2110,82 @@
       ' | Peer(' + ctrl + '):(' + rPos + ') | Seq:M' + _lastRxMoveSeq + '/S' + _lastRxStateSeq;
   }
 
+  function getEffectiveUnlockCaps() {
+    var meta = NS.state.meta || {};
+    var coop = NS.state.coop || {};
+    var myCh = Math.max(1, Math.min(3, (meta.unlockedChapter | 0) || 1));
+    var myDiff = Math.max(1, Math.min(3, (meta.unlockedDifficulty | 0) || 1));
+    var myName = getLocalHandle();
+    var duoLive = !!(coop.connected && coop.peerPresent);
+    if (!duoLive) {
+      return {
+        maxChapter: myCh,
+        maxDifficulty: myDiff,
+        isCoopIntersection: false,
+        selfChapter: myCh,
+        selfDifficulty: myDiff,
+        peerChapter: myCh,
+        peerDifficulty: myDiff,
+        selfName: myName,
+        peerName: '',
+        chapterBlockerName: '',
+        diffBlockerName: ''
+      };
+    }
+    var peerCh = Math.max(1, Math.min(3, (coop.peerUnlockedChapter | 0) || 1));
+    var peerDiff = Math.max(1, Math.min(3, (coop.peerUnlockedDifficulty | 0) || 1));
+    var peerName = coop.peerHandle || '隊友';
+    return {
+      maxChapter: Math.min(myCh, peerCh),
+      maxDifficulty: Math.min(myDiff, peerDiff),
+      isCoopIntersection: true,
+      selfChapter: myCh,
+      selfDifficulty: myDiff,
+      peerChapter: peerCh,
+      peerDifficulty: peerDiff,
+      selfName: myName,
+      peerName: peerName,
+      chapterBlockerName: peerCh < myCh ? peerName : (myCh < peerCh ? myName : peerName),
+      diffBlockerName: peerDiff < myDiff ? peerName : (myDiff < peerDiff ? myName : peerName)
+    };
+  }
+
+  function checkUnlockAllowed(chapterNum, diffLevel, opts) {
+    var o = opts || {};
+    var chN = Math.max(1, Math.min(3, (chapterNum | 0) || 1));
+    var dN = Math.max(1, Math.min(3, (diffLevel | 0) || 1));
+    var allowDebugBypass = !!(o.allowDebugBypass && NS.config && NS.config.IS_LOCAL_DEV && NS.config.flags && NS.config.flags.debug);
+    if (allowDebugBypass) {
+      return { ok: true, reason: '', caps: getEffectiveUnlockCaps() };
+    }
+    var caps = getEffectiveUnlockCaps();
+    if (chN > caps.maxChapter) {
+      var whoCh = caps.isCoopIntersection
+        ? (caps.peerChapter < chN ? caps.peerName : caps.selfName)
+        : caps.selfName;
+      return {
+        ok: false,
+        code: 'CHAPTER_LOCKED',
+        blocker: whoCh,
+        reason: '尚待 ' + whoCh + ' 通關前置章節／難度',
+        caps: caps
+      };
+    }
+    if (dN > caps.maxDifficulty) {
+      var whoDiff = caps.isCoopIntersection
+        ? (caps.peerDifficulty < dN ? caps.peerName : caps.selfName)
+        : caps.selfName;
+      return {
+        ok: false,
+        code: 'DIFFICULTY_LOCKED',
+        blocker: whoDiff,
+        reason: '尚待 ' + whoDiff + ' 通關前置章節／難度',
+        caps: caps
+      };
+    }
+    return { ok: true, reason: '', caps: caps };
+  }
+
   function getTelemetry() {
     return Object.assign({}, _telemetry, {
       pendingReliableCount: Object.keys(_pendingReliable).length,
@@ -2122,6 +2246,8 @@
     resolveTransportKind: resolveTransportKind,
     simulateChannelStatusForTest: simulateChannelStatusForTest,
     getDebugMonitorLine: getDebugMonitorLine,
+    getEffectiveUnlockCaps: getEffectiveUnlockCaps,
+    checkUnlockAllowed: checkUnlockAllowed,
     setOnUiUpdate: setOnUiUpdate,
     getTelemetry: getTelemetry
   };

@@ -3,7 +3,7 @@
 
   var NS = window.__DUOCRYPT__ = window.__DUOCRYPT__ || {};
 
-  NS.VERSION = '0.3.9';
+  NS.VERSION = '0.4.4';
 
   // Strict local-only dev guard: public domains (e.g. Vercel) ALWAYS lock out ?debug=1 & scene jump tools!
   function detectLocalDev() {
@@ -52,10 +52,11 @@
     CHARGE_HOLD_SEC: 0.25,
     CHARGE_MOVE_SCALE: 0.2,
     POISE_STUN_SEC: 3.0,
-    POISE_VULN_MULT: 1.35,
+    POISE_VULN_MULT: 1.50,
+    POISE_ARMOR_DR: 0.35,
     POTION_MAX_CHARGES: 2,
     POTION_CHARGE_THRESHOLD: 100,
-    POTION_HEAL_RATIO: 0.45,
+    POTION_HEAL_RATIO: 0.35,
     DODGE_DURATION: 0.28,
     DODGE_INVULN_SEC: 0.24,
     DODGE_COOLDOWN: 0.85,
@@ -122,6 +123,7 @@
     SUPABASE_ANON_KEY: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVjcWN6bHhwdXhjd2F6c2Z3Z2hqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIyNTM0NTQsImV4cCI6MjEwNzgyOTQ1NH0.yH4NydV9wbjzGw_rGUFrSeGODJlUvBckUmiZFvJynU0',
     SUPABASE_PUBLISHABLE_KEY: 'sb_publishable__XTchO2omp2TcKXAR4gAFA_XFcPLGA5',
     SAVE_STORAGE_KEY: 'duocrypt_meta_save_v1',
+    SAVE_VERSION: 2,
     CLOUD_SYNC_COOLDOWN_MS: 5000,
 
     flags: parseQueryFlags()
@@ -154,29 +156,74 @@
 
   function createDefaultMetaSave() {
     return {
-      saveVersion: 1,
+      saveVersion: 2,
       playerHandle: '',
       displayName: '無名旅人',
       cloudUpdatedAt: null,
-      currencies: { dust: 0, core: 0, coin: 0 },
+      currencies: { crystal: 0, melee_seal: 0, ranged_glyph: 0 },
+      unlockedChapter: 1,
       unlockedDifficulty: 1,
       clearedChapters: { diff_1: [], diff_2: [], diff_3: [] },
+      weaponClears: {
+        melee_shield: { diff_1: [], diff_2: [], diff_3: [] },
+        melee_greatsword: { diff_1: [], diff_2: [], diff_3: [] },
+        melee_dualblade: { diff_1: [], diff_2: [], diff_3: [] },
+        ranged_longbow: { diff_1: [], diff_2: [], diff_3: [] },
+        ranged_crossbow: { diff_1: [], diff_2: [], diff_3: [] },
+        ranged_magicbow: { diff_1: [], diff_2: [], diff_3: [] }
+      },
       talents: {
-        surv_hp: 0,
-        surv_potion: 0,
-        surv_shield: 0,
-        surv_revive_invuln: 0,
-        surv_dr: 0,
-        off_atk: 0,
-        off_charge: 0,
-        off_poise: 0,
-        off_cdr: 0,
-        off_crit: 0,
-        util_gold: 0,
-        util_discount: 0,
-        util_reroll: 0,
-        util_rarity: 0,
-        util_loot: 0
+        // Common Tree (crystal)
+        com_t1_hp: 0,
+        com_t1_potion: 0,
+        com_t1_gold: 0,
+        com_t1_revive: 0,
+        com_t2_reroll: 0,
+        com_t2_discount: 0,
+        com_t2_rarity: 0,
+        com_t3_oath: 0,
+        com_t3_resonance: 0,
+        // Melee Tree (melee_seal)
+        mel_t1_atk: 0,
+        mel_t1_dr: 0,
+        mel_t1_swift: 0,
+        mel_t2_shield: 0,
+        mel_t2_greatsword: 0,
+        mel_t2_dualblade: 0,
+        mel_t3_sh_thorns: 0,
+        mel_t3_sh_aegis: 0,
+        mel_t3_gs_shatter: 0,
+        mel_t3_gs_inferno: 0,
+        mel_t3_db_vamp: 0,
+        mel_t3_db_shadow: 0,
+        // Ranged Tree (ranged_glyph)
+        rng_t1_atk: 0,
+        rng_t1_agile: 0,
+        rng_t1_cycle: 0,
+        rng_t2_longbow: 0,
+        rng_t2_crossbow: 0,
+        rng_t2_magicbow: 0,
+        rng_t3_lb_sniper: 0,
+        rng_t3_lb_starfall: 0,
+        rng_t3_cb_turret: 0,
+        rng_t3_cb_barrage: 0,
+        rng_t3_mb_vortex: 0,
+        rng_t3_mb_storm: 0
+      },
+      activeKeystones: {
+        common_t3: 'com_t3_oath',
+        melee_t2: 'mel_t2_shield',
+        melee_t3: {
+          melee_shield: 'mel_t3_sh_thorns',
+          melee_greatsword: 'mel_t3_gs_shatter',
+          melee_dualblade: 'mel_t3_db_vamp'
+        },
+        ranged_t2: 'rng_t2_longbow',
+        ranged_t3: {
+          ranged_longbow: 'rng_t3_lb_sniper',
+          ranged_crossbow: 'rng_t3_cb_turret',
+          ranged_magicbow: 'rng_t3_mb_vortex'
+        }
       },
       achievements: [],
       stats: {
@@ -192,6 +239,12 @@
         highestDiffCleared: 0
       },
       equippedSkin: 'skin_default',
+      weaponAuraUnlocked: false,
+      weaponAuraEnabled: false,
+      settings: {
+        volume: 72,
+        muted: false
+      },
       cosmetics: {
         gender: 'male',
         hairColor: '#3b2f2f',
@@ -254,7 +307,9 @@
       newAchievements: [],
       coopLoot: { player: null, partner: null },
       readyFlags: { player: false, partner: true },
-      earnedCurrencies: { dust: 0, core: 0, coin: 0 },
+      earnedCurrencies: { crystal: 0, melee_seal: 0, ranged_glyph: 0 },
+      deathDefyUsed: false,
+      resonanceTimer: 0,
       stage1HintShown: false
     };
   }
@@ -272,6 +327,10 @@
     prngStep: 0,
     meta: createDefaultMetaSave(),
     run: createEmptyRunState(),
+    lobbySelection: {
+      chapterId: 'ch1_mist',
+      difficulty: 1
+    },
     input: {
       moveX: 0,
       moveZ: 0,
@@ -298,6 +357,7 @@
     summons: [],
     vfx: [],
     hazards: [],
+    lavaVents: [],
     obstacles: [],
     telegraphs: [],
     groundRelics: [],
@@ -323,6 +383,8 @@
       peerAiTakeover: false,
       peerHandle: '',
       peerActivity: '待機中',
+      peerUnlockedChapter: 1,
+      peerUnlockedDifficulty: 1,
       peerReady: false,
       selfReady: false,
       peerDisconnectedSec: 0,

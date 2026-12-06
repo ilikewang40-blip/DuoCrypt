@@ -54,6 +54,9 @@
     crescentSlashCount: 0,
     remoteActionSyncCount: 0,
     syncedTelegraphCount: 0,
+    mortarShellCount: 0,
+    mortarShellPeakY: 0,
+    syncedMortarShellCount: 0,
     hitDirX: 0,
     hitDirZ: 1,
     projectileYaw: 0
@@ -99,16 +102,71 @@
       chainJumpsBonus: 0,
       shockVulnBonus: 0,
       soloBounceBonusPct: 0,
-      // Phase 3A Meta Talent mods
+      // Phase 3A/3C Meta Talent & Vertical 3-Tier Dual-Build mods
       potionHealPct: 0,
       runStartShield: 0,
+      roomStartShieldPct: 0,
+      deathDefyOnce: false,
+      resonancePct: 0,
+      resonanceActive: false,
       reviveInvulnSec: 0,
       startGold: 0,
       shopDiscountPct: 0,
       bonusFreeReroll: 0,
       rarityBoostPct: 0,
-      metaLootPct: 0
+      metaLootPct: 0,
+      dodgeDistPct: 0,
+      pierceBonus: 0,
+      statusProcPct: 0,
+      overdriveSecBonus: 0,
+      shieldBlockDrBonus: 0,
+      activeT2Id: null,
+      activeT3Id: null,
+      shThornsDmg: 0,
+      shThornsTauntSec: 0,
+      shWaveRadiusPct: 0,
+      shAllyShield: 0,
+      gsChargePoisePct: 0,
+      gsBreakMaxHpPct: 0,
+      gsBurnRadiusPct: 0,
+      gsInfernoLv: 0,
+      dbCritLifestealPct: 0,
+      dbBleedDps: 0,
+      dbShadowCdrSec: 0,
+      lbSniperLv: 0,
+      lbStarfallLv: 0,
+      cbTurretLv: 0,
+      cbTurretMaxCount: 1,
+      cbBarrageLv: 0,
+      cbExplosiveEvery: 0,
+      cbDodgeRestoreSec: 0,
+      mbVortexLv: 0,
+      mbVortexNovaDmg: 0,
+      mbStormLv: 0
     };
+  }
+
+  function resolvePlayerSkinForWeapon(weaponId) {
+    if (NS.engine.save && NS.engine.save.getEquippedSkinForWeapon) {
+      return NS.engine.save.getEquippedSkinForWeapon(weaponId, NS.state.meta);
+    }
+    var cos = NS.state.meta && NS.state.meta.cosmetics;
+    return (cos && cos.equippedByBranch && cos.equippedByBranch[weaponId]) || 'skin_default';
+  }
+
+  function isWeaponAuraActive() {
+    var meta = NS.state.meta;
+    return !!(meta && meta.weaponAuraUnlocked && meta.weaponAuraEnabled);
+  }
+
+  function isDuoResonanceCurrentlyActive() {
+    var p = NS.state.player;
+    var partner = NS.state.partner;
+    if (NS.state.run && NS.state.run.resonanceTimer > 0) return true;
+    if (p && partner && !p.downed && !partner.downed && !partner.spectating) {
+      return NS.utils.dist2D(p.x, p.z, partner.x, partner.z) <= 8.0;
+    }
+    return false;
   }
 
   function getMaxAmmoForActor(actor) {
@@ -127,12 +185,32 @@
     mods.dmgPct += levelBonus * (NS.config.LEVEL_UP_ATK_PCT || 0.03);
     mods.hpPct += levelBonus * (NS.config.LEVEL_UP_HP_PCT || 0.05);
 
-    // Phase 3A Meta Talent Tree Bonuses (strictly merged into EXISTING additive damage pool!)
+    // Phase 3C Vertical 3-Tier Weapon-Gated Meta Talent Bonuses (strictly merged into EXISTING additive damage pool!)
     if (actor.isPlayer && NS.data.meta && NS.data.meta.computeMetaBonuses) {
-      var metaB = NS.data.meta.computeMetaBonuses(NS.state.meta);
+      var metaB = NS.data.meta.computeMetaBonuses(NS.state.meta, actor.weaponId, {
+        resonanceActive: isDuoResonanceCurrentlyActive()
+      });
       var mKeys = Object.keys(metaB);
       for (var mi = 0; mi < mKeys.length; mi++) {
-        mods[mKeys[mi]] = (mods[mKeys[mi]] || 0) + metaB[mKeys[mi]];
+        var mk = mKeys[mi];
+        var mv = metaB[mk];
+        if (typeof mv === 'number') {
+          if (mk === 'cbTurretMaxCount') mods[mk] = Math.max(mods[mk] || 1, mv);
+          else mods[mk] = (mods[mk] || 0) + mv;
+        } else {
+          mods[mk] = mv;
+        }
+      }
+    } else if (!actor.isPlayer && NS.data.meta && NS.data.meta.computeMetaBonuses) {
+      // Common T3 Dual Resonance buffs BOTH teammates when within <= 8m or after poise/elemental combo!
+      var pMetaB = NS.data.meta.computeMetaBonuses(NS.state.meta, NS.state.player ? NS.state.player.weaponId : 'melee_shield', {
+        resonanceActive: isDuoResonanceCurrentlyActive()
+      });
+      if (pMetaB.resonanceActive && pMetaB.resonancePct > 0) {
+        mods.resonanceActive = true;
+        mods.resonancePct = pMetaB.resonancePct;
+        mods.dmgPct += pMetaB.resonancePct;
+        mods.cdrPct += pMetaB.resonancePct;
       }
     }
 
@@ -268,8 +346,10 @@
       overdriveTimer: 0,
       overdriveWasActive: false,
       overdriveAltHand: 0,
+      cbShotCounter: 0,
       lightningBuffTimer: 0,
       postDodgeCritBuff: false,
+      postDodgeShadowTimer: 0,
       downed: false,
       bleedTimer: 0,
       reviveProgress: 0,
@@ -729,8 +809,279 @@
     NS.state.summons = [];
     NS.state.vfx = [];
     NS.state.hazards = [];
+    NS.state.lavaVents = [];
     NS.state.telegraphs = [];
     NS.state.groundRelics = [];
+  }
+
+  function initRoomLavaVents(slots) {
+    NS.state.lavaVents = [];
+    if (!slots || !slots.length || !_scene || !NS.engine.rig || !NS.engine.rig.createLavaVentVisual) return;
+    var THREE = window.THREE;
+    for (var i = 0; i < slots.length; i++) {
+      var s = slots[i];
+      var tType = s.trapType || 'fissure_vent';
+      var shape = s.shape || ((tType === 'steam_jet' || tType === 'radial_channel') ? 'rect' : 'circle');
+      var vis = NS.engine.rig.createLavaVentVisual(THREE, _roomTracker, s.x, s.z, s.r || 2.15, s);
+      _scene.add(vis.group);
+      var hasGrp = (s.syncGroup !== undefined);
+      var initCd = hasGrp
+        ? (s.syncGroup === 0 ? 1.8 : 5.2)
+        : (2.4 + i * 1.35 + NS.utils.prng() * 1.1);
+      var cdDur = hasGrp ? 4.4 : (4.8 + (i % 2) * 1.1);
+      NS.state.lavaVents.push({
+        id: 'lv_' + i,
+        trapType: tType,
+        shape: shape,
+        x: s.x,
+        z: s.z,
+        radius: s.r || 2.15,
+        length: s.length || (tType === 'steam_jet' ? 9.6 : (tType === 'radial_channel' ? 8.4 : 0)),
+        width: s.width || (tType === 'steam_jet' ? 2.2 : (tType === 'radial_channel' ? 1.85 : 0)),
+        facing: s.facing || 0,
+        syncGroup: s.syncGroup,
+        phase: 'idle', // 'idle' | 'warn' | 'erupt'
+        timer: initCd,
+        phaseDur: initCd,
+        warnDur: tType === 'steam_jet' ? 1.7 : 2.0,
+        eruptDur: tType === 'steam_jet' ? 1.5 : 1.2,
+        cooldownDur: cdDur,
+        tickAccum: 0,
+        dmgPerTick: tType === 'steam_jet' ? 20 : 22,
+        visual: vis
+      });
+    }
+  }
+
+  function isActorInsideCh2Trap(v, ac) {
+    if (!v || !ac) return false;
+    if (v.shape === 'rect') {
+      var vDir = NS.utils.yawToDir(v.facing || 0);
+      var rx = ac.x - v.x;
+      var rz = ac.z - v.z;
+      var along = rx * vDir.x + rz * vDir.z;
+      var perp = Math.abs(rx * (-vDir.z) + rz * vDir.x);
+      return along >= -0.25 && along <= (v.length || 8.4) + (ac.radius || 0.5) && perp <= (v.width || 2.0) * 0.5 + (ac.radius || 0.5) * 0.65;
+    }
+    return NS.utils.dist2D(ac.x, ac.z, v.x, v.z) <= (v.radius || 2.15) + (ac.radius || 0.5) * 0.65;
+  }
+
+  function accelerateRoomLavaVents(shaveSec) {
+    var vents = NS.state.lavaVents || [];
+    for (var i = 0; i < vents.length; i++) {
+      var v = vents[i];
+      if (v && v.phase === 'idle') {
+        v.timer = Math.max(0.15, v.timer - (shaveSec || 2.0));
+      }
+    }
+  }
+
+  function spawnTemporaryLavaPool(x, z, radius, duration, dps) {
+    if (!_scene || !_roomTracker) return null;
+    var THREE = window.THREE;
+    var r = radius || 2.5;
+    var grp = new THREE.Group();
+    grp.position.set(x, 0, z);
+    var glowTex = NS.engine.rig.getSoftVfxTexture(THREE, 'vfx_soft_glow', _roomTracker);
+    var disc = new THREE.Mesh(
+      _roomTracker.getSharedGeo('lp_disc_' + Math.round(r * 10), function () { return new THREE.CircleGeometry(r, 24); }),
+      new THREE.MeshBasicMaterial({
+        map: glowTex,
+        color: 0xff5722,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      })
+    );
+    disc.rotation.x = -Math.PI * 0.5;
+    disc.position.y = 0.032;
+    var rim = new THREE.Mesh(
+      _roomTracker.getSharedGeo('lp_rim_' + Math.round(r * 10), function () { return new THREE.RingGeometry(r * 0.86, r * 1.0, 24); }),
+      new THREE.MeshBasicMaterial({
+        color: 0xffb74d,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      })
+    );
+    rim.rotation.x = -Math.PI * 0.5;
+    rim.position.y = 0.042;
+    grp.add(disc, rim);
+    _scene.add(grp);
+    _roomTracker.track(grp);
+    var hz = {
+      type: 'lava_pool',
+      playerOnly: true,
+      isLavaHazard: true,
+      x: x,
+      z: z,
+      radius: r,
+      slowFactor: 1.0,
+      dps: dps || 14,
+      ttl: duration || 4.0,
+      maxTtl: duration || 4.0,
+      mesh: grp
+    };
+    NS.state.hazards.push(hz);
+    return hz;
+  }
+
+  function spawnMortarShell(opts) {
+    if (!_scene || !_roomTracker || !opts) return null;
+    var THREE = window.THREE;
+    var sx = opts.startX !== undefined ? opts.startX : 0;
+    var sy = opts.startY !== undefined ? opts.startY : 1.9;
+    var sz = opts.startZ !== undefined ? opts.startZ : 0;
+    var tx = opts.targetX !== undefined ? opts.targetX : sx;
+    var tz = opts.targetZ !== undefined ? opts.targetZ : sz;
+    var dur = Math.max(0.25, opts.duration || 1.40);
+    var peakY = NS.utils.clamp(opts.peakY || 5.2, 3.8, 6.8);
+    var elapsed = Math.max(0, opts.elapsed || 0);
+
+    var grp = new THREE.Group();
+    var shellGeo = _roomTracker.getSharedGeo('mortar_shell_outer', function () { return new THREE.DodecahedronGeometry(0.34, 0); });
+    var shellMat = new THREE.MeshStandardMaterial({
+      color: 0x261a18,
+      emissive: 0xff4500,
+      emissiveIntensity: 0.78,
+      roughness: 0.62,
+      metalness: 0.35
+    });
+    var outerRock = new THREE.Mesh(shellGeo, shellMat);
+    grp.add(outerRock);
+
+    var coreGeo = _roomTracker.getSharedGeo('mortar_shell_core', function () { return new THREE.SphereGeometry(0.25, 10, 8); });
+    var coreMat = new THREE.MeshBasicMaterial({ color: 0xffb74d });
+    var innerCore = new THREE.Mesh(coreGeo, coreMat);
+    grp.add(innerCore);
+
+    var glowTex = NS.engine.rig && NS.engine.rig.getSoftVfxTexture
+      ? NS.engine.rig.getSoftVfxTexture(THREE, 'vfx_soft_glow', _roomTracker)
+      : null;
+    var haloMat = new THREE.SpriteMaterial({
+      map: glowTex,
+      color: 0xff6b1a,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    var halo = new THREE.Sprite(haloMat);
+    halo.scale.set(1.45, 1.45, 1);
+    grp.add(halo);
+
+    var u0 = NS.utils.clamp(elapsed / dur, 0, 1);
+    var ix = NS.utils.lerp(sx, tx, u0);
+    var iz = NS.utils.lerp(sz, tz, u0);
+    var iy = NS.utils.lerp(sy, 0.24, u0) + 4 * peakY * u0 * (1 - u0);
+    grp.position.set(ix, iy, iz);
+    _scene.add(grp);
+    _roomTracker.track(grp);
+
+    var shellRec = {
+      kind: 'mortar_shell',
+      startX: sx,
+      startY: sy,
+      startZ: sz,
+      targetX: tx,
+      targetZ: tz,
+      x: ix,
+      y: iy,
+      z: iz,
+      peakY: peakY,
+      maxPeakReached: iy,
+      flightSec: dur,
+      elapsed: elapsed,
+      timer: dur + 0.25,
+      sparkAccum: 0,
+      mesh: grp
+    };
+    NS.state.summons.push(shellRec);
+    _lastAttackAlign.mortarShellCount = (_lastAttackAlign.mortarShellCount || 0) + 1;
+    _lastAttackAlign.mortarShellPeakY = Math.max(_lastAttackAlign.mortarShellPeakY || 0, peakY);
+    return shellRec;
+  }
+
+  function stepLavaVents(dt) {
+    var vents = NS.state.lavaVents || [];
+    if (!vents.length) return;
+    var net = NS.engine.net;
+    var isAuth = !net || !net.isCoopActive() || net.isHost();
+
+    // Count active furnace_core units to accelerate Ch2 Boss arena lava vents!
+    var liveCores = 0;
+    for (var ei = 0; ei < NS.state.enemies.length; ei++) {
+      if (NS.state.enemies[ei].defId === 'furnace_core' && NS.state.enemies[ei].hp > 0) liveCores += 1;
+    }
+    var cdSpeedMult = 1.0 + liveCores * 0.45;
+
+    for (var i = 0; i < vents.length; i++) {
+      var v = vents[i];
+      if (!v) continue;
+      if (isAuth) {
+        if (v.phase === 'idle') {
+          v.timer -= dt * cdSpeedMult;
+          if (v.timer <= 0) {
+            v.phase = 'warn';
+            v.phaseDur = v.warnDur || 2.0;
+            v.timer = v.phaseDur;
+            if (v.trapType === 'steam_jet' && NS.engine.audio && NS.engine.audio.playSteamJet) {
+              NS.engine.audio.playSteamJet(true);
+            }
+            if (net && net.isCoopActive() && net.isHost() && net.pushStateSyncNow) net.pushStateSyncNow();
+          }
+        } else if (v.phase === 'warn') {
+          v.timer -= dt;
+          if (v.timer <= 0) {
+            v.phase = 'erupt';
+            v.phaseDur = v.eruptDur || 1.2;
+            v.timer = v.phaseDur;
+            v.tickAccum = 0.45; // Immediate damage check upon eruption!
+            if (v.trapType === 'steam_jet') {
+              if (NS.engine.audio && NS.engine.audio.playSteamJet) NS.engine.audio.playSteamJet(false);
+            } else {
+              if (v.shape !== 'rect') {
+                spawnVfxMesh('ring', { x: v.x, z: v.z, color: 0xff6b1a, targetRadius: v.radius * 1.12, life: 0.36 });
+              }
+              if (NS.engine.audio) NS.engine.audio.playWarning();
+            }
+            if (net && net.isCoopActive() && net.isHost() && net.pushStateSyncNow) net.pushStateSyncNow();
+          }
+        } else if (v.phase === 'erupt') {
+          v.timer -= dt;
+          v.tickAccum += dt;
+          if (v.tickAccum >= 0.45) {
+            v.tickAccum = 0;
+            // STRICTLY PLAYER-ONLY DAMAGE: ALL Ch2 traps (fissures, surges, anvil shocks, linear steam jets, radial channels) NEVER damage enemies or Boss!
+            var party = [NS.state.player, NS.state.partner];
+            for (var pi = 0; pi < party.length; pi++) {
+              var ac = party[pi];
+              if (!ac || ac.downed || ac.spectating) continue;
+              if (isActorInsideCh2Trap(v, ac)) {
+                applyDamageToActor(ac, v.dmgPerTick || 22, { isLavaHazard: true });
+              }
+            }
+          }
+          if (v.timer <= 0) {
+            v.phase = 'idle';
+            v.phaseDur = (v.syncGroup !== undefined) ? (v.cooldownDur || 4.4) : ((v.cooldownDur || 5.0) + NS.utils.prng() * 1.2);
+            v.timer = v.phaseDur;
+          }
+        }
+      } else {
+        // Guest interpolates local countdown smoothly between 10Hz Host STATE_SYNC packets
+        v.timer = Math.max(0, v.timer - dt);
+      }
+
+      if (v.visual && v.visual.setPhase) {
+        var prog = 1 - NS.utils.clamp(v.timer / Math.max(0.05, v.phaseDur || 1), 0, 1);
+        v.visual.setPhase(v.phase, prog);
+      }
+    }
   }
 
   function vfxGeo(key, builderFn) {
@@ -1733,8 +2084,25 @@
 
     var net = NS.engine.net;
     var isCoop = !!(o.mode === 'coop' || (net && net.isCoopActive() && net.isHost() && NS.state.coop && NS.state.coop.peerPresent));
-    var chapterId = o.chapterId || 'ch1_mist';
-    var diffLevel = o.difficulty || 1;
+    var chapterId = o.chapterId || (NS.state.lobbySelection && NS.state.lobbySelection.chapterId) || 'ch1_mist';
+    var diffLevel = o.difficulty || (NS.state.lobbySelection && NS.state.lobbySelection.difficulty) || 1;
+    var chDef = (NS.data.chapters && NS.data.chapters.chapters && NS.data.chapters.chapters[chapterId]) || NS.data.chapters.chapters.ch1_mist;
+    var chapterNum = (chDef && typeof chDef.index === 'number') ? (chDef.index + 1) : 1;
+
+    // Phase 3C Strict Unlock Intersection Hard Guard (Math.min(hostMax, guestMax); only IS_LOCAL_DEV && ?debug=1 with explicit allowDebugBypass can bypass!)
+    if (net && net.checkUnlockAllowed) {
+      var unlockChk = net.checkUnlockAllowed(chapterNum, diffLevel, { allowDebugBypass: !!o.allowDebugBypass });
+      if (!unlockChk.ok) {
+        if (NS.engine.audio) NS.engine.audio.playWarning();
+        if (NS.engine.ui) NS.engine.ui.showToast(unlockChk.reason);
+        return false;
+      }
+    }
+    if (chDef && chDef.implemented === false) {
+      if (NS.engine.audio) NS.engine.audio.playWarning();
+      if (NS.engine.ui) NS.engine.ui.showToast(chDef.name + ' 籌備中，敬請期待');
+      return false;
+    }
 
     // Phase 3B.4: Enforce Solo AI complementarity before start & hard-lock Duo Composition (1 Melee + 1 Ranged)!
     if (!isCoop) {
@@ -1765,7 +2133,7 @@
     run.mode = isCoop ? 'coop' : 'solo';
     run.difficulty = diffLevel;
     run.chapterId = chapterId;
-    run.chapterIndex = 0;
+    run.chapterIndex = (chDef && typeof chDef.index === 'number') ? chDef.index : (chapterId === 'ch2_forge' ? 1 : (chapterId === 'ch3_void' ? 2 : 0));
 
     var matchSeed = o.matchSeed || (isCoop ? ((((Date.now() & 0xfffffff) ^ 0x5a3c9) >>> 0) || 202605) : (NS.state.matchSeed || 1337));
     if (isCoop) {
@@ -1830,7 +2198,8 @@
     run.mode = 'coop';
     run.difficulty = diffLevel;
     run.chapterId = chapterId;
-    run.chapterIndex = 0;
+    var chDefHost = NS.data.chapters.chapters[chapterId];
+    run.chapterIndex = (chDefHost && typeof chDefHost.index === 'number') ? chDefHost.index : (chapterId === 'ch2_forge' ? 1 : (chapterId === 'ch3_void' ? 2 : 0));
 
     var mapInfo = NS.data.chapters.generateChapterMap(chapterId);
     run.mapNodes = mapInfo.nodes;
@@ -1860,7 +2229,7 @@
     actor.stageCards = [];
     actor.relics = [];
     actor.awakenings = [];
-    actor.gold = 30;
+    actor.gold = 0;
     actor.freeRerollsLeft = 1;
     actor.rerollCount = 0;
     actor.potionCharges = NS.config.POTION_MAX_CHARGES;
@@ -1878,23 +2247,27 @@
     actor.cdSkill2 = 0;
     actor.frenzyTimer = 0;
     actor.overdriveTimer = 0;
+    actor.cbShotCounter = 0;
+    actor.postDodgeShadowTimer = 0;
+    actor.counterBracerCd = 0;
+    actor.postDodgeHasteTimer = 0;
     actor.shieldHp = 0;
     actor.shieldTimer = 0;
     actor.stats = { dmgDealt: 0, dmgTakenBlocked: 0, poiseBreaks: 0, revives: 0 };
     recomputeActorMods(actor);
-    actor.gold = 30 + (actor.isPlayer ? ((actor.computedMods && actor.computedMods.startGold) || 0) : 0);
+    // Phase 3C Economy Baseline: 0 starting gold at 0 talents (Common T1 遠征盤纏 provides +20G/lv)
+    actor.gold = actor.isPlayer ? ((actor.computedMods && actor.computedMods.startGold) || 0) : 0;
     actor.freeRerollsLeft = 1 + (actor.isPlayer ? ((actor.computedMods && actor.computedMods.bonusFreeReroll) || 0) : 0);
-    if (actor.isPlayer && actor.computedMods && actor.computedMods.runStartShield > 0) {
-      actor.shieldHp = actor.computedMods.runStartShield;
-      actor.shieldTimer = 25.0;
-    }
     actor.hp = actor.maxHp;
     actor.ammo = actor.maxAmmo;
 
     if (actor.rig) {
       actor.rig.group.visible = true;
-      var skinId = actor.isPlayer ? (NS.state.meta.equippedSkin || (NS.state.meta.cosmetics && NS.state.meta.cosmetics.equippedSkin) || 'skin_default') : 'skin_default';
-      actor.rig.applyWeaponAndSkin(w.id, skinId, colors);
+      var skinId = actor.isPlayer ? resolvePlayerSkinForWeapon(w.id) : 'skin_default';
+      var rigColors = Object.assign({}, colors || {}, {
+        weaponAuraEnabled: actor.isPlayer ? isWeaponAuraActive() : false
+      });
+      actor.rig.applyWeaponAndSkin(w.id, skinId, rigColors);
     }
   }
 
@@ -1913,12 +2286,28 @@
 
     var run = NS.state.run;
     var scaling = NS.data.chapters.getRoomScaling(run.chapterIndex || 0, run.countedRoomsCleared || 0, run.difficulty || 1);
-    // Phase 3B.1 Fix: COOP_HP_MULT = 1.15 is strictly 1.15x of REAL Solo final HP (e.g. Boss 1870 * 1.15 = 2151)!
+    // Phase 3B.1 / 4A.3: Exact 2-Bar Boss HP (molten_colossus Solo 3000/3200, Co-op 1.15x = 3450/3680 on Diff I)
     var soloBaseHp = Math.max(10, Math.round(def.maxHp * scaling.hpMult * NS.config.SOLO_HP_COMPENSATION));
-    var scaledHp = run.mode === 'coop'
-      ? Math.max(10, Math.round(soloBaseHp * (NS.config.COOP_HP_MULT || 1.15)))
-      : (run.mode === 'solo' ? soloBaseHp : Math.max(10, Math.round(def.maxHp * scaling.hpMult)));
+    var phase1MaxHp = 0;
+    var phase2MaxHp = 0;
+    var scaledHp;
+    if (def.fixedPhaseHp) {
+      var diffHpMult = (run.difficulty === 2) ? 1.38 : ((run.difficulty >= 3) ? 1.85 : 1.0);
+      var p1Solo = Math.round(def.fixedPhaseHp.p1Solo * diffHpMult);
+      var p2Solo = Math.round(def.fixedPhaseHp.p2Solo * diffHpMult);
+      var coopMultF = (run.mode === 'coop') ? (NS.config.COOP_HP_MULT || 1.15) : 1.0;
+      phase1MaxHp = Math.round(p1Solo * coopMultF);
+      phase2MaxHp = Math.round(p2Solo * coopMultF);
+      scaledHp = phase1MaxHp;
+    } else {
+      scaledHp = run.mode === 'coop'
+        ? Math.max(10, Math.round(soloBaseHp * (NS.config.COOP_HP_MULT || 1.15)))
+        : (run.mode === 'solo' ? soloBaseHp : Math.max(10, Math.round(def.maxHp * scaling.hpMult)));
+    }
     var scaledDmg = Math.max(4, Math.round(def.dmg * scaling.atkMult));
+    var scaledPoise = def.maxPoise > 0 ? Math.round(def.maxPoise * (scaling.poiseMult || 1.0)) : 0;
+    var scaledCd = (def.attackCd || 1.2) * (scaling.cdMult || 1.0);
+    var hasPoiseArmor = !!(def.hasPoiseArmor || def.isBoss || (def.isElite && scaling.elitePoiseArmor));
 
     var clearSpawn = findClearPosition(x, z, def.radius);
     x = clearSpawn.x;
@@ -1937,6 +2326,10 @@
       isDummy: false,
       isElite: !!def.isElite,
       isBoss: !!def.isBoss,
+      isTotem: !!def.isTotem,
+      poiseArmorActive: hasPoiseArmor,
+      poiseArmorDR: hasPoiseArmor ? (def.poiseArmorDR || NS.config.POISE_ARMOR_DR || 0.35) : 0,
+      poiseBreakVulnMult: def.poiseBreakVulnMult || NS.config.POISE_VULN_MULT || 1.50,
       x: x,
       y: 0,
       z: z,
@@ -1945,23 +2338,42 @@
       facing: 0,
       hp: scaledHp,
       maxHp: scaledHp,
-      poise: def.maxPoise || 0,
-      maxPoise: def.maxPoise || 0,
+      poise: scaledPoise,
+      maxPoise: scaledPoise,
       dmg: scaledDmg,
       xp: def.xp || 9,
       gold: def.gold || 5,
       potionCharge: def.potionCharge || 8,
       attackRange: def.attackRange || 2.2,
       preferredDist: def.preferredDist || 0,
-      attackCd: def.attackCd || 1.2,
+      attackCd: scaledCd,
       cdTimer: 0.45 + NS.utils.prng() * 0.55,
       windupSec: def.windupSec || 0.48,
       aiState: 'CHASE',
       stateTimer: 0,
+      phase: 1,
+      hasTwoBarPhase2: !!def.hasTwoBarPhase2,
+      phase1MaxHp: phase1MaxHp || scaledHp,
+      phase2MaxHp: phase2MaxHp || scaledHp,
+      phaseTransitionTimer: 0,
+      phaseTransitionDur: def.phaseTransitionSec || 2.2,
+      p1CoresSpawned: false,
+      hammerOverheated: false,
+      weaponKey: def.id === 'furnace_overseer' ? 'chain_mega_flail' : '',
+      lockedTargetId: null,
+      targetLockTimer: 0,
       patternIdx: 0,
       activePattern: null,
       chargeDirX: 0,
       chargeDirZ: 1,
+      // Phase 3C Boss half-HP 4.0s interruptible channel & periodic Sapling Totems
+      channelTriggeredHalfHp: false,
+      channelCooldown: 0,
+      channelTimer: 0,
+      channelDuration: def.channelDurationSec || 4.0,
+      interruptPoise: 0,
+      interruptMaxPoise: def.channelInterruptPoise || 140,
+      totemCooldown: def.totemFirstDelaySec || 8.5,
       stunTimer: 0,
       frozenTimer: 0,
       frostVulnMult: 1.0,
@@ -1971,7 +2383,11 @@
       arcaneMarks: 0,
       arcaneMarkTimer: 0,
       burnTimer: 0,
+      burnStacks: 0,
       burnTickAccum: 0,
+      bleedTimer: 0,
+      bleedDps: 0,
+      bleedTickAccum: 0,
       poisonTimer: 0,
       poisonTickAccum: 0,
       slowTimer: 0,
@@ -2021,7 +2437,11 @@
 
     var resolvedVariant = node.sceneVariant;
     if (!resolvedVariant && node.type === 'combat') {
-      resolvedVariant = (run.countedRoomsCleared >= 2 || (node.tier || 0) >= 3) ? 'ch1_shadow_path' : 'ch1_moss_courtyard';
+      if (run.chapterId === 'ch2_forge') {
+        resolvedVariant = (run.countedRoomsCleared >= 2 || (node.tier || 0) >= 3) ? 'ch2_anvil_yard' : 'ch2_obsidian_hall';
+      } else {
+        resolvedVariant = (run.countedRoomsCleared >= 2 || (node.tier || 0) >= 3) ? 'ch1_shadow_path' : 'ch1_moss_courtyard';
+      }
     }
 
     cleanupCurrentRoom();
@@ -2030,6 +2450,9 @@
     _env = NS.engine.rig.createChapterRoomScene(_scene, _roomTracker, run.chapterId, node.type, resolvedVariant);
     NS.state.hazards = _env.hazards || [];
     NS.state.obstacles = (_env && _env.obstacles) ? _env.obstacles : [];
+    if (_env && _env.lavaVentSlots && _env.lavaVentSlots.length > 0) {
+      initRoomLavaVents(_env.lavaVentSlots);
+    }
 
     run.currentNodeId = node.id;
     run.currentSceneVariant = _env.sceneVariant || resolvedVariant || node.type;
@@ -2089,8 +2512,9 @@
       // Phase 3B.1 Option A: NO auto-popup on room entry! Player walks up to stall (<= 2.8m) to interact
       NS.state.mode = 'noncombat';
       run.portalOpen = true;
-      _env.setPortalOpen(true);
+      _env.setPortalOpen(true, true);
       run.shopStock = NS.data.cards.rollShopStock(run.chapterIndex, p.weaponId, p.relics, p.stageCards, {
+        chapterId: run.chapterId,
         discountPct: (p.computedMods && p.computedMods.shopDiscountPct) || 0,
         rarityBoostPct: (p.computedMods && p.computedMods.rarityBoostPct) || 0
       });
@@ -2099,14 +2523,14 @@
       // Phase 3B.1 Option A: NO auto-popup on room entry! Player walks up to campfire (<= 2.8m) to interact
       NS.state.mode = 'noncombat';
       run.portalOpen = true;
-      _env.setPortalOpen(true);
+      _env.setPortalOpen(true, true);
       markNodeCleared(node);
     } else if (node.type === 'event') {
       // Phase 3B.1 Option A: NO auto-popup on room entry! Player walks up to monolith (<= 3.0m) to investigate
       NS.state.mode = 'noncombat';
       run.portalOpen = false;
       _env.setPortalOpen(false);
-      run.activeEvent = NS.data.cards.rollRandomEvent();
+      run.activeEvent = NS.data.cards.rollRandomEvent(run.chapterId);
     }
 
     updateBoundingBoxes();
@@ -2157,9 +2581,13 @@
     actor.reloading = false;
     actor.reloadTimer = 0;
     if (actor.maxAmmo > 0) actor.ammo = actor.maxAmmo;
-    if (actor.computedMods && actor.computedMods.roomStartShield > 0) {
-      actor.shieldHp = Math.max(actor.shieldHp, actor.computedMods.roomStartShield);
-      actor.shieldTimer = 10.0;
+    var roomShieldAmt = (actor.computedMods && actor.computedMods.roomStartShield) || 0;
+    if (actor.isPlayer && actor.computedMods && actor.computedMods.roomStartShieldPct > 0) {
+      roomShieldAmt += Math.round(actor.maxHp * actor.computedMods.roomStartShieldPct);
+    }
+    if (roomShieldAmt > 0) {
+      actor.shieldHp = Math.max(actor.shieldHp, roomShieldAmt);
+      actor.shieldTimer = 18.0;
     }
     if (actor.rig) {
       actor.rig.group.visible = true;
@@ -2178,13 +2606,21 @@
     }
   }
 
-  function awardRunMetaCurrencies(dustAmt, coreAmt, coinAmt) {
+  function awardRunMetaCurrencies(baseAmt) {
     var run = NS.state.run;
     if (!run.active) return;
     var ec = run.earnedCurrencies;
-    ec.dust = (ec.dust || 0) + (dustAmt || 0);
-    ec.core = (ec.core || 0) + (coreAmt !== undefined ? coreAmt : (dustAmt || 0));
-    ec.coin = (ec.coin || 0) + (coinAmt !== undefined ? coinAmt : Math.round((dustAmt || 0) * 0.85));
+    var amt = Math.max(0, Math.round(baseAmt || 0));
+    ec.crystal = (ec.crystal || 0) + amt;
+    var p = NS.state.player;
+    var arch = (p && NS.data.weapons && NS.data.weapons.getWeaponArchetype)
+      ? NS.data.weapons.getWeaponArchetype(p.weaponId)
+      : (p ? p.role : 'melee');
+    if (arch === 'ranged') {
+      ec.ranged_glyph = (ec.ranged_glyph || 0) + amt;
+    } else {
+      ec.melee_seal = (ec.melee_seal || 0) + amt;
+    }
   }
 
   // Calibrated Ch1 Lv.6~7 XP curve: 145 + (Lv - 1) * 40
@@ -2405,14 +2841,26 @@
 
     if (actor.rig) {
       var cos = NS.state.meta.cosmetics;
-      var skinId = actor.isPlayer ? (NS.state.meta.equippedSkin || (cos && cos.equippedSkin) || 'skin_default') : 'skin_default';
+      var skinId = actor.isPlayer ? resolvePlayerSkinForWeapon(w.id) : 'skin_default';
       var colors = actor.isPlayer
-        ? { hairColor: cos.hairColor, outfitColor: cos.outfitColor }
-        : { hairColor: '#d8dee9', outfitColor: actor.role === 'ranged' ? '#2f6f4e' : '#9c7a3c' };
+        ? { hairColor: cos.hairColor, outfitColor: cos.outfitColor, weaponAuraEnabled: isWeaponAuraActive() }
+        : { hairColor: '#d8dee9', outfitColor: actor.role === 'ranged' ? '#2f6f4e' : '#9c7a3c', weaponAuraEnabled: false };
       actor.rig.applyWeaponAndSkin(w.id, skinId, colors);
     }
     spawnVfxMesh('pillar', { x: actor.x, z: actor.z, color: w.accentHex, life: 0.45 });
     spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: w.accentHex, targetRadius: 3.2, life: 0.42 });
+
+    // Phase 3C Dynamic Lv.4 Branch Activation: immediately activate matching T2/T3 build & show toast banner!
+    if (actor.isPlayer && NS.state.run && NS.state.run.active && NS.data.meta && NS.data.meta.getActiveBranchBuildLabel) {
+      var activeBuildLabel = NS.data.meta.getActiveBranchBuildLabel(NS.state.meta, w.id);
+      if (activeBuildLabel) {
+        actor._lastActivatedBuildLabel = activeBuildLabel;
+        if (NS.engine.ui) {
+          NS.engine.ui.showToast('已激活專精流派：' + activeBuildLabel);
+          NS.engine.ui.spawnFloatingText({ x: actor.x, y: 2.75, z: actor.z }, '已激活專精流派：' + activeBuildLabel, 'poise');
+        }
+      }
+    }
     return true;
   }
 
@@ -2747,7 +3195,12 @@
     if (ch.extraUpgradeDraft) run.pendingUpgradeDrafts += ch.extraUpgradeDraft;
     if (ch.xpBonus) grantSharedXp(ch.xpBonus);
     if (ch.rewardRelic) {
-      var rel = NS.data.cards.rollRelic({ excludeIds: p.relics, allowBoss: false });
+      var rel = NS.data.cards.rollRelic({
+        excludeIds: p.relics,
+        allowBoss: false,
+        chapterId: ch.preferChapterTheme || run.chapterId,
+        chapterIdx: run.chapterIndex
+      });
       if (rel) run.pendingRelicDrop = rel.id;
     }
 
@@ -2847,8 +3300,10 @@
     run.pendingStageDraft = false;
     run.pendingRelicDrop = chData.bossRelicId || 'boss_mist_heart';
 
+    var bossObjDef = NS.data.chapters.enemies[chData.bossId];
+    var bossDispName = (bossObjDef && bossObjDef.name) || '遠古樹靈守衛';
     if (NS.engine.audio) NS.engine.audio.playLevelUp();
-    if (NS.engine.ui) NS.engine.ui.showToast('擊敗遠古樹靈守衛！獲得跨章犒賞與傳說遺物');
+    if (NS.engine.ui) NS.engine.ui.showToast('擊敗' + bossDispName + '！獲得跨章犒賞與傳說遺物');
 
     advanceRewardQueue();
   }
@@ -2860,29 +3315,59 @@
     var p = NS.state.player;
     var partner = NS.state.partner;
     var meta = NS.state.meta;
-    if (!meta.currencies) meta.currencies = { dust: 0, core: 0, coin: 0 };
+    if (!meta.currencies) meta.currencies = { crystal: 0, melee_seal: 0, ranged_glyph: 0 };
     if (!meta.stats) meta.stats = NS.createDefaultMetaSave().stats;
+    if (!meta.clearedChapters) meta.clearedChapters = { diff_1: [], diff_2: [], diff_3: [] };
+    if (!meta.weaponClears) meta.weaponClears = NS.createDefaultMetaSave().weaponClears;
 
-    // Difficulty & Utility-tree Loot multiplier + kill/poise participation bonus
+    // Phase 3C Rebalanced Economy:
+    // Diff I Ch1 Room 3-4 wipe ~ 18-28; Ch1 Clear ~ 45-55 (+25 first-clear bonus); Diff mults 1.0x / 1.75x / 2.8x
+    // crystal awarded to ALL roles; melee_seal ONLY for melee; ranged_glyph ONLY for ranged!
     var diff = Math.max(1, Math.min(3, run.difficulty || 1));
-    var diffMult = diff === 3 ? 1.75 : (diff === 2 ? 1.35 : 1.0);
-    var lootMult = 1 + ((p && p.computedMods && p.computedMods.metaLootPct) || 0);
-    var totalMult = diffMult * lootMult;
-    var killBonus = Math.min(18, Math.floor((run.killsThisRun || 0) * 0.45));
-    var poiseBonus = Math.min(16, (p && p.stats ? p.stats.poiseBreaks : 0) * 3);
+    var diffDef = (NS.data.chapters && NS.data.chapters.difficulties && NS.data.chapters.difficulties['diff_' + diff]) || { metaMult: 1.0 };
+    var diffMult = diffDef.metaMult || (diff === 3 ? 2.8 : (diff === 2 ? 1.75 : 1.0));
+    var chId = run.chapterId || 'ch1_mist';
+    var econBase = (NS.data.chapters && NS.data.chapters.economyBaselines && NS.data.chapters.economyBaselines[chId]) ||
+      { wipeMin: 18, wipeMax: 28, clearBase: 50, clearMin: 45, clearMax: 55, firstClearBonus: 25 };
 
-    var earnedDust = Math.round(((run.earnedCurrencies.dust || 0) + killBonus + (victory ? 10 : 4)) * totalMult);
-    var earnedCore = Math.round(((run.earnedCurrencies.core || 0) + poiseBonus + (victory ? 10 : 3)) * totalMult);
-    var earnedCoin = Math.round(((run.earnedCurrencies.coin || 0) + Math.floor((run.countedRoomsCleared || 0) * 3) + (victory ? 12 : 3)) * totalMult);
+    var diffKey = 'diff_' + diff;
+    var alreadyClearedChapter = !!(meta.clearedChapters[diffKey] && meta.clearedChapters[diffKey].indexOf(chId) !== -1);
+    var firstClearBonus = 0;
+    var basePerCurrency = 0;
+    var roomsCleared = Math.max(0, run.countedRoomsCleared | 0);
+    var kills = Math.max(0, run.killsThisRun | 0);
+    var pPoiseBreaks = (p && p.stats ? p.stats.poiseBreaks : 0);
 
-    meta.currencies.dust = Math.min(999999, (meta.currencies.dust || 0) + earnedDust);
-    meta.currencies.core = Math.min(999999, (meta.currencies.core || 0) + earnedCore);
-    meta.currencies.coin = Math.min(999999, (meta.currencies.coin || 0) + earnedCoin);
+    if (victory) {
+      var rawClear = econBase.clearMin + Math.min(econBase.clearMax - econBase.clearMin, Math.floor(kills * 0.16) + pPoiseBreaks * 2);
+      basePerCurrency = Math.round(NS.utils.clamp(rawClear, econBase.clearMin, econBase.clearMax) * diffMult);
+      if (!alreadyClearedChapter) {
+        firstClearBonus = Math.round((econBase.firstClearBonus || 25) * diffMult);
+      }
+    } else {
+      var wipeProgress = roomsCleared >= 3
+        ? NS.utils.clamp(econBase.wipeMin + (roomsCleared - 3) * 4 + Math.min(5, Math.floor(kills * 0.15) + pPoiseBreaks), econBase.wipeMin, econBase.wipeMax)
+        : Math.max(6, Math.min(econBase.wipeMin - 1, 6 + roomsCleared * 5 + Math.floor(kills * 0.15)));
+      basePerCurrency = Math.round(wipeProgress * diffMult);
+    }
+
+    var totalPerCurrency = basePerCurrency + firstClearBonus;
+    var pArch = (p && NS.data.weapons && NS.data.weapons.getWeaponArchetype)
+      ? NS.data.weapons.getWeaponArchetype(p.weaponId)
+      : (p ? p.role : 'melee');
+
+    var earnedCrystal = totalPerCurrency;
+    var earnedMeleeSeal = pArch === 'melee' ? totalPerCurrency : 0;
+    var earnedRangedGlyph = pArch === 'ranged' ? totalPerCurrency : 0;
+
+    meta.currencies.crystal = Math.min(999999, (meta.currencies.crystal || 0) + earnedCrystal);
+    meta.currencies.melee_seal = Math.min(999999, (meta.currencies.melee_seal || 0) + earnedMeleeSeal);
+    meta.currencies.ranged_glyph = Math.min(999999, (meta.currencies.ranged_glyph || 0) + earnedRangedGlyph);
 
     // Update persistent combat achievement stats
     meta.stats.totalRuns = (meta.stats.totalRuns || 0) + 1;
-    meta.stats.totalKills = (meta.stats.totalKills || 0) + (run.killsThisRun || 0);
-    meta.stats.totalPoiseBreaks = (meta.stats.totalPoiseBreaks || 0) + (p && p.stats ? p.stats.poiseBreaks : 0);
+    meta.stats.totalKills = (meta.stats.totalKills || 0) + kills;
+    meta.stats.totalPoiseBreaks = (meta.stats.totalPoiseBreaks || 0) + pPoiseBreaks;
     meta.stats.bestNoHitRooms = Math.max(meta.stats.bestNoHitRooms || 0, run.noHitRoomsCleared || 0);
     meta.stats.maxLevelReached = Math.max(meta.stats.maxLevelReached || 1, run.sharedLevel || 1);
     meta.stats.maxRelicsHeld = Math.max(meta.stats.maxRelicsHeld || 0, p && p.relics ? p.relics.length : 0);
@@ -2890,12 +3375,34 @@
     if (victory) {
       meta.stats.totalClears = (meta.stats.totalClears || 0) + 1;
       meta.stats.highestDiffCleared = Math.max(meta.stats.highestDiffCleared || 0, diff);
-      meta.unlockedDifficulty = Math.min(3, Math.max(meta.unlockedDifficulty || 1, diff + 1));
-      if (p && p.role === 'melee') meta.stats.meleeClears = (meta.stats.meleeClears || 0) + 1;
-      else if (p) meta.stats.rangedClears = (meta.stats.rangedClears || 0) + 1;
-      var diffKey = 'diff_' + diff;
-      if (meta.clearedChapters && Array.isArray(meta.clearedChapters[diffKey]) && meta.clearedChapters[diffKey].indexOf(run.chapterId) === -1) {
-        meta.clearedChapters[diffKey].push(run.chapterId);
+      if (pArch === 'melee') meta.stats.meleeClears = (meta.stats.meleeClears || 0) + 1;
+      else meta.stats.rangedClears = (meta.stats.rangedClears || 0) + 1;
+
+      if (meta.clearedChapters && Array.isArray(meta.clearedChapters[diffKey]) && meta.clearedChapters[diffKey].indexOf(chId) === -1) {
+        meta.clearedChapters[diffKey].push(chId);
+      }
+      if (p && p.weaponId && meta.weaponClears[p.weaponId] && Array.isArray(meta.weaponClears[p.weaponId][diffKey])) {
+        if (meta.weaponClears[p.weaponId][diffKey].indexOf(chId) === -1) {
+          meta.weaponClears[p.weaponId][diffKey].push(chId);
+        }
+      }
+
+      // Phase 3C Strict Unlock Progression:
+      // Clear Ch1 -> unlock Ch2; Clear Ch2 -> unlock Ch3; Clear ALL 3 chapters of current diff -> unlock next diff!
+      var chNum = chId === 'ch3_void' ? 3 : (chId === 'ch2_forge' ? 2 : 1);
+      if (chNum < 3) {
+        meta.unlockedChapter = Math.min(3, Math.max(meta.unlockedChapter || 1, chNum + 1));
+      }
+      var clearedAll3 = meta.clearedChapters[diffKey] &&
+        meta.clearedChapters[diffKey].indexOf('ch1_mist') !== -1 &&
+        meta.clearedChapters[diffKey].indexOf('ch2_forge') !== -1 &&
+        meta.clearedChapters[diffKey].indexOf('ch3_void') !== -1;
+      if (clearedAll3) {
+        if (diff < 3) {
+          meta.unlockedDifficulty = Math.min(3, Math.max(meta.unlockedDifficulty || 1, diff + 1));
+        } else {
+          meta.weaponAuraUnlocked = true;
+        }
       }
     }
 
@@ -2907,6 +3414,9 @@
     if (NS.engine.save && NS.engine.save.saveLocal) {
       NS.engine.save.saveLocal(meta);
     }
+    if (NS.engine.net && NS.engine.net.syncLocalProfile) {
+      NS.engine.net.syncLocalProfile();
+    }
     if (newlyUnlocked.length > 0 && NS.engine.ui) {
       NS.engine.ui.showToast('成就解鎖：' + newlyUnlocked.map(function (a) { return a.name; }).join('、'));
     }
@@ -2915,18 +3425,20 @@
       victory: !!victory,
       reason: reason || (victory ? 'clear' : 'wipe'),
       difficulty: diff,
-      chapterName: (NS.data.chapters.chapters[run.chapterId] || NS.data.chapters.chapters.ch1_mist).name,
+      chapterName: (NS.data.chapters.chapters[chId] || NS.data.chapters.chapters.ch1_mist).name,
       roomsCleared: run.countedRoomsCleared,
       sharedLevel: run.sharedLevel,
+      baseCurrencyReward: basePerCurrency,
+      firstClearBonus: firstClearBonus,
       earnedCurrencies: {
-        dust: earnedDust,
-        core: earnedCore,
-        coin: earnedCoin
+        crystal: earnedCrystal,
+        melee_seal: earnedMeleeSeal,
+        ranged_glyph: earnedRangedGlyph
       },
       totalMetaCurrencies: {
-        dust: meta.currencies.dust,
-        core: meta.currencies.core,
-        coin: meta.currencies.coin
+        crystal: meta.currencies.crystal,
+        melee_seal: meta.currencies.melee_seal,
+        ranged_glyph: meta.currencies.ranged_glyph
       },
       newAchievements: newlyUnlocked,
       actors: [p, partner].filter(Boolean).map(function (a) {
@@ -2967,14 +3479,39 @@
       returnToLobby();
       return true;
     }
-    if (!NS.state.run.active) startChapterRun({ chapterId: 'ch1_mist', difficulty: 1 });
+    var isCh2Jump = typeof roomOrVariant === 'string' && roomOrVariant.indexOf('ch2_') === 0;
+    var targetCh = isCh2Jump ? 'ch2_forge' : 'ch1_mist';
+    if (!NS.state.run.active || (isCh2Jump && NS.state.run.chapterId !== 'ch2_forge') || (!isCh2Jump && typeof roomOrVariant === 'string' && roomOrVariant.indexOf('ch1_') === 0 && NS.state.run.chapterId !== 'ch1_mist')) {
+      startChapterRun({ chapterId: targetCh, difficulty: 1, allowDebugBypass: true });
+    }
     var nodes = NS.state.run.mapNodes;
-    // First try exact match on sceneVariant (supports all 7 Ch1 variants directly!)
+    // First try exact match on sceneVariant
     for (var i = 0; i < nodes.length; i++) {
       if (nodes[i].sceneVariant === roomOrVariant) {
         enterMapNode(nodes[i].id);
         return true;
       }
+    }
+    // If jumping to a valid scene variant not present in the randomly rolled branch (e.g. ch2_foundry_core), synthesize a transient node
+    var vMeta = NS.data.chapters && NS.data.chapters.sceneVariants && NS.data.chapters.sceneVariants[roomOrVariant];
+    if (vMeta) {
+      var synId = 'dbg_' + roomOrVariant;
+      var exists = getMapNode(synId);
+      if (!exists) {
+        NS.state.run.mapNodes.push({
+          id: synId,
+          type: vMeta.roomType || 'combat',
+          sceneVariant: roomOrVariant,
+          sceneName: vMeta.name,
+          label: vMeta.name,
+          counted: false,
+          tier: 3,
+          lane: 1,
+          next: ['n_boss']
+        });
+      }
+      enterMapNode(synId);
+      return true;
     }
     // Fallback to legacy roomType matching ('combat', 'elite', 'event', 'shop', 'camp', 'boss')
     for (var j = 0; j < nodes.length; j++) {
@@ -3125,8 +3662,71 @@
     addPotionProgressToActor(NS.state.partner, amount || 12);
   }
 
+  function startBossPhase2Transition(boss) {
+    if (!boss || boss.defId !== 'molten_colossus' || !boss.hasTwoBarPhase2 || (boss.phase || 1) >= 2) return false;
+    var dur = boss.phaseTransitionDur || 2.2;
+    boss.phase = 2;
+    boss.phase2Active = true;
+    boss.aiState = 'PHASE_TRANSITION';
+    boss.phaseTransitionTimer = dur;
+    boss.phaseTransitionDur = dur;
+    boss.maxHp = boss.phase2MaxHp || Math.round(boss.maxHp * 1.067);
+    boss.hp = 1;
+    boss.poise = boss.maxPoise;
+    boss.poiseArmorActive = true;
+    boss.stunTimer = 0;
+    boss.frozenTimer = 0;
+    boss.hitstunTimer = 0;
+    boss.channelTimer = 0;
+    boss.interruptPoise = 0;
+    boss.channelTriggeredHalfHp = false;
+    boss.channelCooldown = 8.0;
+    boss.totemCooldown = 4.5;
+    boss.patternIdx = 0;
+    if (boss.rig) {
+      if (boss.rig.setStunned) boss.rig.setStunned(false);
+      if (boss.rig.setFrozen) boss.rig.setFrozen(false);
+      if (boss.rig.setBossPhase) boss.rig.setBossPhase(2);
+    }
+    spawnVfxMesh('ring', { x: boss.x, z: boss.z, color: 0xff4500, targetRadius: 7.4, life: 0.56 });
+    spawnVfxMesh('ring', { x: boss.x, z: boss.z, color: 0xffe066, targetRadius: 5.2, life: 0.44 });
+    spawnSparkSpray(boss.x, 2.2, boss.z, 10, { color: 0xff9f1c, speed: 5.8, upSpeed: 5.2, life: 0.48 });
+    // Light radial shockwave knockback (non-lethal dramatic pushback!)
+    var partyKB = [NS.state.player, NS.state.partner];
+    for (var kbi = 0; kbi < partyKB.length; kbi++) {
+      var acK = partyKB[kbi];
+      if (!acK || acK.downed || acK.spectating) continue;
+      var kdx = acK.x - boss.x;
+      var kdz = acK.z - boss.z;
+      var kd = Math.sqrt(kdx * kdx + kdz * kdz) || 0.01;
+      if (kd < 6.5) {
+        var push = (6.5 - kd) * 0.42;
+        acK.x += (kdx / kd) * push;
+        acK.z += (kdz / kd) * push;
+        clampActorToArena(acK, false);
+      }
+    }
+    if (NS.engine.audio && NS.engine.audio.playBossPhase2Roar) NS.engine.audio.playBossPhase2Roar();
+    if (NS.engine.camera) NS.engine.camera.addShake(0.48, 0.36);
+    if (NS.engine.ui) {
+      NS.engine.ui.spawnFloatingText({ x: boss.x, y: 3.9, z: boss.z }, '階段 II · 熔核覺醒！', 'heavy');
+      NS.engine.ui.showToast('🔥 熔核鍛造巨像進入階段 II · 熔核覺醒！解放雙手超巨型熔核戰錘！');
+    }
+    if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+      NS.engine.net.pushStateSyncNow();
+    }
+    return true;
+  }
+
   function applyDamageToEnemy(attacker, enemy, opts) {
     if (!attacker || !enemy || enemy.hp <= 0) return;
+    if ((enemy.phaseTransitionTimer || 0) > 0) {
+      if (attacker.isPlayer && NS.engine.ui && (!enemy._invulnTxtCd || (NS.state.elapsedSec || 0) > enemy._invulnTxtCd)) {
+        enemy._invulnTxtCd = (NS.state.elapsedSec || 0) + 0.55;
+        NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 3.4, z: enemy.z }, '階段覺醒無敵！', 'info');
+      }
+      return;
+    }
     var w = getWeapon(attacker.weaponId);
     var mods = attacker.computedMods || createEmptyMods();
     var o = opts || {};
@@ -3150,19 +3750,75 @@
 
     var forceCrit = !!o.guaranteedCrit || !!attacker.postDodgeCritBuff;
     var critChance = w.critChance + (mods.critChance || 0) + (o.bonusCrit || 0);
-    var isCrit = forceCrit || (NS.utils.prng() < critChance);
     var critMult = w.critMult + (mods.critDmgBonus || 0);
+    // Longbow T3-A 極遠狙擊流: distance-scaled crit chance & crit dmg + full-charge armor shred!
+    if (w.id === 'ranged_longbow' && mods.lbSniperLv > 0) {
+      var snDist = NS.utils.dist2D(attacker.x, attacker.z, enemy.x, enemy.z);
+      var snFrac = NS.utils.clamp((snDist - 3.0) / 9.0, 0, 1);
+      critChance += ([0.14, 0.22, 0.32][mods.lbSniperLv - 1] || 0.14) * snFrac;
+      critMult += ([0.20, 0.35, 0.50][mods.lbSniperLv - 1] || 0.20) * snFrac;
+      if (o.isFullCharge) {
+        enemy.armorShredTimer = Math.max(enemy.armorShredTimer || 0, 5.0);
+      }
+    }
+    var isCrit = forceCrit || (NS.utils.prng() < critChance);
     if (attacker.postDodgeCritBuff) {
       critMult += (mods.postDodgeCritDmg || 0);
       attacker.postDodgeCritBuff = false;
     }
 
-    // Phase 2.6/2.7 Strictly Additive Damage Pool (Level + Upgrade + Stage + Relic + Charge bonus summed once!)
+    // Phase 2.6/2.7/3C/4A Strictly Additive Damage Pool (Level + Meta + Upgrade + Stage + Relic + Charge + Obsidian Hearth!)
     var additiveDmgBonus = (mods.dmgPct || 0) + (o.isCharge ? (mods.chargeDmgPct || 0) : 0);
+    if ((mods.dmgVsBurnOrBrokenPct || 0) > 0 && (enemy.burnTimer > 0 || enemy.stunTimer > 0)) {
+      additiveDmgBonus += mods.dmgVsBurnOrBrokenPct;
+    }
     var dmg = (o.dmg || 20) * (1 + additiveDmgBonus);
     if (o.dmgMult && o.dmgMult > 0) dmg *= o.dmgMult;
     if (isCrit) dmg *= critMult;
-    if (enemy.stunTimer > 0) dmg *= enemy.vulnMult;
+
+    // Phase 4A Heavy Iron Bulwark: frontal 120-deg cone blocks 65% damage unless poise-broken/frozen!
+    var frontalBlocked = false;
+    if (enemy.defId === 'iron_bulwark' && enemy.stunTimer <= 0 && enemy.frozenTimer <= 0 && !o.ignoreFrontalBlock) {
+      var bDefBlk = NS.data.chapters && NS.data.chapters.enemies && NS.data.chapters.enemies.iron_bulwark;
+      var blockCos = Math.cos((((bDefBlk && bDefBlk.frontalBlockArcDeg) || 120) * 0.5) * Math.PI / 180);
+      var fDir = NS.utils.yawToDir(enemy.facing || 0);
+      var toAx = attacker.x - enemy.x;
+      var toAz = attacker.z - enemy.z;
+      var toAd = Math.sqrt(toAx * toAx + toAz * toAz) || 0.001;
+      var fDot = (toAx * fDir.x + toAz * fDir.z) / toAd;
+      if (fDot >= blockCos) {
+        frontalBlocked = true;
+        var blkDr = (bDefBlk && bDefBlk.frontalBlockDR) || 0.65;
+        dmg *= (1 - blkDr);
+        spawnSparkSpray(enemy.x + fDir.x * 0.65, 1.18, enemy.z + fDir.z * 0.65, 4, {
+          type: 'lava_spark', color: 0xfde047, speed: 3.4, upSpeed: 2.8, radius: 0.16, life: 0.24
+        });
+        if (NS.engine.ui) {
+          NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.45, z: enemy.z }, '格擋', 'info');
+        }
+      }
+    }
+
+    // Phase 3C/4A Mid/Late Elite & Boss Poise Armor (35% DR before poise break; 1.5x burst vuln when stunned!)
+    if (enemy.poiseArmorActive && enemy.stunTimer <= 0 && !enemy.isTotem) {
+      var armorDr = enemy.poiseArmorDR || NS.config.POISE_ARMOR_DR || 0.35;
+      if (enemy.isBoss) {
+        var liveTotemCount = 0;
+        var perTotemDr = 0.25;
+        for (var lti = 0; lti < NS.state.enemies.length; lti++) {
+          var tSub = NS.state.enemies[lti];
+          if (tSub.isTotem && tSub.hp > 0) {
+            liveTotemCount += 1;
+            var tSubDef = NS.data.chapters && NS.data.chapters.enemies && NS.data.chapters.enemies[tSub.defId];
+            if (tSubDef && tSubDef.bossDrBonus) perTotemDr = tSubDef.bossDrBonus;
+          }
+        }
+        if (liveTotemCount > 0) armorDr = Math.min(0.68, armorDr + Math.min(0.33, liveTotemCount * perTotemDr));
+      }
+      dmg *= (1 - armorDr);
+    }
+
+    if (enemy.stunTimer > 0) dmg *= (enemy.vulnMult || enemy.poiseBreakVulnMult || NS.config.POISE_VULN_MULT || 1.50);
     if (enemy.frozenTimer > 0) dmg *= (enemy.frostVulnMult || 1.25);
     if (enemy.shockVulnTimer > 0) dmg *= (enemy.shockVulnMult || 1.30);
     if (enemy.armorShredTimer > 0) dmg *= 1.2;
@@ -3171,6 +3827,51 @@
     enemy.hp = Math.max(0, enemy.hp - finalDmg);
     attacker.stats.dmgDealt += finalDmg;
     enemy.threat[attacker.id] = (enemy.threat[attacker.id] || 0) + finalDmg;
+
+    // Dualblade T3-A 嗜血暴擊流: crit lifesteal + overheal converts to temporary shield!
+    if (isCrit && w.id === 'melee_dualblade' && mods.dbCritLifestealPct > 0) {
+      var vampAmt = Math.max(1, Math.round(finalDmg * mods.dbCritLifestealPct));
+      var missingHp = Math.max(0, attacker.maxHp - attacker.hp);
+      var hpGain = Math.min(missingHp, vampAmt);
+      attacker.hp += hpGain;
+      var overHeal = vampAmt - hpGain;
+      if (overHeal > 0) {
+        var maxShield = Math.round(attacker.maxHp * 0.30);
+        attacker.shieldHp = Math.min(maxShield, (attacker.shieldHp || 0) + overHeal);
+        attacker.shieldTimer = Math.max(attacker.shieldTimer || 0, 5.0);
+      }
+    }
+
+    // Dualblade T3-B 影步連斬流: Hit 3-5 & post-dodge hits apply bleed + cut Q/E CD!
+    if (w.id === 'melee_dualblade' && mods.dbBleedDps > 0 && ((o.comboIdx !== undefined && o.comboIdx >= 2) || attacker.postDodgeShadowTimer > 0)) {
+      enemy.bleedTimer = Math.max(enemy.bleedTimer || 0, 3.5);
+      enemy.bleedDps = Math.max(enemy.bleedDps || 0, mods.dbBleedDps);
+      if (mods.dbShadowCdrSec > 0) {
+        attacker.cdSkill1 = Math.max(0, (attacker.cdSkill1 || 0) - mods.dbShadowCdrSec);
+        attacker.cdSkill2 = Math.max(0, (attacker.cdSkill2 || 0) - mods.dbShadowCdrSec);
+      }
+    }
+
+    // Magic Bow T3-B 雷鏈印記流: normal/skill hits apply Arcane Marks; at 3 marks trigger chain lightning storm!
+    if (w.id === 'ranged_magicbow' && mods.mbStormLv > 0 && !o.fromChainStorm && enemy.hp > 0) {
+      enemy.arcaneMarks = (enemy.arcaneMarks || 0) + 1;
+      enemy.arcaneMarkTimer = 6.0;
+      if (enemy.rig && enemy.rig.setArcaneMarks) enemy.rig.setArcaneMarks(enemy.arcaneMarks);
+      if (enemy.arcaneMarks >= 3) {
+        enemy.arcaneMarks = 0;
+        if (enemy.rig && enemy.rig.setArcaneMarks) enemy.rig.setArcaneMarks(0);
+        if (NS.state.run && NS.state.run.active) NS.state.run.resonanceTimer = 5.0;
+        triggerChainLightning(attacker, enemy, {
+          jumps: 3 + mods.mbStormLv,
+          radius: 7.2,
+          dmg: 34 + mods.mbStormLv * 14,
+          poise: 14,
+          vulnSec: 4.5,
+          vulnMult: 1.30,
+          fromChainStorm: true
+        });
+      }
+    }
 
     // Short hitstun stagger (e.g., Sword & Shield Charge Shockwave interrupts non-boss windups!)
     if (o.hitstunSec > 0 && !enemy.isBoss) {
@@ -3193,8 +3894,43 @@
     }
 
     var brokePoise = false;
-    var poiseDmg = (o.poise || 0) * (1 + (mods.poisePct || 0));
-    if (poiseDmg > 0 && enemy.maxPoise > 0 && enemy.stunTimer <= 0) {
+    var extraChargePoise = (o.isCharge && w.id === 'melee_greatsword' && mods.gsChargePoisePct > 0) ? mods.gsChargePoisePct : 0;
+    var poiseDmg = (o.poise || 0) * (1 + (mods.poisePct || 0) + extraChargePoise);
+
+    // Phase 3C Boss Half-HP Interruptible Channel Poise Bar!
+    if (poiseDmg > 0 && enemy.isBoss && enemy.aiState === 'CHANNELING' && enemy.channelTimer > 0 && enemy.interruptPoise > 0) {
+      enemy.interruptPoise = Math.max(0, enemy.interruptPoise - poiseDmg);
+      if (enemy.interruptPoise <= 0) {
+        brokePoise = true;
+        var bDefInt = NS.data.chapters && NS.data.chapters.enemies && NS.data.chapters.enemies[enemy.defId];
+        enemy.channelTimer = 0;
+        enemy.aiState = 'STUNNED';
+        enemy.stunTimer = (bDefInt && bDefInt.channelInterruptStunSec) || 4.5;
+        enemy.poise = 0;
+        enemy.vulnMult = enemy.poiseBreakVulnMult || NS.config.POISE_VULN_MULT || 1.50;
+        attacker.stats.poiseBreaks += 1;
+        if (NS.state.run && NS.state.run.active) NS.state.run.resonanceTimer = 5.0;
+        if (enemy.rig) enemy.rig.setStunned(true);
+        spawnVfxMesh('ring', { x: enemy.x, z: enemy.z, color: 0xfff8e1, targetRadius: 5.2, life: 0.48 });
+        spawnVfxMesh('ring', { x: enemy.x, z: enemy.z, color: 0xffe066, targetRadius: 4.0, life: 0.42 });
+        if (NS.engine.audio) NS.engine.audio.playPoiseBreak();
+        if (NS.engine.camera) NS.engine.camera.addShake(0.38, 0.28);
+        if (NS.engine.ui) {
+          NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.9, z: enemy.z }, '打斷成功！破防易傷！', 'poise');
+          NS.engine.ui.showToast('成功打斷' + (enemy.name || 'Boss') + '蓄力大招！觸發破防易傷！');
+        }
+        // Phase 4A Obsidian Hearth: poise break detonates lava shockwave!
+        if ((mods.poiseBreakLavaNovaDmg || 0) > 0 && !o.fromLavaNova) {
+          spawnVfxMesh('ring', { x: enemy.x, z: enemy.z, color: 0xff5722, targetRadius: 3.8, life: 0.36 });
+          applyCircleAoE(attacker, enemy.x, enemy.z, 3.6, {
+            dmg: mods.poiseBreakLavaNovaDmg, poise: 16, burnSec: 2.5, color: 0xff5722, fromLavaNova: true
+          });
+        }
+        if (isCoopConnected && net.isHost() && net.pushStateSyncNow) net.pushStateSyncNow();
+      }
+    }
+
+    if (!brokePoise && poiseDmg > 0 && enemy.maxPoise > 0 && enemy.stunTimer <= 0) {
       enemy.poise = Math.max(0, enemy.poise - poiseDmg);
       if (poiseDmg >= 35) {
         enemy.tauntTargetId = attacker.id;
@@ -3202,33 +3938,73 @@
       }
       if (enemy.poise <= 0) {
         brokePoise = true;
+        var wasBomberWindup = (enemy.defId === 'magma_bomber' && enemy.aiState === 'WINDUP');
         enemy.stunTimer = NS.config.POISE_STUN_SEC;
-        enemy.vulnMult = NS.config.POISE_VULN_MULT;
+        enemy.vulnMult = enemy.poiseBreakVulnMult || NS.config.POISE_VULN_MULT || 1.50;
         enemy.aiState = 'STUNNED';
+        enemy.stateTimer = 0;
         attacker.stats.poiseBreaks += 1;
+        if (NS.state.run && NS.state.run.active) NS.state.run.resonanceTimer = 5.0;
         if (mods.healOnPoiseBreakPct > 0) {
           attacker.hp = Math.min(attacker.maxHp, attacker.hp + Math.round(attacker.maxHp * mods.healOnPoiseBreakPct));
         }
+        // Phase 4A Obsidian Hearth: triggering enemy poise break detonates a lava shockwave!
+        if ((mods.poiseBreakLavaNovaDmg || 0) > 0 && !o.fromLavaNova) {
+          spawnVfxMesh('ring', { x: enemy.x, z: enemy.z, color: 0xff5722, targetRadius: 3.8, life: 0.36 });
+          applyCircleAoE(attacker, enemy.x, enemy.z, 3.6, {
+            dmg: mods.poiseBreakLavaNovaDmg, poise: 16, burnSec: 2.5, color: 0xff5722, fromLavaNova: true
+          });
+        }
+        // Greatsword T3-A 碎甲破韌流: % maxHp shatter burst on poise break!
+        if (w.id === 'melee_greatsword' && mods.gsBreakMaxHpPct > 0 && enemy.hp > 0) {
+          var shatterCap = enemy.isBoss ? 480 : 320;
+          var shatterDmg = Math.min(shatterCap, Math.max(25, Math.round(enemy.maxHp * mods.gsBreakMaxHpPct)));
+          enemy.hp = Math.max(0, enemy.hp - shatterDmg);
+          attacker.stats.dmgDealt += shatterDmg;
+          if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 3.1, z: enemy.z }, '碎甲爆破 -' + shatterDmg, 'crit');
+        }
         if (enemy.rig) enemy.rig.setStunned(true);
-        spawnVfxMesh('ring', { x: enemy.x, z: enemy.z, color: 0xffe066, targetRadius: enemy.isBoss ? 4.4 : 3.4, life: 0.42 });
+        spawnVfxMesh('ring', { x: enemy.x, z: enemy.z, color: 0xfff8e1, targetRadius: enemy.isBoss ? 4.8 : 3.6, life: 0.44 });
+        spawnVfxMesh('ring', { x: enemy.x, z: enemy.z, color: 0xffe066, targetRadius: enemy.isBoss ? 4.0 : 3.0, life: 0.38 });
         if (NS.engine.audio) NS.engine.audio.playPoiseBreak();
         if (NS.engine.camera) NS.engine.camera.addShake(0.32, 0.24);
-        if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.6, z: enemy.z }, '破韌！易傷 +35%', 'poise');
+        if (NS.engine.ui) {
+          NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.6, z: enemy.z }, wasBomberWindup ? '打斷自爆！' : '破防易傷！(+50%)', 'poise');
+        }
         if (enemy.isDummy) addPotionProgressToActor(attacker, 35);
       }
     }
 
-    if (o.armorShredSec) enemy.armorShredTimer = Math.max(enemy.armorShredTimer, o.armorShredSec);
+    var statusDurMult = 1 + (mods.statusProcPct || 0);
+    if (o.armorShredSec) enemy.armorShredTimer = Math.max(enemy.armorShredTimer, o.armorShredSec * statusDurMult);
     if (o.freezeSec) {
-      enemy.frozenTimer = Math.max(enemy.frozenTimer || 0, o.freezeSec);
+      enemy.frozenTimer = Math.max(enemy.frozenTimer || 0, o.freezeSec * statusDurMult);
       enemy.frostVulnMult = Math.max(enemy.frostVulnMult || 1.0, o.frostVulnMult || 1.25);
       if (enemy.rig && enemy.rig.setFrozen) enemy.rig.setFrozen(true);
     }
-    var totalBurn = Math.max(o.burnSec || 0, (o.heavy || o.isCharge) ? (mods.bonusBurnSec || 0) : 0);
-    if (totalBurn > 0) enemy.burnTimer = Math.max(enemy.burnTimer, totalBurn);
-    if (o.poisonSec > 0) enemy.poisonTimer = Math.max(enemy.poisonTimer || 0, o.poisonSec);
+    var emberRelicBurn = ((o.isCharge || o.isSkill2 || attacker.actionState === 'SKILL2') && (mods.emberChargeSkillBurnSec || 0) > 0) ? mods.emberChargeSkillBurnSec : 0;
+    var totalBurn = Math.max(o.burnSec || 0, (o.heavy || o.isCharge) ? (mods.bonusBurnSec || 0) : 0, emberRelicBurn);
+    if (totalBurn > 0) {
+      var hadOtherElem = (enemy.shockVulnTimer > 0 || enemy.slowTimer > 0 || enemy.poisonTimer > 0);
+      enemy.burnTimer = Math.max(enemy.burnTimer, totalBurn * statusDurMult);
+      if (hadOtherElem && NS.state.run && NS.state.run.active) NS.state.run.resonanceTimer = 5.0;
+      // Greatsword T3-B 熔焰焚地流: burn stacks detonate at 3 stacks!
+      if (w.id === 'melee_greatsword' && mods.gsInfernoLv > 0 && !o.fromInfernoDetonate && enemy.hp > 0) {
+        enemy.burnStacks = (enemy.burnStacks || 0) + 1;
+        if (enemy.burnStacks >= 3) {
+          enemy.burnStacks = 0;
+          var infDmg = 75 + mods.gsInfernoLv * 35;
+          spawnVfxMesh('ring', { x: enemy.x, z: enemy.z, color: 0xff5722, targetRadius: 3.2 * (1 + (mods.gsBurnRadiusPct || 0)), life: 0.34 });
+          if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.8, z: enemy.z }, '熔焰引爆！', 'crit');
+          applyCircleAoE(attacker, enemy.x, enemy.z, 3.0 * (1 + (mods.gsBurnRadiusPct || 0)), {
+            dmg: infDmg, poise: 18, color: 0xff5722, fromInfernoDetonate: true
+          });
+        }
+      }
+    }
+    if (o.poisonSec > 0) enemy.poisonTimer = Math.max(enemy.poisonTimer || 0, o.poisonSec * statusDurMult);
     var totalSlow = Math.max(o.slowSec || 0, mods.bonusSlowSec || 0);
-    if (totalSlow > 0) enemy.slowTimer = Math.max(enemy.slowTimer, totalSlow);
+    if (totalSlow > 0) enemy.slowTimer = Math.max(enemy.slowTimer, totalSlow * statusDurMult);
     if (o.tauntSec) {
       enemy.tauntTimer = Math.max(enemy.tauntTimer, o.tauntSec);
       enemy.tauntTargetId = attacker.id;
@@ -3268,6 +4044,12 @@
       }
     }
 
+    // Phase 4A.3 True 2-Bar Boss: Bar 1 reaching 0 triggers 2.2s invulnerable Phase 2 Awakening instead of dying!
+    var triggeredPhase2 = false;
+    if (!enemy.isDummy && enemy.hp <= 0 && enemy.defId === 'molten_colossus' && enemy.hasTwoBarPhase2 && (enemy.phase || 1) < 2) {
+      triggeredPhase2 = startBossPhase2Transition(enemy);
+    }
+
     if (isCoopConnected && net.isHost()) {
       var attackerSlot = attacker.slot || (attacker.isPlayer ? net.getLocalSlot() : net.getRemoteSlot());
       net.broadcastHitResult({
@@ -3290,7 +4072,7 @@
       });
     }
 
-    if (!enemy.isDummy && enemy.hp <= 0) {
+    if (!enemy.isDummy && enemy.hp <= 0 && !triggeredPhase2) {
       onDungeonEnemyKilled(enemy);
     }
   }
@@ -3507,6 +4289,42 @@
         en.stunTimer = dq(row[6]);
         en.burnTimer = dq(row[7]);
         en.shockVulnTimer = dq(row[8]);
+        if (row[16] !== undefined) en.poiseArmorActive = !!row[16];
+        if (row[17] !== undefined) en.isTotem = !!row[17];
+        if (row[18] !== undefined) en.channelTimer = dq(row[18]);
+        if (row[19] !== undefined && row[19] > 0) en.channelDuration = dq(row[19]);
+        if (row[20] !== undefined) en.interruptPoise = Math.max(0, row[20]);
+        if (row[21] !== undefined && row[21] > 0) en.interruptMaxPoise = row[21];
+        if (row[22] !== undefined && row[22] >= 1) {
+          var prevPh = en.phase || 1;
+          en.phase = row[22];
+          if (en.defId === 'furnace_overseer') {
+            en.weaponKey = en.phase >= 2 ? 'twohand_warhammer' : 'chain_mega_flail';
+            if (en.rig && en.rig.setWeaponPhase) en.rig.setWeaponPhase(en.phase);
+            if (prevPh < 2 && en.phase >= 2 && NS.engine.ui) {
+              NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.1, z: en.z }, '監工狂暴・重錘解放！', 'heavy');
+            }
+          } else if (en.defId === 'molten_colossus') {
+            if (en.rig && en.rig.setBossPhase) en.rig.setBossPhase(en.phase);
+            if (prevPh < 2 && en.phase >= 2) {
+              if (NS.engine.audio && NS.engine.audio.playBossPhase2Roar) NS.engine.audio.playBossPhase2Roar();
+              if (NS.engine.camera) NS.engine.camera.addShake(0.42, 0.30);
+              if (NS.engine.ui) {
+                NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.9, z: en.z }, '階段 II · 熔核覺醒！', 'heavy');
+                NS.engine.ui.showToast('🔥 熔核鍛造巨像進入階段 II · 熔核覺醒！');
+              }
+            }
+          }
+        }
+        if (row[23] !== undefined) {
+          en.hammerOverheated = !!row[23];
+          if (en.rig && en.rig.setOverheat) en.rig.setOverheat(en.hammerOverheated);
+        }
+        if (row[24] !== undefined) {
+          en.phaseTransitionTimer = Math.max(0, dq(row[24]));
+        }
+        if (en.phaseTransitionTimer > 0) en.aiState = 'PHASE_TRANSITION';
+        else if (en.channelTimer > 0 && en.stunTimer <= 0) en.aiState = 'CHANNELING';
         if (en.rig) {
           en.rig.group.position.set(en.x, en.y, en.z);
           if (!en.isDummy) en.rig.group.rotation.y = en.facing;
@@ -3574,6 +4392,7 @@
       if (remoteSnap[11] !== undefined) partner.bleedTimer = Math.max(0, dq(remoteSnap[11]));
       else if (partner.downed && !partnerWasDowned) partner.bleedTimer = NS.config.DOWNED_BLEED_SEC;
       if (remoteSnap[12] !== undefined) partner.reviveProgress = Math.max(0, dq(remoteSnap[12]));
+      if (remoteSnap[13] !== undefined) partner.moltenBurnTimer = Math.max(0, dq(remoteSnap[13]));
 
       if (partner.downed) {
         partner.spectating = false;
@@ -3588,8 +4407,7 @@
           }
         }
         if (!partnerWasDowned && NS.engine.ui) {
-          NS.engine.ui.showToast('隊友倒地！靠近光圈施救');
-          NS.engine.ui.spawnFloatingText({ x: partner.x, y: 2.4, z: partner.z }, '隊友倒地！靠近施救', 'heavy');
+          NS.engine.ui.spawnFloatingText({ x: partner.x, y: 2.4, z: partner.z }, 'SOS 救援', 'heavy');
         }
       } else if ((partnerWasDowned || partnerWasSpec) && !partner.spectating && partner.hp > 0) {
         restoreStandingRig(partner);
@@ -3640,6 +4458,7 @@
       if (localSnap[11] !== undefined) p.bleedTimer = Math.max(0, dq(localSnap[11]));
       else if (p.downed && !pWasDowned) p.bleedTimer = NS.config.DOWNED_BLEED_SEC;
       if (localSnap[12] !== undefined) p.reviveProgress = Math.max(0, dq(localSnap[12]));
+      if (localSnap[13] !== undefined) p.moltenBurnTimer = Math.max(0, dq(localSnap[13]));
 
       if (p.downed) {
         p.spectating = false;
@@ -3688,6 +4507,63 @@
         });
       }
     }
+
+    // Phase 4A: Reconcile Host-authoritative Timed Lava Vents packed in 10Hz STATE_SYNC / FULL_SYNC!
+    if (Array.isArray(msg.lv) && msg.lv.length > 0) {
+      var localVents = NS.state.lavaVents || [];
+      for (var lvi = 0; lvi < msg.lv.length; lvi++) {
+        var row = msg.lv[lvi];
+        if (!Array.isArray(row) || row.length < 7) continue;
+        var lvTarget = null;
+        for (var lj = 0; lj < localVents.length; lj++) {
+          if (localVents[lj].id === row[0]) { lvTarget = localVents[lj]; break; }
+        }
+        if (!lvTarget && localVents[lvi]) lvTarget = localVents[lvi];
+        if (!lvTarget && _scene && NS.engine.rig && NS.engine.rig.createLavaVentVisual) {
+          var vOpts = {
+            trapType: row[7] || 'fissure_vent',
+            length: row[8] !== undefined ? dq(row[8]) : 0,
+            width: row[9] !== undefined ? dq(row[9]) : 0,
+            facing: row[10] !== undefined ? dq(row[10]) : 0
+          };
+          var vVis = NS.engine.rig.createLavaVentVisual(window.THREE, _roomTracker, dq(row[1]), dq(row[2]), dq(row[3]) || 2.15, vOpts);
+          _scene.add(vVis.group);
+          lvTarget = {
+            id: row[0],
+            trapType: vOpts.trapType,
+            shape: (vOpts.trapType === 'steam_jet' || vOpts.trapType === 'radial_channel') ? 'rect' : 'circle',
+            x: dq(row[1]),
+            z: dq(row[2]),
+            radius: dq(row[3]) || 2.15,
+            length: vOpts.length,
+            width: vOpts.width,
+            facing: vOpts.facing,
+            phase: 'idle',
+            timer: 1,
+            phaseDur: 1,
+            visual: vVis
+          };
+          localVents.push(lvTarget);
+        }
+        if (lvTarget) {
+          lvTarget.phase = row[4] === 2 ? 'erupt' : (row[4] === 1 ? 'warn' : 'idle');
+          lvTarget.timer = Math.max(0, dq(row[5]));
+          lvTarget.phaseDur = Math.max(0.05, dq(row[6]));
+          if (lvTarget.visual && lvTarget.visual.setPhase) {
+            var vProg = 1 - NS.utils.clamp(lvTarget.timer / lvTarget.phaseDur, 0, 1);
+            lvTarget.visual.setPhase(lvTarget.phase, vProg);
+          }
+        }
+      }
+      NS.state.lavaVents = localVents;
+    }
+    if (msg.portalOpen !== undefined && NS.state.run && NS.state.run.active) {
+      var nextOpenSync = !!msg.portalOpen;
+      if (!!NS.state.run.portalOpen !== nextOpenSync) {
+        NS.state.run.portalOpen = nextOpenSync;
+        if (_env && _env.setPortalOpen) _env.setPortalOpen(nextOpenSync);
+      }
+    }
     return true;
   }
 
@@ -3721,7 +4597,8 @@
       run.mode = 'coop';
       run.difficulty = diffLevel;
       run.chapterId = chapterId;
-      run.chapterIndex = 0;
+      var chDefFs = NS.data.chapters.chapters[chapterId];
+      run.chapterIndex = (chDefFs && typeof chDefFs.index === 'number') ? chDefFs.index : (chapterId === 'ch2_forge' ? 1 : (chapterId === 'ch3_void' ? 2 : 0));
       var mapInfo = NS.data.chapters.generateChapterMap(chapterId);
       run.mapNodes = mapInfo.nodes;
       run.totalCountedTarget = mapInfo.minCountedRooms;
@@ -3801,13 +4678,31 @@
     grantSharedXp(enemy.xp || 9);
 
     spawnVfxMesh('ring', { x: enemy.x, z: enemy.z, color: 0x4ade80, targetRadius: enemy.isBoss ? 4.8 : 1.9, life: 0.34 });
+    if (enemy.isTotem && NS.engine.ui) {
+      var totKillTxt = enemy.defId === 'furnace_core' ? '擊碎熔核爐芯！' : '擊碎再生圖騰！';
+      NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.3, z: enemy.z }, totKillTxt, 'poise');
+    }
     if (enemy.rig) {
       enemy.rig.dispose();
       enemy.rig = null;
     }
+    // When Boss dies, immediately destroy & clean up all remaining Sapling Totems (zero leftover geometry!)
+    if (enemy.isBoss) {
+      for (var ti = NS.state.enemies.length - 1; ti >= 0; ti--) {
+        var sub = NS.state.enemies[ti];
+        if (sub && sub.isTotem && sub !== enemy) {
+          sub.hp = 0;
+          if (sub.rig) { sub.rig.dispose(); sub.rig = null; }
+          NS.state.enemies.splice(ti, 1);
+        }
+      }
+    }
+    if (!fromNetwork && enemy.isTotem && NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+      NS.engine.net.pushStateSyncNow();
+    }
   }
 
-  function applyDamageToActor(actor, rawDmg) {
+  function applyDamageToActor(actor, rawDmg, dmgOpts) {
     if (!actor || actor.downed || actor.spectating) return;
     if (actor.invulnTimer > 0 || (actor.isPlayer && NS.state.debug.godMode)) {
       if (actor.isPlayer && NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: actor.x, y: 2.2, z: actor.z }, '閃避無敵!', 'info');
@@ -3816,17 +4711,37 @@
 
     var w = getWeapon(actor.weaponId);
     var mods = actor.computedMods || createEmptyMods();
+    var dOpts = dmgOpts || {};
     var dmg = rawDmg;
 
-    // Melee innate base DR + relic DR + active charge DR + Greatsword E superArmor DR
+    // Phase 4A Molten Striders / Forge Core: Lava Vent & Magma Pool DR (-35% / -20%)!
+    if (dOpts.isLavaHazard && (mods.lavaHazardDrPct || 0) > 0) {
+      dmg *= (1 - NS.utils.clamp(mods.lavaHazardDrPct, 0, 0.65));
+    }
+
+    // Melee innate base DR + relic DR + active charge DR + Sword & Shield T2 block DR + Greatsword E superArmor DR
     var baseDR = w.baseDR || 0;
+    var isBlocking = (actor.actionState === 'CHARGE' && w.charge && w.charge.damageReduction) || (w.id === 'melee_shield' && actor.shieldHp > 0);
     var chargeDR = (actor.actionState === 'CHARGE' && w.charge && w.charge.damageReduction) ? w.charge.damageReduction : 0;
+    var shieldBlockBonus = (w.id === 'melee_shield' && isBlocking) ? (mods.shieldBlockDrBonus || 0) : 0;
     var superDR = (actor.superArmor && w.skill2 && w.skill2.superArmorDR) ? w.skill2.superArmorDR : 0;
-    var totalDR = NS.utils.clamp(baseDR + (mods.dmgReduction || 0) + chargeDR + superDR, 0, 0.78);
+    var totalDR = NS.utils.clamp(baseDR + (mods.dmgReduction || 0) + chargeDR + shieldBlockBonus + superDR, 0, 0.82);
     if (totalDR > 0) {
       var reduced = Math.round(dmg * totalDR);
       dmg -= reduced;
       actor.stats.dmgTakenBlocked += reduced;
+    }
+    // Phase 4A Forged Counter Bracer: on taking hit or blocking, gain 10% max HP shield (8s CD) + reflect fire AoE within 3.2m!
+    if ((mods.counterShieldPct || 0) > 0 && (actor.counterBracerCd || 0) <= 0) {
+      actor.counterBracerCd = mods.counterShieldCd || 8.0;
+      var cbShield = Math.max(12, Math.round(actor.maxHp * mods.counterShieldPct));
+      actor.shieldHp = Math.max(actor.shieldHp || 0, cbShield);
+      actor.shieldTimer = Math.max(actor.shieldTimer || 0, 6.0);
+      var refR = mods.counterFireReflectRadius || 3.2;
+      spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: 0xff6b1a, targetRadius: refR, life: 0.28 });
+      applyCircleAoE(actor, actor.x, actor.z, refR, {
+        dmg: mods.counterFireReflectDmg || 48, poise: 14, burnSec: 2.5, color: 0xff6b1a
+      });
     }
     if (actor.shieldHp > 0) {
       var absorb = Math.min(actor.shieldHp, dmg);
@@ -3839,6 +4754,16 @@
         applyCircleAoE(actor, actor.x, actor.z, 3.2, { dmg: w.skill2.reflectDmg, poise: 14, color: 0xffe082 });
       }
     }
+    // Sword & Shield T3-A 荊棘反傷流: radiant counter AoE + taunt on block or hit!
+    if (w.id === 'melee_shield' && mods.shThornsDmg > 0) {
+      spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: 0xfde047, targetRadius: 3.5, life: 0.26 });
+      applyCircleAoE(actor, actor.x, actor.z, 3.5, {
+        dmg: mods.shThornsDmg,
+        poise: 18,
+        tauntSec: mods.shThornsTauntSec || 4.0,
+        color: 0xfde047
+      });
+    }
 
     var finalDmg = Math.max(0, Math.round(dmg));
     if (actor.isPlayer && finalDmg > 0 && NS.state.run && NS.state.run.active) {
@@ -3846,6 +4771,29 @@
     }
     actor.hp = Math.max(0, actor.hp - finalDmg);
     actor.stats.dmgTakenBlocked += finalDmg;
+
+    // Phase 4A.3 Option A Core-Linked Boss Hammer Overheat Burn (4.0s DoT!)
+    if (dOpts.applyMoltenBurn && actor.hp > 0 && !actor.downed) {
+      actor.moltenBurnTimer = 4.0;
+      actor.moltenBurnTickAccum = 0;
+      if (NS.engine.ui) {
+        NS.engine.ui.spawnFloatingText({ x: actor.x, y: 2.55, z: actor.z }, '🔥 熔核燃燒!', 'heavy');
+      }
+    }
+
+    // Common T3-A 不屈誓約 Lv.3: 1x/run death-defy (keep 1 HP + 1.5s invuln)!
+    if (actor.hp <= 0 && actor.isPlayer && NS.state.run && NS.state.run.active && mods.deathDefyOnce && !NS.state.run.deathDefyUsed) {
+      NS.state.run.deathDefyUsed = true;
+      actor.hp = 1;
+      actor.invulnTimer = Math.max(actor.invulnTimer || 0, 1.5);
+      spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: 0xfde047, targetRadius: 3.6, life: 0.45 });
+      if (NS.engine.audio) NS.engine.audio.playPoiseBreak();
+      if (NS.engine.ui) {
+        NS.engine.ui.spawnFloatingText({ x: actor.x, y: 2.5, z: actor.z }, '不屈誓約・免死！', 'poise');
+        NS.engine.ui.showToast('不屈誓約發動：保留 1 HP 並獲得 1.5 秒無敵！');
+      }
+      return;
+    }
 
     if (actor.rig) actor.rig.triggerHitFlash(0.14);
     if (actor.isPlayer && NS.engine.camera) NS.engine.camera.addShake(0.18, 0.14);
@@ -3873,8 +4821,7 @@
         if (actor.isPlayer) {
           NS.engine.ui.spawnFloatingText({ x: actor.x, y: 2.4, z: actor.z }, '你已倒地！(20s)', 'heavy');
         } else {
-          NS.engine.ui.spawnFloatingText({ x: actor.x, y: 2.4, z: actor.z }, '隊友倒地！靠近施救', 'heavy');
-          NS.engine.ui.showToast('隊友倒地！靠近光圈施救');
+          NS.engine.ui.spawnFloatingText({ x: actor.x, y: 2.4, z: actor.z }, 'SOS 救援', 'heavy');
         }
       }
       if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
@@ -3943,15 +4890,16 @@
     return hits;
   }
 
-  function triggerChainLightning(attacker, firstTarget) {
+  function triggerChainLightning(attacker, firstTarget, customOpts) {
     if (!attacker || !firstTarget) return 0;
+    var co = customOpts || {};
     var w = NS.data.weapons.ranged_magicbow;
     var sk = w.skill2;
     var mods = (attacker && attacker.computedMods) || createEmptyMods();
-    var maxJumps = (sk.chainJumps || 5) + (mods.chainJumpsBonus || 0);
-    var radius = sk.chainRadius || 6.8;
-    var vulnSec = sk.vulnSec || 5.5;
-    var vulnMult = (sk.vulnMult || 1.30) + (mods.shockVulnBonus || 0);
+    var maxJumps = co.jumps || ((sk.chainJumps || 5) + (mods.chainJumpsBonus || 0));
+    var radius = co.radius || sk.chainRadius || 6.8;
+    var vulnSec = co.vulnSec || sk.vulnSec || 5.5;
+    var vulnMult = co.vulnMult || ((sk.vulnMult || 1.30) + (mods.shockVulnBonus || 0));
 
     var visited = {};
     var cur = firstTarget;
@@ -3960,11 +4908,12 @@
       visited[cur.id] = true;
       jumps += 1;
       applyDamageToEnemy(attacker, cur, {
-        dmg: sk.chainDmg || 52.0,
-        poise: sk.chainPoise || 24,
+        dmg: co.dmg || sk.chainDmg || 52.0,
+        poise: co.poise !== undefined ? co.poise : (sk.chainPoise || 24),
         shockVulnSec: vulnSec,
         shockVulnMult: vulnMult,
         heavy: jumps === 1,
+        fromChainStorm: !!co.fromChainStorm,
         color: sk.color || 0xe879f9
       });
       spawnVfxMesh('hit_flash_cross', { x: cur.x, y: 1.32, z: cur.z, color: 0x7dd3fc, scale: 1.05, life: 0.24 });
@@ -4232,6 +5181,9 @@
       vortexOpts: o.vortexOpts || null,
       heavy: !!o.heavy,
       isCharge: !!o.isCharge,
+      isFullCharge: !!o.isFullCharge,
+      isExplosiveBolt: !!o.isExplosiveBolt,
+      explosiveDmg: o.explosiveDmg || 0,
       color: color,
       hitIds: {},
       mesh: group
@@ -4454,11 +5406,13 @@
     var THREE = window.THREE;
     if (!_scene || !THREE) return null;
 
+    var ownerMods = (owner && owner.computedMods) || createEmptyMods();
+    var maxTurretsAllowed = ownerMods.cbTurretMaxCount >= 2 ? 2 : 1;
     var activeTurrets = [];
     for (var i = 0; i < NS.state.summons.length; i++) {
       if (NS.state.summons[i].kind === 'turret' && NS.state.summons[i].owner === owner) activeTurrets.push(i);
     }
-    if (activeTurrets.length >= (skillDef.maxTurrets || 2)) {
+    if (activeTurrets.length >= maxTurretsAllowed) {
       var oldest = NS.state.summons.splice(activeTurrets[0], 1)[0];
       if (oldest && oldest.mesh && _roomTracker) _roomTracker.release(oldest.mesh);
     }
@@ -4568,13 +5522,16 @@
     _scene.add(group);
     if (_roomTracker) _roomTracker.track(group);
 
+    var cbTurretLv = ownerMods.cbTurretLv || 0;
+    var turretRateMult = cbTurretLv > 0 ? (1 + ([0.18, 0.32, 0.45][cbTurretLv - 1] || 0.18)) : 1.0;
+    var turretSecBonus = cbTurretLv > 0 ? ([3, 5, 8][cbTurretLv - 1] || 3) : 0;
     var rec = {
       owner: owner,
       kind: 'turret',
       x: x,
       z: z,
-      timer: skillDef.turretSec || 12.0,
-      fireInterval: skillDef.fireInterval || 0.62,
+      timer: (skillDef.turretSec || 12.0) + turretSecBonus,
+      fireInterval: (skillDef.fireInterval || 0.62) / turretRateMult,
       fireAccum: 0.2,
       boltDmg: skillDef.boltDmg || 14,
       boltPoise: skillDef.boltPoise || 6,
@@ -4607,9 +5564,15 @@
 
     var stepIdx = actor.comboWindowTimer > 0 ? (actor.comboStep % w.combo.length) : 0;
     var move = w.combo[stepIdx];
-    var speedMult = 1.0 + ((actor.computedMods && actor.computedMods.atkSpeedPct) || 0);
+    var postDodgeAtkBonus = (actor.postDodgeHasteTimer > 0 && actor.computedMods && actor.computedMods.postDodgeAtkSpdPct)
+      ? actor.computedMods.postDodgeAtkSpdPct : 0;
+    var speedMult = 1.0 + ((actor.computedMods && actor.computedMods.atkSpeedPct) || 0) + postDodgeAtkBonus;
     if (actor.frenzyTimer > 0 && w.skill2 && w.skill2.atkSpeedMult) speedMult *= w.skill2.atkSpeedMult;
-    if (actor.overdriveTimer > 0 && w.skill2 && w.skill2.atkSpeedMult) speedMult *= w.skill2.atkSpeedMult;
+    if (actor.overdriveTimer > 0 && w.skill2 && w.skill2.atkSpeedMult) {
+      var cbBarLv = (actor.computedMods && actor.computedMods.cbBarrageLv) || 0;
+      var cbBarMult = cbBarLv > 0 ? (1 + ([0.15, 0.26, 0.38][cbBarLv - 1] || 0.15)) : 1.0;
+      speedMult *= w.skill2.atkSpeedMult * cbBarMult;
+    }
 
     // Single-Direction-Vector Iron Rule: lock enemy within strict weapon range and align model + hitbox + VFX identically
     var resolved = getResolvedAimForActor(actor, aimDir, true, w.autoLockRange);
@@ -4755,6 +5718,10 @@
     if (actor.upgradeCards && actor.upgradeCards.dodge_crit > 0) {
       actor.postDodgeCritBuff = true;
     }
+    actor.postDodgeShadowTimer = 1.6;
+    if (actor.computedMods && actor.computedMods.postDodgeHasteSec > 0) {
+      actor.postDodgeHasteTimer = actor.computedMods.postDodgeHasteSec;
+    }
 
     var len = Math.sqrt((dirX || 0) * (dirX || 0) + (dirZ || 0) * (dirZ || 0));
     if (len > 0.1) {
@@ -4766,7 +5733,8 @@
       actor.dashDirX = cur.x;
       actor.dashDirZ = cur.z;
     }
-    actor.dashSpeed = NS.config.DODGE_SPEED;
+    var dodgeDistBoost = 1 + ((actor.computedMods && actor.computedMods.dodgeDistPct) || 0);
+    actor.dashSpeed = NS.config.DODGE_SPEED * dodgeDistBoost;
 
     spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: 0x38d9ff, targetRadius: 1.6, life: 0.22 });
     spawnVfxMesh('ghost', { x: actor.x, z: actor.z, facing: actor.facing, color: 0x38d9ff, opacity: 0.36, life: 0.20 });
@@ -5067,8 +6035,17 @@
           dmg: move.dmg,
           poise: move.poise,
           heavy: !!move.heavy,
+          comboIdx: cIdx,
           color: slashCol
         });
+        // Sword & Shield T3-B 聖光援護流: 3rd hit shield finisher grants half Aegis shield to teammate!
+        if (w.id === 'melee_shield' && cIdx === 2 && actor.computedMods && actor.computedMods.shAllyShield > 0) {
+          var allySh = actor.isPlayer ? NS.state.partner : NS.state.player;
+          if (allySh && !allySh.downed && !allySh.spectating) {
+            allySh.shieldHp = Math.max(allySh.shieldHp || 0, Math.round(actor.computedMods.shAllyShield * 0.55));
+            allySh.shieldTimer = Math.max(allySh.shieldTimer || 0, 6.0);
+          }
+        }
         // Phase 2.10 Dualblade E Blood-Frenzy: blood-red jagged lightning arcs crackle across slash hits!
         if (w.id === 'melee_dualblade' && actor.frenzyTimer > 0) {
           var fzDir = NS.utils.yawToDir(actor.facing);
@@ -5101,9 +6078,17 @@
       if (actor.overdriveTimer > 0) {
         spawnVfxMesh('heat_smoke', { x: sx, y: 1.32, z: sz, color: 0xfdba74, vy: 2.3, life: 0.36 });
       }
+      var cbMods = actor.computedMods || createEmptyMods();
+      actor.cbShotCounter = (actor.cbShotCounter || 0) + 1;
+      var isExpBolt = cbMods.cbExplosiveEvery > 0 && (actor.cbShotCounter % cbMods.cbExplosiveEvery === 0);
+      if (cbMods.cbDodgeRestoreSec > 0 && actor.cdDodge > 0) {
+        actor.cdDodge = Math.max(0, actor.cdDodge - cbMods.cbDodgeRestoreSec);
+      }
       spawnProjectile({
         owner: actor,
         isCrossbowBolt: true,
+        isExplosiveBolt: isExpBolt,
+        explosiveDmg: isExpBolt ? (28 + (cbMods.cbBarrageLv || 1) * 12) : 0,
         x: sx,
         z: sz,
         vx: d.x * move.projSpeed,
@@ -5114,7 +6099,7 @@
         poise: move.poise,
         pierce: move.pierce,
         ricochet: actor.overdriveTimer > 0 ? 1 : 0,
-        color: actor.overdriveTimer > 0 ? 0xff9100 : 0xffb74d
+        color: isExpBolt ? 0xff5722 : (actor.overdriveTimer > 0 ? 0xff9100 : 0xffb74d)
       });
     } else {
       if (actor.maxAmmo > 0) consumeActorAmmo(actor, move.ammoCost || 1);
@@ -5225,9 +6210,10 @@
         range: NS.utils.lerp(ch.minRange, ch.maxRange, r),
         dmg: lbDmg,
         poise: lbPoise,
-        pierce: ch.pierce,
+        pierce: (ch.pierce || 4) + (mods.pierceBonus || 0),
         heavy: isFull,
         isCharge: true,
+        isFullCharge: isFull,
         length: 1.45,
         radius: 0.09,
         color: 0xb9f6ca
@@ -5299,44 +6285,63 @@
     var fDir = NS.utils.yawToDir(actor.facing);
 
     if (w.id === 'melee_shield') {
+      var shMods = actor.computedMods || createEmptyMods();
+      var shRadMult = 1 + (shMods.shWaveRadiusPct || 0);
+      var allyForShield = actor.isPlayer ? NS.state.partner : NS.state.player;
       if (slot === 1) {
-        // Phase 2.10 Shield Q: 3D Cross Holy Light Fissures + 6 Bouncing 3D Rock Chunks + Rising Holy Pillar!
+        // Phase 2.10/3C Shield Q: widened holy fissure + optional ally Aegis shield (T3-B 聖光援護流)!
+        var qRad = (sk.radius || 3.4) * shRadMult;
         var slamX = actor.x + fDir.x * (sk.slamOffset || 1.65);
         var slamZ = actor.z + fDir.z * (sk.slamOffset || 1.65);
-        spawnVfxMesh('holy_cross_fissure', { x: slamX, z: slamZ, facing: actor.facing, radius: sk.radius || 3.4, color: sk.color, life: 0.56 });
+        spawnVfxMesh('holy_cross_fissure', { x: slamX, z: slamZ, facing: actor.facing, radius: qRad, color: sk.color, life: 0.56 });
         spawnVfxMesh('holy_pillar', { x: slamX, z: slamZ, color: 0xffd54f, life: 0.44 });
-        spawnVfxMesh('ring', { x: slamX, z: slamZ, color: sk.color, targetRadius: sk.radius || 3.4, life: 0.40 });
+        spawnVfxMesh('ring', { x: slamX, z: slamZ, color: sk.color, targetRadius: qRad, life: 0.40 });
         spawnRockBurst(slamX, slamZ, 6, { speed: 4.0, upSpeed: 5.2, color: 0x8d8274 });
         if (actor.isPlayer && NS.engine.camera) NS.engine.camera.addShake(0.24, 0.16);
-        applyCircleAoE(actor, slamX, slamZ, sk.radius || 3.4, {
+        applyCircleAoE(actor, slamX, slamZ, qRad, {
           dmg: sk.dmg, poise: sk.poise, tauntSec: sk.tauntSec, hitstunSec: 0.55, heavy: true, color: sk.color
         });
+        if (shMods.shAllyShield > 0 && allyForShield && !allyForShield.downed && !allyForShield.spectating) {
+          allyForShield.shieldHp = Math.max(allyForShield.shieldHp || 0, shMods.shAllyShield);
+          allyForShield.shieldTimer = Math.max(allyForShield.shieldTimer || 0, 7.0);
+          spawnVfxMesh('ring', { x: allyForShield.x, z: allyForShield.z, color: 0xffe082, targetRadius: 2.2, life: 0.34 });
+        }
       } else {
-        // Bastion Domain: plant shield & unfold Hexagonal Holy Shield Wall + counter-rotating rune bands!
+        // Bastion Domain: plant shield & unfold Hexagonal Holy Shield Wall + ally Aegis share!
+        var eRad = (sk.radius || 4.8) * shRadMult;
         _lastAttackAlign.vfx3dCounts.shield += 1;
-        actor.shieldHp = sk.shieldAmount + ((actor.computedMods && actor.computedMods.shieldBonus) || 0);
+        actor.shieldHp = sk.shieldAmount + (shMods.shieldBonus || 0);
         actor.shieldTimer = sk.shieldSec;
-        spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: sk.color, targetRadius: sk.radius, life: 0.44 });
-        spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: 0x38d9ff, targetRadius: sk.radius * 0.72, life: 0.34 });
-        applyCircleAoE(actor, actor.x, actor.z, sk.radius, { dmg: sk.dmg, poise: sk.poise, heavy: true, color: sk.color });
+        if (shMods.shAllyShield > 0 && allyForShield && !allyForShield.downed && !allyForShield.spectating) {
+          allyForShield.shieldHp = Math.max(allyForShield.shieldHp || 0, shMods.shAllyShield);
+          allyForShield.shieldTimer = Math.max(allyForShield.shieldTimer || 0, sk.shieldSec || 6.5);
+          spawnVfxMesh('ring', { x: allyForShield.x, z: allyForShield.z, color: 0xffd54f, targetRadius: 2.5, life: 0.38 });
+        }
+        spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: sk.color, targetRadius: eRad, life: 0.44 });
+        spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: 0x38d9ff, targetRadius: eRad * 0.72, life: 0.34 });
+        applyCircleAoE(actor, actor.x, actor.z, eRad, { dmg: sk.dmg, poise: sk.poise, heavy: true, color: sk.color });
       }
     } else if (w.id === 'melee_greatsword') {
+      var gsMods = actor.computedMods || createEmptyMods();
+      var gsBurnScale = 1 + (gsMods.gsBurnRadiusPct || 0);
       if (slot === 1) {
-        spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: sk.color, targetRadius: sk.radius, life: 0.38 });
+        spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: sk.color, targetRadius: sk.radius * gsBurnScale, life: 0.38 });
         spawnVfxMesh('line_fissure', { x: actor.x, z: actor.z, facing: actor.facing, length: 3.8, width: 1.65, color: 0xff6d00, life: 0.44 });
         spawnRockBurst(actor.x, actor.z, 6, { lineMode: true, dirX: fDir.x, dirZ: fDir.z, length: 3.8, color: 0x6b5c4d });
         if (actor.isPlayer && NS.engine.camera) NS.engine.camera.addShake(0.26, 0.18);
-        applyCircleAoE(actor, actor.x, actor.z, sk.radius, {
-          dmg: sk.dmg, poise: sk.poise, armorShredSec: sk.armorShredSec, heavy: true, color: sk.color
+        applyCircleAoE(actor, actor.x, actor.z, sk.radius * gsBurnScale, {
+          dmg: sk.dmg, poise: sk.poise, armorShredSec: sk.armorShredSec, burnSec: gsMods.gsInfernoLv > 0 ? (2.5 + gsMods.gsInfernoLv) : 0, heavy: true, color: sk.color
         });
       } else {
-        // Phase 2.11 Greatsword E Titan Skyfall: Style-1 Lava Crack Ground Decal + Soft-Edge Billowing Flame Eruption + 14 Flying Gold Sparks + Rock Chunks (ZERO thick rings / ZERO cones!)
+        // Phase 2.11/3C Greatsword E Titan Skyfall + T3-B 熔焰焚地流 wider/longer burn zone!
+        var gsERad = sk.radius * gsBurnScale;
+        var gsBurnSec = sk.burnSec + (gsMods.bonusBurnSec || 0);
         spawnVfxMesh('titan_flame_pillar', { x: actor.x, z: actor.z, life: 0.68 });
         spawnSparkSpray(actor.x, 0.45, actor.z, 14, { type: 'lava_spark', color: 0xffc857, speed: 5.4, upSpeed: 6.8, life: 0.58 });
         spawnRockBurst(actor.x, actor.z, 6, { speed: 4.5, upSpeed: 5.6, color: 0x5c4b42 });
         if (actor.isPlayer && NS.engine.camera) NS.engine.camera.addShake(0.38, 0.28);
-        applyCircleAoE(actor, actor.x, actor.z, sk.radius, { dmg: sk.dmg, poise: sk.poise, burnSec: sk.burnSec, heavy: true, color: sk.color });
-        spawnZoneSummon({ owner: actor, x: actor.x, z: actor.z, radius: sk.radius * 0.80, duration: sk.burnSec, tickInterval: 0.75, tickDmg: 22, tickPoise: 8, burnSec: 2, color: 0xff5722 });
+        applyCircleAoE(actor, actor.x, actor.z, gsERad, { dmg: sk.dmg, poise: sk.poise, burnSec: gsBurnSec, heavy: true, color: sk.color });
+        spawnZoneSummon({ owner: actor, x: actor.x, z: actor.z, radius: gsERad * 0.80, duration: gsBurnSec, tickInterval: 0.75, tickDmg: 22, tickPoise: 8, burnSec: 2.5, color: 0xff5722 });
       }
     } else if (w.id === 'melee_dualblade') {
       if (slot === 1) {
@@ -5416,15 +6421,21 @@
           color: sk.color
         });
       } else {
-        // Skyward shot rising into the heavens, followed by dense Starfall Arrow Rain!
+        // Skyward shot rising into the heavens, followed by dense Starfall Arrow Rain (+ Longbow T3-B 星落箭雨流)!
+        var lbMods = actor.computedMods || createEmptyMods();
+        var sfLv = lbMods.lbStarfallLv || 0;
+        var sfDurBonus = sfLv > 0 ? ([1.0, 1.8, 2.6][sfLv - 1] || 1.0) : 0;
+        var sfRateMult = sfLv > 0 ? (1 + ([0.18, 0.30, 0.42][sfLv - 1] || 0.18)) : 1.0;
         spawnVfxMesh('sky_arrow', { x: actor.x, y: 1.8, z: actor.z, color: 0xb9f6ca, life: 0.36 });
         var rainTarget = findAutoLockTarget(actor.x, actor.z, sk.castRange);
         var rx = rainTarget ? rainTarget.x : clampToArenaCoord(actor.x + fDir.x * 6.0);
         var rz = rainTarget ? rainTarget.z : clampToArenaCoord(actor.z + fDir.z * 6.0);
         spawnZoneSummon({
           owner: actor, kind: 'starfall', x: rx, z: rz, radius: sk.radius,
-          delaySec: sk.delaySec || 0.28, duration: sk.zoneSec,
-          tickInterval: sk.tickInterval, tickDmg: sk.tickDmg, tickPoise: sk.tickPoise, color: sk.color
+          delaySec: sk.delaySec || 0.28, duration: sk.zoneSec + sfDurBonus,
+          tickInterval: (sk.tickInterval || 0.42) / sfRateMult,
+          tickDmg: sk.tickDmg, tickPoise: sk.tickPoise,
+          slowSec: sfLv > 0 ? 2.5 : 0, color: sk.color
         });
       }
     } else if (w.id === 'ranged_crossbow') {
@@ -5434,8 +6445,9 @@
         var tz = actor.pendingThrowZ !== undefined ? actor.pendingThrowZ : clampToArenaCoord(actor.z + fDir.z * 1.2);
         spawnTurretFlight(actor, actor.x, actor.z, tx, tz, sk);
       } else {
-        // Dual-Wield Overdrive: infinite ammo, +5% dmg, dual physical crossbows; ends with 1.4s forced reload!
-        actor.overdriveTimer = sk.buffSec;
+        // Dual-Wield Overdrive (+ Crossbow T2 速射機括 duration bonus); ends with 1.4s forced reload!
+        var cbModsE = actor.computedMods || createEmptyMods();
+        actor.overdriveTimer = sk.buffSec + (cbModsE.overdriveSecBonus || 0);
         actor.overdriveWasActive = true;
         actor.overdriveAltHand = 0;
         actor.reloading = false;
@@ -5515,11 +6527,13 @@
       cosmetics.equippedSkin = patch.skinId;
       cosmetics.equippedByBranch[p.weaponId] = patch.skinId;
     }
-    var activeSkin = NS.state.meta.equippedSkin || cosmetics.equippedSkin || 'skin_default';
+    var activeSkin = resolvePlayerSkinForWeapon(p.weaponId);
+    NS.state.meta.equippedSkin = activeSkin;
+    cosmetics.equippedSkin = activeSkin;
     p.rig.applyWeaponAndSkin(
       p.weaponId,
       activeSkin,
-      { hairColor: cosmetics.hairColor, outfitColor: cosmetics.outfitColor }
+      { hairColor: cosmetics.hairColor, outfitColor: cosmetics.outfitColor, weaponAuraEnabled: isWeaponAuraActive() }
     );
     if (NS.engine.net && NS.engine.net.syncLocalProfile) NS.engine.net.syncLocalProfile();
     if (NS.engine.save && NS.engine.save.saveLocal) {
@@ -5540,9 +6554,15 @@
     }
     if (p.rig) {
       var cos = NS.state.meta.cosmetics;
-      var activeSkin = NS.state.meta.equippedSkin || (cos && cos.equippedSkin) || 'skin_default';
+      var activeSkin = resolvePlayerSkinForWeapon(p.weaponId);
+      NS.state.meta.equippedSkin = activeSkin;
+      if (cos) cos.equippedSkin = activeSkin;
       p.rig.setGender(cos.gender);
-      p.rig.applyWeaponAndSkin(p.weaponId, activeSkin, { hairColor: cos.hairColor, outfitColor: cos.outfitColor });
+      p.rig.applyWeaponAndSkin(p.weaponId, activeSkin, {
+        hairColor: cos.hairColor,
+        outfitColor: cos.outfitColor,
+        weaponAuraEnabled: isWeaponAuraActive()
+      });
     }
     if (NS.engine.net && NS.engine.net.syncLocalProfile) NS.engine.net.syncLocalProfile();
   }
@@ -5648,7 +6668,7 @@
     // Phase 3B.3: Broadcast enemy/Boss telegraph immediately from HOST to GUEST so red warnings appear with zero lag!
     if (!opts.fromNetwork && NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.broadcastEnemyTelegraph) {
       var qFn = NS.engine.net.q;
-      NS.engine.net.broadcastEnemyTelegraph({
+      var tgPayload = {
         id: tgId,
         tgType: tg.type,
         x: qFn(tg.x),
@@ -5661,7 +6681,17 @@
         wid: qFn(tg.width),
         dur: qFn(tg.total),
         rem: qFn(tg.remaining)
-      });
+      };
+      if (opts.mortarShell) {
+        tgPayload.ms = [
+          qFn(opts.mortarShell.sx),
+          qFn(opts.mortarShell.sy),
+          qFn(opts.mortarShell.sz),
+          qFn(opts.mortarShell.peakY),
+          qFn(opts.mortarShell.dur)
+        ];
+      }
+      NS.engine.net.broadcastEnemyTelegraph(tgPayload);
     }
     return tg;
   }
@@ -5679,6 +6709,21 @@
       }
     }
     _lastAttackAlign.syncedTelegraphCount = (_lastAttackAlign.syncedTelegraphCount || 0) + 1;
+    if (msg.ms && msg.ms.length >= 5) {
+      var msDur = Math.max(0.25, dq(msg.ms[4]) || dq(msg.dur) || rem);
+      spawnMortarShell({
+        startX: dq(msg.ms[0]),
+        startY: dq(msg.ms[1]),
+        startZ: dq(msg.ms[2]),
+        targetX: dq(msg.x),
+        targetZ: dq(msg.z),
+        peakY: dq(msg.ms[3]) || 5.2,
+        duration: msDur,
+        elapsed: Math.max(0, msDur - rem)
+      });
+      _lastAttackAlign.syncedMortarShellCount = (_lastAttackAlign.syncedMortarShellCount || 0) + 1;
+      if (NS.engine.audio && NS.engine.audio.playMortarLaunch) NS.engine.audio.playMortarLaunch();
+    }
     return spawnTelegraph({
       id: id,
       fromNetwork: true,
@@ -5697,7 +6742,7 @@
     });
   }
 
-  function selectEnemyTargetActor(en) {
+  function selectEnemyTargetActor(en, dt) {
     var candidates = [NS.state.player, NS.state.partner].filter(function (a) {
       return a && !a.downed && !a.spectating;
     });
@@ -5706,6 +6751,38 @@
     if (en.tauntTimer > 0 && en.tauntTargetId) {
       for (var t = 0; t < candidates.length; t++) {
         if (candidates[t].id === en.tauntTargetId) return candidates[t];
+      }
+    }
+
+    // Phase 4A.2 Target-Lock Hysteresis for Mortar / Ranged Turrets (eliminates equidistant aim jitter!)
+    var useHysteresis = (en.archetype === 'mortar' || en.archetype === 'ranged');
+    if (useHysteresis) {
+      if (en.targetLockTimer > 0 && dt) en.targetLockTimer = Math.max(0, en.targetLockTimer - dt);
+      var curLocked = null;
+      if (en.lockedTargetId) {
+        for (var ci = 0; ci < candidates.length; ci++) {
+          if (candidates[ci].id === en.lockedTargetId) { curLocked = candidates[ci]; break; }
+        }
+      }
+      // Strictly hold locked target during WINDUP / firing!
+      if (curLocked && en.aiState === 'WINDUP') return curLocked;
+      if (curLocked && en.targetLockTimer > 0) {
+        var curDist = NS.utils.dist2D(en.x, en.z, curLocked.x, curLocked.z);
+        var closerOverride = null;
+        var closestOverrideDist = curDist;
+        for (var oi = 0; oi < candidates.length; oi++) {
+          var cand = candidates[oi];
+          if (cand.id === curLocked.id) continue;
+          var cd = NS.utils.dist2D(en.x, en.z, cand.x, cand.z);
+          if (cd + 2.5 <= curDist && cd < closestOverrideDist) {
+            closestOverrideDist = cd;
+            closerOverride = cand;
+          }
+        }
+        if (!closerOverride) return curLocked;
+        en.lockedTargetId = closerOverride.id;
+        en.targetLockTimer = 1.8;
+        return closerOverride;
       }
     }
 
@@ -5720,7 +6797,109 @@
         best = a;
       }
     }
+    if (useHysteresis && best) {
+      if (en.lockedTargetId && en.lockedTargetId !== best.id) {
+        var prevCand = null;
+        for (var pi2 = 0; pi2 < candidates.length; pi2++) {
+          if (candidates[pi2].id === en.lockedTargetId) { prevCand = candidates[pi2]; break; }
+        }
+        if (prevCand) {
+          var prevD = NS.utils.dist2D(en.x, en.z, prevCand.x, prevCand.z);
+          var bestD = NS.utils.dist2D(en.x, en.z, best.x, best.z);
+          // Even after lock expires, require >= 2.5m clear proximity advantage to switch away from alive target!
+          if (bestD + 2.5 > prevD) {
+            en.targetLockTimer = 1.8;
+            return prevCand;
+          }
+        }
+      }
+      en.lockedTargetId = best.id;
+      en.targetLockTimer = 1.8;
+    }
     return best;
+  }
+
+  function startBossChannel(boss) {
+    if (!boss || !boss.isBoss || boss.hp <= 0) return false;
+    var bDef = NS.data.chapters && NS.data.chapters.enemies && NS.data.chapters.enemies[boss.defId];
+    var dur = (bDef && bDef.channelDurationSec) || 4.0;
+    var intPoise = (bDef && bDef.channelInterruptPoise) || 140;
+    boss.channelTriggeredHalfHp = true;
+    boss.aiState = 'CHANNELING';
+    boss.channelDuration = dur;
+    boss.channelTimer = dur;
+    boss.interruptMaxPoise = intPoise;
+    boss.interruptPoise = intPoise;
+    boss.channelCooldown = (bDef && bDef.channelCooldownSec) || 22.0;
+    spawnTelegraph({
+      type: 'circle',
+      x: boss.x,
+      z: boss.z,
+      radius: 12.2,
+      duration: dur,
+      onResolve: function () {}
+    });
+    spawnVfxMesh('ring', { x: boss.x, z: boss.z, color: boss.defId === 'molten_colossus' ? 0xff5722 : 0xfacc15, targetRadius: 5.5, life: 0.45 });
+    if (NS.engine.audio) NS.engine.audio.playWarning();
+    if (NS.engine.ui) {
+      NS.engine.ui.spawnFloatingText({ x: boss.x, y: 3.6, z: boss.z }, '⚡ 集中削韌打斷！', 'poise');
+      var chMsg = boss.defId === 'molten_colossus'
+        ? '熔核鍛造巨像蓄力熔爐毀滅重擊！⚡ 集中削韌打斷！'
+        : '古樹守衛正在蓄力震盪波！⚡ 集中削韌打斷！';
+      NS.engine.ui.showToast(chMsg);
+    }
+    if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+      NS.engine.net.pushStateSyncNow();
+    }
+    return true;
+  }
+
+  function spawnBossSaplingTotems(boss, countOverride) {
+    if (!boss || !boss.isBoss || boss.hp <= 0) return [];
+    var bDef = NS.data.chapters && NS.data.chapters.enemies && NS.data.chapters.enemies[boss.defId];
+    var totemDefId = (bDef && bDef.totemDefId) || 'sapling_totem';
+    var isCore = totemDefId === 'furnace_core';
+    var maxActive = (bDef && bDef.totemMaxActive) || 2;
+    var liveTotems = 0;
+    for (var i = 0; i < NS.state.enemies.length; i++) {
+      if (NS.state.enemies[i].isTotem && NS.state.enemies[i].hp > 0) liveTotems += 1;
+    }
+    var slots = Math.max(0, maxActive - liveTotems);
+    if (slots <= 0) return [];
+    var toSpawn = Math.min(slots, countOverride || (isCore ? 2 : (NS.utils.prng() < 0.55 ? 2 : 1)));
+    var spawned = [];
+    var baseAng = NS.utils.prng() * Math.PI * 2;
+    var corePedestals = [{ x: -7.8, z: -1.2 }, { x: 7.8, z: -1.2 }];
+    for (var t = 0; t < toSpawn; t++) {
+      var tx, tz;
+      if (isCore) {
+        // Place furnace_core on unoccupied lateral high-pressure pedestals
+        var ped = corePedestals[(liveTotems + t) % corePedestals.length];
+        tx = ped.x;
+        tz = ped.z;
+      } else {
+        var ang = baseAng + (t * Math.PI) + (t === 0 ? -0.55 : 0.55);
+        tx = clampToArenaCoord(Math.cos(ang) * 7.4);
+        tz = clampToArenaCoord(Math.sin(ang) * 6.2 - 1.2);
+      }
+      var tot = spawnEnemyFromDef(totemDefId, tx, tz);
+      if (tot) {
+        tot.linkedBossId = boss.id;
+        spawned.push(tot);
+        spawnVfxMesh('ring', { x: tot.x, z: tot.z, color: isCore ? 0xff5722 : 0x34d399, targetRadius: 2.4, life: 0.40 });
+      }
+    }
+    if (spawned.length > 0) {
+      if (NS.engine.ui) {
+        NS.engine.ui.showToast(isCore
+          ? '熔爐過載！雙側高壓熔核爐芯啟動，遠程請優先摧毀！'
+          : '古樹召喚了「再生樹苗圖騰」！遠程請優先集火擊碎！');
+      }
+      if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+        NS.engine.net.pushStateSyncNow();
+      }
+    }
+    return spawned;
   }
 
   function stepDungeonEnemy(en, dt) {
@@ -5729,12 +6908,78 @@
       en.hitstopTimer = Math.max(0, en.hitstopTimer - dt);
       return;
     }
+    // Phase 4A.3 True 2-Bar Boss 2.2s Invulnerable Phase 2 Awakening Transition (refills HP bar 1 -> phase2MaxHp!)
+    if ((en.phaseTransitionTimer || 0) > 0) {
+      en.aiState = 'PHASE_TRANSITION';
+      en.phaseTransitionTimer = Math.max(0, en.phaseTransitionTimer - dt);
+      var tDur = Math.max(0.1, en.phaseTransitionDur || 2.2);
+      var refillProg = 1 - en.phaseTransitionTimer / tDur;
+      en.hp = Math.max(1, Math.round(en.maxHp * NS.utils.clamp(refillProg, 0.02, 1)));
+      if (en.phaseTransitionTimer <= 0) {
+        en.hp = en.maxHp;
+        en.aiState = 'CHASE';
+        en.cdTimer = 0.75;
+        if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+          NS.engine.net.pushStateSyncNow();
+        }
+      }
+      return;
+    }
+    // Phase 3C Regeneration Sapling Totem: stationary; heals linked Boss & grants DR until destroyed!
+    if (en.isTotem || en.archetype === 'totem') {
+      en.aiState = 'IDLE';
+      var tDef = NS.data.chapters && NS.data.chapters.enemies && NS.data.chapters.enemies[en.defId];
+      var bossRef = null;
+      for (var bi = 0; bi < NS.state.enemies.length; bi++) {
+        if (NS.state.enemies[bi].isBoss && NS.state.enemies[bi].hp > 0) {
+          bossRef = NS.state.enemies[bi];
+          break;
+        }
+      }
+      if (bossRef) {
+        var healRate = (tDef && tDef.healBossPctPerSec) || 0.024;
+        bossRef.hp = Math.min(bossRef.maxHp, bossRef.hp + bossRef.maxHp * healRate * dt);
+      }
+      return;
+    }
     if (en.stunTimer > 0 || en.frozenTimer > 0 || en.hitstunTimer > 0) {
       en.aiState = 'STUNNED';
       return;
     }
 
-    var target = selectEnemyTargetActor(en);
+    // Phase 3C Boss Active 4.0s Interruptible Channel
+    if (en.isBoss && en.aiState === 'CHANNELING') {
+      en.channelTimer = Math.max(0, en.channelTimer - dt);
+      if (en.channelTimer <= 0) {
+        // Channel completed uninterrupted -> release heavy arena shockwave (can dodge, block, or hide behind tall cover!)
+        var bDefFail = NS.data.chapters && NS.data.chapters.enemies && NS.data.chapters.enemies[en.defId];
+        var shockDmg = (bDefFail && bDefFail.channelFailDmg) || 68;
+        en.aiState = 'CHASE';
+        en.cdTimer = en.attackCd;
+        en.interruptPoise = 0;
+        spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xef4444, targetRadius: 12.2, life: 0.55 });
+        spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xfacc15, targetRadius: 8.4, life: 0.42 });
+        if (NS.engine.camera) NS.engine.camera.addShake(0.42, 0.32);
+        if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.4, z: en.z }, en.defId === 'molten_colossus' ? '熔爐毀滅衝擊！' : '古樹震盪波！', 'heavy');
+        var party = [NS.state.player, NS.state.partner];
+        for (var pi = 0; pi < party.length; pi++) {
+          var acP = party[pi];
+          if (!acP || acP.downed || acP.spectating) continue;
+          // Tall cover shields player from arena shockwave!
+          if (!hasLineOfSight(en.x, en.z, acP.x, acP.z)) {
+            if (acP.isPlayer && NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: acP.x, y: 2.3, z: acP.z }, '掩體擋下震盪！', 'info');
+            continue;
+          }
+          applyDamageToActor(acP, shockDmg);
+        }
+        if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+          NS.engine.net.pushStateSyncNow();
+        }
+      }
+      return;
+    }
+
+    var target = selectEnemyTargetActor(en, dt);
     if (!target) return;
 
     var dx = target.x - en.x;
@@ -5761,8 +7006,32 @@
       return;
     }
 
+    if (en.aiState === 'FLAIL_WHIRL' || en.aiState === 'HAMMER_SWEEP' || en.aiState === 'HAMMER_SLAM' || en.aiState === 'P2_WIDE_SWEEP' || en.aiState === 'P2_JUMP_SLAM') {
+      en.stateTimer -= dt;
+      // Slow menacing advance while whirling chain flail or raising two-handed warhammer
+      if (dist > 2.2) {
+        var advSpd = (en.aiState === 'P2_JUMP_SLAM') ? 0.85 : 0.28;
+        en.x += (dx / dist) * en.speed * advSpd * slowMult * dt;
+        en.z += (dz / dist) * en.speed * advSpd * slowMult * dt;
+        clampEnemyToArena(en);
+      }
+      if (en.stateTimer <= 0) {
+        en.aiState = 'CHASE';
+        en.cdTimer = en.attackCd;
+      }
+      return;
+    }
+
     if (en.aiState === 'WINDUP') {
       en.stateTimer -= dt;
+      if (en.defId === 'magma_bomber') {
+        en.bombTickAccum = (en.bombTickAccum || 0) + dt;
+        if (en.bombTickAccum >= 0.28) {
+          en.bombTickAccum = 0;
+          var urgency = NS.utils.clamp(1 - en.stateTimer / Math.max(0.1, en.windupSec || 1.3), 0, 1);
+          if (NS.engine.audio && NS.engine.audio.playBombTick) NS.engine.audio.playBombTick(urgency);
+        }
+      }
       if (en.stateTimer <= 0) {
         en.aiState = 'CHASE';
         en.cdTimer = en.attackCd;
@@ -5771,31 +7040,69 @@
     }
 
     en.aiState = 'CHASE';
-    en.facing = NS.utils.dirToYaw(dx, dz);
+    var desiredYaw = NS.utils.dirToYaw(dx, dz);
+    if (en.archetype === 'mortar' || en.archetype === 'ranged') {
+      // Smooth angular-velocity-capped turn (<= 3.6 rad/s) prevents jittery turret snapping!
+      var maxTurnStep = 3.6 * dt;
+      var yawDelta = Math.atan2(Math.sin(desiredYaw - en.facing), Math.cos(desiredYaw - en.facing));
+      en.facing += NS.utils.clamp(yawDelta, -maxTurnStep, maxTurnStep);
+    } else {
+      en.facing = desiredYaw;
+    }
     if (en.cdTimer > 0) en.cdTimer = Math.max(0, en.cdTimer - dt);
 
     if (en.archetype === 'boss') {
       var def = NS.data.chapters.enemies[en.defId];
+      // Phase 3C / 4A Boss Half-HP Phase 2 (Furnace Overload / Treant Totems & 4.0s Interruptible Channel!)
+      if (en.channelCooldown > 0) en.channelCooldown = Math.max(0, en.channelCooldown - dt);
+      if (en.totemCooldown > 0) en.totemCooldown = Math.max(0, en.totemCooldown - dt);
+      var triggerHpPct = (def && def.channelTriggerHpPct) || 0.55;
+      var hpFrac = en.hp / Math.max(1, en.maxHp);
+      if (en.defId === 'molten_colossus' && !en.p1CoresSpawned && (en.phase || 1) === 1 && hpFrac <= ((def && def.phase2HpPct) || 0.55)) {
+        en.p1CoresSpawned = true;
+        en.totemCooldown = (def && def.totemCooldownSec) || 17.5;
+        spawnBossSaplingTotems(en, 2);
+        startBossChannel(en);
+        return;
+      }
+      if (hpFrac <= triggerHpPct && (!en.channelTriggeredHalfHp || en.channelCooldown <= 0)) {
+        startBossChannel(en);
+        return;
+      }
+      if (en.totemCooldown <= 0 && (en.defId !== 'molten_colossus' || en.p1CoresSpawned || (en.phase || 1) >= 2)) {
+        en.totemCooldown = (def && def.totemCooldownSec) || 16.0;
+        spawnBossSaplingTotems(en);
+      }
       if (dist > 4.2) {
         var bSteer = steerMoveDir(en.x, en.z, en.radius, dx / dist, dz / dist, target.x, target.z, en.id);
         en.x += bSteer.x * en.speed * slowMult * dt;
         en.z += bSteer.z * en.speed * slowMult * dt;
       }
-      if (en.cdTimer <= 0 && def && def.patterns) {
-        var pat = def.patterns[en.patternIdx % def.patterns.length];
+      var patPool = (en.phase >= 2 && def && def.phase2Patterns && def.phase2Patterns.length)
+        ? def.phase2Patterns
+        : (def && def.patterns);
+      if (en.cdTimer <= 0 && patPool && patPool.length) {
+        var pat = patPool[en.patternIdx % patPool.length];
         en.patternIdx += 1;
         en.activePattern = pat;
-        en.aiState = 'WINDUP';
+        en.aiState = (pat.type === 'p2_wide_sweep') ? 'P2_WIDE_SWEEP' : ((pat.type === 'p2_jump_slam') ? 'P2_JUMP_SLAM' : 'WINDUP');
         en.stateTimer = pat.windup;
 
-        if (pat.type === 'cone') {
+        if (pat.type === 'cone' || pat.type === 'twin_cone' || pat.type === 'p2_wide_sweep') {
           var coneFace = en.facing;
           var coneDir = NS.utils.yawToDir(coneFace);
+          var isP2Sweep = (pat.type === 'p2_wide_sweep');
           spawnTelegraph({
             type: 'cone', x: en.x, z: en.z, facing: coneFace, range: pat.range, arc: pat.arc, duration: pat.windup,
             onResolve: function () {
               if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
-              spawnVfxMesh('slash', { x: en.x, z: en.z, facing: coneFace, radius: pat.range, arc: pat.arc, color: 0xef4444, life: 0.28 });
+              var burnFlag = !!(pat.isHammer && en.hammerOverheated);
+              spawnVfxMesh('slash', {
+                x: en.x, z: en.z, facing: coneFace, radius: pat.range, arc: pat.arc,
+                color: isP2Sweep ? 0xff4500 : (pat.type === 'twin_cone' ? 0xff6b1a : 0xef4444),
+                life: isP2Sweep ? 0.34 : 0.28
+              });
+              if (isP2Sweep && NS.engine.camera) NS.engine.camera.addShake(0.28, 0.20);
               var list = [NS.state.player, NS.state.partner];
               for (var k = 0; k < list.length; k++) {
                 var a = list[k];
@@ -5803,11 +7110,123 @@
                 var d2 = NS.utils.dist2D(en.x, en.z, a.x, a.z);
                 if (d2 <= pat.range + a.radius) {
                   var dot = ((a.x - en.x) * coneDir.x + (a.z - en.z) * coneDir.z) / Math.max(0.01, d2);
-                  if (dot >= Math.cos(pat.arc * 0.5) || d2 < 1.5) applyDamageToActor(a, pat.dmg);
+                  if (dot >= Math.cos(pat.arc * 0.5) || d2 < 1.5) applyDamageToActor(a, pat.dmg, { applyMoltenBurn: burnFlag });
+                }
+              }
+              if (pat.type === 'twin_cone') {
+                spawnTelegraph({
+                  type: 'cone', x: en.x, z: en.z, facing: en.facing, range: pat.range + 0.5, arc: pat.arc, duration: 0.45,
+                  onResolve: function () {
+                    if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+                    var f2Dir = NS.utils.yawToDir(en.facing);
+                    var burnFlag2 = !!(pat.isHammer && en.hammerOverheated);
+                    spawnVfxMesh('slash', { x: en.x, z: en.z, facing: en.facing, radius: pat.range + 0.5, arc: pat.arc, color: 0xff4500, life: 0.28 });
+                    var l2 = [NS.state.player, NS.state.partner];
+                    for (var k2 = 0; k2 < l2.length; k2++) {
+                      var a2 = l2[k2];
+                      if (!a2 || a2.downed) continue;
+                      var d2b = NS.utils.dist2D(en.x, en.z, a2.x, a2.z);
+                      if (d2b <= pat.range + 0.5 + a2.radius) {
+                        var dot2 = ((a2.x - en.x) * f2Dir.x + (a2.z - en.z) * f2Dir.z) / Math.max(0.01, d2b);
+                        if (dot2 >= Math.cos(pat.arc * 0.5) || d2b < 1.5) applyDamageToActor(a2, pat.dmg, { applyMoltenBurn: burnFlag2 });
+                      }
+                    }
+                  }
+                });
+              }
+            }
+          });
+        } else if (pat.type === 'p2_jump_slam') {
+          var jmpX = clampToArenaCoord(target.x);
+          var jmpZ = clampToArenaCoord(target.z);
+          var jmpR = pat.radius || 4.8;
+          spawnTelegraph({
+            type: 'circle', x: jmpX, z: jmpZ, radius: jmpR, duration: pat.windup,
+            onResolve: function () {
+              if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+              en.x = clampToArenaCoord(jmpX);
+              en.z = clampToArenaCoord(jmpZ);
+              clampEnemyToArena(en);
+              var burnFlagJ = !!(pat.isHammer && en.hammerOverheated);
+              spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xff4500, targetRadius: jmpR, life: 0.44 });
+              spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xffd166, targetRadius: jmpR * 0.72, life: 0.34 });
+              spawnRockBurst(en.x, en.z, 7, { color: 0x3b3532, speed: 4.4, upSpeed: 5.2 });
+              if (NS.engine.camera) NS.engine.camera.addShake(0.38, 0.26);
+              var listJ = [NS.state.player, NS.state.partner];
+              for (var kj = 0; kj < listJ.length; kj++) {
+                var aj = listJ[kj];
+                if (aj && !aj.downed && NS.utils.dist2D(en.x, en.z, aj.x, aj.z) <= jmpR + aj.radius) {
+                  applyDamageToActor(aj, pat.dmg, { applyMoltenBurn: burnFlagJ });
                 }
               }
             }
           });
+        } else if (pat.type === 'fissure_line') {
+          var fisFace = en.facing;
+          var fisDir = NS.utils.yawToDir(fisFace);
+          spawnTelegraph({
+            type: 'line', x: en.x, z: en.z, facing: fisFace, length: pat.length, width: pat.width, duration: pat.windup,
+            onResolve: function () {
+              if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+              var burnFlagF = !!(pat.isHammer && en.hammerOverheated);
+              spawnVfxMesh('line_fissure', { x: en.x, z: en.z, facing: fisFace, length: pat.length, width: pat.width, color: 0xff5722, life: 0.46 });
+              var listF = [NS.state.player, NS.state.partner];
+              for (var kf = 0; kf < listF.length; kf++) {
+                var af = listF[kf];
+                if (!af || af.downed) continue;
+                var rx = af.x - en.x;
+                var rz = af.z - en.z;
+                var along = rx * fisDir.x + rz * fisDir.z;
+                var perp = Math.abs(rx * (-fisDir.z) + rz * fisDir.x);
+                if (along >= -0.4 && along <= pat.length + af.radius && perp <= pat.width * 0.5 + af.radius) {
+                  applyDamageToActor(af, pat.dmg, { isLavaHazard: true, applyMoltenBurn: burnFlagF });
+                }
+              }
+            }
+          });
+        } else if (pat.type === 'mortar_barrage') {
+          var mTargets = [NS.state.player, NS.state.partner].filter(function (a) { return a && !a.downed; });
+          var bFwd = NS.utils.yawToDir(en.facing);
+          var bRightX = -bFwd.z;
+          var bRightZ = bFwd.x;
+          // Left articulated furnace pincer-cannon world muzzle
+          var canSx = en.x - bRightX * 1.48 + bFwd.x * 0.78;
+          var canSy = 2.65;
+          var canSz = en.z - bRightZ * 1.48 + bFwd.z * 0.78;
+          if (en.rig && en.rig.triggerRecoil) en.rig.triggerRecoil();
+          if (NS.engine.audio && NS.engine.audio.playMortarLaunch) NS.engine.audio.playMortarLaunch();
+          spawnVfxMesh('muzzle_flash', { x: canSx, y: canSy, z: canSz, facing: en.facing, color: 0xff6b1a, scale: 1.45, life: 0.14 });
+          var mbDur = pat.windup || 1.35;
+          for (var mb = 0; mb < (pat.count || 2); mb++) {
+            var mAnchor = mTargets[mb % mTargets.length] || target;
+            var mx = clampToArenaCoord(mAnchor.x + (NS.utils.prng() - 0.5) * 2.0);
+            var mz = clampToArenaCoord(mAnchor.z + (NS.utils.prng() - 0.5) * 2.0);
+            var mbPeak = 5.6 + mb * 0.35;
+            spawnMortarShell({
+              startX: canSx, startY: canSy, startZ: canSz,
+              targetX: mx, targetZ: mz,
+              peakY: mbPeak, duration: mbDur
+            });
+            (function (cx, cz, pk) {
+              spawnTelegraph({
+                type: 'circle', x: cx, z: cz, radius: pat.radius || 2.7, duration: mbDur,
+                mortarShell: { sx: canSx, sy: canSy, sz: canSz, peakY: pk, dur: mbDur },
+                onResolve: function () {
+                  if (en.hp <= 0) return;
+                  spawnVfxMesh('ring', { x: cx, z: cz, color: 0xff5722, targetRadius: pat.radius || 2.7, life: 0.36 });
+                  if (NS.engine.camera) NS.engine.camera.addShake(0.22, 0.16);
+                  var mList = [NS.state.player, NS.state.partner];
+                  for (var mm = 0; mm < mList.length; mm++) {
+                    var am = mList[mm];
+                    if (am && !am.downed && NS.utils.dist2D(cx, cz, am.x, am.z) <= (pat.radius || 2.7) + am.radius) {
+                      applyDamageToActor(am, pat.dmg, { isLavaHazard: true });
+                    }
+                  }
+                  spawnTemporaryLavaPool(cx, cz, pat.radius || 2.7, pat.poolDuration || 4.0, pat.poolDps || 12);
+                }
+              });
+            })(mx, mz, mbPeak);
+          }
         } else if (pat.type === 'line') {
           var lineFace = en.facing;
           var lineDir = NS.utils.yawToDir(lineFace);
@@ -5854,11 +7273,13 @@
         en.stateTimer = en.windupSec;
         var bDef = NS.data.chapters.enemies[en.defId];
         var blastR = (bDef && bDef.blastRadius) || 3.2;
+        var isMagmaB = en.defId === 'magma_bomber';
         spawnTelegraph({
           type: 'circle', x: en.x, z: en.z, radius: blastR, duration: en.windupSec,
           onResolve: function () {
-            if (en.hp <= 0) return;
-            spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xeab308, targetRadius: blastR, life: 0.36 });
+            // Phase 4A: Killing OR poise-breaking magma_bomber during 1.3s charge cleanly cancels detonation!
+            if (en.hp <= 0 || (isMagmaB && (en.stunTimer > 0 || en.frozenTimer > 0))) return;
+            spawnVfxMesh('ring', { x: en.x, z: en.z, color: isMagmaB ? 0xff4500 : 0xeab308, targetRadius: blastR, life: 0.36 });
             var list = [NS.state.player, NS.state.partner];
             for (var k = 0; k < list.length; k++) {
               var a = list[k];
@@ -5866,6 +7287,85 @@
             }
             en.hp = 0;
             onDungeonEnemyKilled(en);
+          }
+        });
+      }
+    } else if (en.archetype === 'mortar') {
+      // Phase 4A Obsidian Mortar: keeps distance behind cover, lobs high-arc lava bomb (1.4s landing ring) -> 4.0s player-only magma pool!
+      if (dist > en.attackRange) {
+        var mtSteer = steerMoveDir(en.x, en.z, en.radius, dx / dist, dz / dist, target.x, target.z, en.id);
+        en.x += mtSteer.x * en.speed * slowMult * dt;
+        en.z += mtSteer.z * en.speed * slowMult * dt;
+      } else if (dist < 6.0) {
+        var mrSteer = steerMoveDir(en.x, en.z, en.radius, -(dx / dist), -(dz / dist), en.x - dx, en.z - dz, en.id);
+        en.x += mrSteer.x * en.speed * 0.78 * slowMult * dt;
+        en.z += mrSteer.z * en.speed * 0.78 * slowMult * dt;
+      }
+      if (dist <= en.attackRange + 1.0 && en.cdTimer <= 0) {
+        en.aiState = 'WINDUP';
+        en.stateTimer = 0.65;
+        var mDef = NS.data.chapters.enemies[en.defId] || {};
+        var landX = clampToArenaCoord(target.x + (NS.utils.prng() - 0.5) * 1.4);
+        var landZ = clampToArenaCoord(target.z + (NS.utils.prng() - 0.5) * 1.4);
+        var blastRad = mDef.blastRadius || 2.6;
+        var mDur = mDef.windupSec || 1.40;
+        var mFwd = NS.utils.yawToDir(en.facing);
+        var msx = en.x + mFwd.x * 0.42;
+        var msy = 1.95;
+        var msz = en.z + mFwd.z * 0.42;
+        var mPeak = 5.2;
+        if (en.rig && en.rig.triggerRecoil) en.rig.triggerRecoil();
+        if (NS.engine.audio && NS.engine.audio.playMortarLaunch) NS.engine.audio.playMortarLaunch();
+        spawnVfxMesh('muzzle_flash', { x: msx, y: msy, z: msz, facing: en.facing, color: 0xff7a1a, scale: 1.15, life: 0.13 });
+        spawnMortarShell({
+          startX: msx, startY: msy, startZ: msz,
+          targetX: landX, targetZ: landZ,
+          peakY: mPeak, duration: mDur
+        });
+        spawnTelegraph({
+          type: 'circle', x: landX, z: landZ, radius: blastRad, duration: mDur,
+          mortarShell: { sx: msx, sy: msy, sz: msz, peakY: mPeak, dur: mDur },
+          onResolve: function () {
+            if (en.hp <= 0) return;
+            spawnVfxMesh('ring', { x: landX, z: landZ, color: 0xff5722, targetRadius: blastRad, life: 0.36 });
+            var pList = [NS.state.player, NS.state.partner];
+            for (var mk = 0; mk < pList.length; mk++) {
+              var acM = pList[mk];
+              if (acM && !acM.downed && NS.utils.dist2D(landX, landZ, acM.x, acM.z) <= blastRad + acM.radius) {
+                applyDamageToActor(acM, en.dmg, { isLavaHazard: true });
+              }
+            }
+            spawnTemporaryLavaPool(landX, landZ, blastRad, mDef.poolDuration || 4.0, mDef.poolDps || 12);
+          }
+        });
+      }
+    } else if (en.archetype === 'bulwark') {
+      // Phase 4A Heavy Iron Bulwark: steady shield advance + frontal shield-bash fan shockwave!
+      if (dist > en.attackRange - 0.25) {
+        var bwSteer = steerMoveDir(en.x, en.z, en.radius, dx / dist, dz / dist, target.x, target.z, en.id);
+        en.x += bwSteer.x * en.speed * slowMult * dt;
+        en.z += bwSteer.z * en.speed * slowMult * dt;
+      }
+      if (dist <= en.attackRange + 0.35 && en.cdTimer <= 0) {
+        en.aiState = 'WINDUP';
+        en.stateTimer = en.windupSec;
+        var bwFace = en.facing;
+        var bwDir = NS.utils.yawToDir(bwFace);
+        spawnTelegraph({
+          type: 'cone', x: en.x, z: en.z, facing: bwFace, range: 3.1, arc: 1.85, duration: en.windupSec,
+          onResolve: function () {
+            if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+            spawnVfxMesh('slash', { x: en.x, z: en.z, facing: bwFace, radius: 3.1, arc: 1.85, color: 0xf59e0b, life: 0.24 });
+            var bList = [NS.state.player, NS.state.partner];
+            for (var bk = 0; bk < bList.length; bk++) {
+              var ab = bList[bk];
+              if (!ab || ab.downed) continue;
+              var db2 = NS.utils.dist2D(en.x, en.z, ab.x, ab.z);
+              if (db2 <= 3.1 + ab.radius) {
+                var bDot = ((ab.x - en.x) * bwDir.x + (ab.z - en.z) * bwDir.z) / Math.max(0.01, db2);
+                if (bDot >= Math.cos(1.85 * 0.5) || db2 < 1.2) applyDamageToActor(ab, en.dmg);
+              }
+            }
           }
         });
       }
@@ -5918,30 +7418,135 @@
         });
       }
     } else if (en.archetype === 'elite') {
+      var eDef = NS.data.chapters.enemies[en.defId];
+      // Phase 4A.2 Furnace Overseer: <= 50% HP Phase 2 Transformation (Chain Mega Flail -> Two-Handed Massive Molten Warhammer!) + Anvil Vent Accel
+      if (en.defId === 'furnace_overseer') {
+        if ((en.phase || 1) < 2 && en.hp > 0 && (en.hp / Math.max(1, en.maxHp)) <= 0.50) {
+          en.phase = 2;
+          en.weaponKey = 'twohand_warhammer';
+          en.cdTimer = 0.45;
+          if (en.rig && en.rig.setWeaponPhase) en.rig.setWeaponPhase(2);
+          if (NS.engine.audio && NS.engine.audio.playOverseerPhase2) NS.engine.audio.playOverseerPhase2();
+          spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xff5722, targetRadius: 5.0, life: 0.42 });
+          if (NS.engine.camera) NS.engine.camera.addShake(0.30, 0.24);
+          if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.1, z: en.z }, '監工狂暴・重錘解放！', 'heavy');
+          if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+            NS.engine.net.pushStateSyncNow();
+          }
+        }
+        en.ventAccelTimer = (en.ventAccelTimer !== undefined ? en.ventAccelTimer : ((eDef && eDef.ventAccelCooldown) || 7.5)) - dt;
+        if (en.ventAccelTimer <= 0) {
+          en.ventAccelTimer = (eDef && eDef.ventAccelCooldown) || 7.5;
+          accelerateRoomLavaVents(2.2);
+          spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xff6b1a, targetRadius: 4.5, life: 0.38 });
+          if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: en.x, y: 2.9, z: en.z }, '敲擊鐵砧 · 噴口加速！', 'heavy');
+        }
+      }
       if (dist > en.attackRange) {
         var eSteer = steerMoveDir(en.x, en.z, en.radius, dx / dist, dz / dist, target.x, target.z, en.id);
         en.x += eSteer.x * en.speed * slowMult * dt;
         en.z += eSteer.z * en.speed * slowMult * dt;
       }
       if (dist <= en.attackRange + 0.6 && en.cdTimer <= 0) {
-        en.aiState = 'WINDUP';
-        en.stateTimer = en.windupSec;
-        var eDef = NS.data.chapters.enemies[en.defId];
-        var slamR = (eDef && eDef.slamRadius) || 3.5;
-        var sx = en.x;
-        var sz = en.z;
-        spawnTelegraph({
-          type: 'circle', x: sx, z: sz, radius: slamR, duration: en.windupSec,
-          onResolve: function () {
-            if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
-            spawnVfxMesh('ring', { x: sx, z: sz, color: 0xef4444, targetRadius: slamR, life: 0.34 });
-            var list = [NS.state.player, NS.state.partner];
-            for (var k = 0; k < list.length; k++) {
-              var a = list[k];
-              if (a && !a.downed && NS.utils.dist2D(sx, sz, a.x, a.z) <= slamR + a.radius) applyDamageToActor(a, en.dmg);
-            }
+        var isOverseer = (en.defId === 'furnace_overseer');
+        var isOverseerP2 = isOverseer && (en.phase >= 2);
+        var pStep = (en.patternIdx++) % 2;
+        if (isOverseerP2) {
+          if (pStep === 0) {
+            // Phase 2 Attack A: Two-Handed Massive Molten Warhammer Wide Sweep!
+            en.aiState = 'HAMMER_SWEEP';
+            en.stateTimer = 0.88;
+            var swFace = en.facing;
+            var swDir = NS.utils.yawToDir(swFace);
+            spawnTelegraph({
+              type: 'cone', x: en.x, z: en.z, facing: swFace, range: 4.6, arc: 2.45, duration: en.stateTimer,
+              onResolve: function () {
+                if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+                spawnVfxMesh('slash', { x: en.x, z: en.z, facing: swFace, radius: 4.6, arc: 2.45, color: 0xff6b1a, life: 0.30 });
+                if (NS.engine.audio && NS.engine.audio.playHammerQuake) NS.engine.audio.playHammerQuake();
+                if (NS.engine.camera) NS.engine.camera.addShake(0.30, 0.22);
+                var sl = [NS.state.player, NS.state.partner];
+                for (var sk = 0; sk < sl.length; sk++) {
+                  var asw = sl[sk];
+                  if (!asw || asw.downed) continue;
+                  var dsw = NS.utils.dist2D(en.x, en.z, asw.x, asw.z);
+                  if (dsw <= 4.6 + asw.radius) {
+                    var swDot = ((asw.x - en.x) * swDir.x + (asw.z - en.z) * swDir.z) / Math.max(0.01, dsw);
+                    if (swDot >= Math.cos(2.45 * 0.5) || dsw < 1.4) applyDamageToActor(asw, Math.round(en.dmg * 1.15));
+                  }
+                }
+              }
+            });
+          } else {
+            // Phase 2 Attack B: Overhead Jump-Slam Ground-Shattering Quake!
+            en.aiState = 'HAMMER_SLAM';
+            en.stateTimer = 1.05;
+            var jx = clampToArenaCoord(target.x);
+            var jz = clampToArenaCoord(target.z);
+            spawnTelegraph({
+              type: 'circle', x: jx, z: jz, radius: 4.2, duration: en.stateTimer,
+              onResolve: function () {
+                if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+                en.x = jx; en.z = jz;
+                clampEnemyToArena(en);
+                spawnVfxMesh('ring', { x: jx, z: jz, color: 0xff4500, targetRadius: 4.3, life: 0.42 });
+                if (NS.engine.audio && NS.engine.audio.playHammerQuake) NS.engine.audio.playHammerQuake();
+                if (NS.engine.camera) NS.engine.camera.addShake(0.38, 0.26);
+                var jl = [NS.state.player, NS.state.partner];
+                for (var jk = 0; jk < jl.length; jk++) {
+                  var aj = jl[jk];
+                  if (aj && !aj.downed && NS.utils.dist2D(jx, jz, aj.x, aj.z) <= 4.2 + aj.radius) applyDamageToActor(aj, Math.round(en.dmg * 1.25));
+                }
+              }
+            });
           }
-        });
+        } else {
+          en.aiState = isOverseer ? 'FLAIL_WHIRL' : 'WINDUP';
+          en.stateTimer = isOverseer ? Math.max(en.windupSec || 0.95, 1.05) : en.windupSec;
+          if (isOverseer && NS.engine.audio && NS.engine.audio.playFlailWhirl) {
+            NS.engine.audio.playFlailWhirl();
+          }
+          if (isOverseer && pStep === 1) {
+            // Phase 1 Linear molten chain-flail slam
+            var oFace = en.facing;
+            var oDir = NS.utils.yawToDir(oFace);
+            spawnTelegraph({
+              type: 'line', x: en.x, z: en.z, facing: oFace, length: 7.8, width: 2.2, duration: en.stateTimer,
+              onResolve: function () {
+                if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+                spawnVfxMesh('line_fissure', { x: en.x, z: en.z, facing: oFace, length: 7.8, width: 2.2, color: 0xff5722, life: 0.38 });
+                if (NS.engine.camera) NS.engine.camera.addShake(0.28, 0.20);
+                var ol = [NS.state.player, NS.state.partner];
+                for (var ok = 0; ok < ol.length; ok++) {
+                  var ao = ol[ok];
+                  if (!ao || ao.downed) continue;
+                  var orx = ao.x - en.x;
+                  var orz = ao.z - en.z;
+                  var oAlong = orx * oDir.x + orz * oDir.z;
+                  var oPerp = Math.abs(orx * (-oDir.z) + orz * oDir.x);
+                  if (oAlong >= -0.3 && oAlong <= 7.8 + ao.radius && oPerp <= 1.1 + ao.radius) applyDamageToActor(ao, en.dmg);
+                }
+              }
+            });
+          } else {
+            var slamR = (eDef && eDef.slamRadius) || 3.5;
+            var sx = en.x;
+            var sz = en.z;
+            spawnTelegraph({
+              type: 'circle', x: sx, z: sz, radius: slamR, duration: en.stateTimer,
+              onResolve: function () {
+                if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+                spawnVfxMesh('ring', { x: sx, z: sz, color: isOverseer ? 0xff6b1a : 0xef4444, targetRadius: slamR, life: 0.34 });
+                if (isOverseer && NS.engine.camera) NS.engine.camera.addShake(0.28, 0.20);
+                var list = [NS.state.player, NS.state.partner];
+                for (var k = 0; k < list.length; k++) {
+                  var a = list[k];
+                  if (a && !a.downed && NS.utils.dist2D(sx, sz, a.x, a.z) <= slamR + a.radius) applyDamageToActor(a, en.dmg);
+                }
+              }
+            });
+          }
+        }
       }
     } else {
       if (dist > en.attackRange - 0.3) {
@@ -6066,6 +7671,8 @@
     if (actor.cdSkill1 > 0) actor.cdSkill1 = Math.max(0, actor.cdSkill1 - dt);
     if (actor.cdSkill2 > 0) actor.cdSkill2 = Math.max(0, actor.cdSkill2 - dt);
     if (actor.invulnTimer > 0) actor.invulnTimer = Math.max(0, actor.invulnTimer - dt);
+    if (actor.counterBracerCd > 0) actor.counterBracerCd = Math.max(0, actor.counterBracerCd - dt);
+    if (actor.postDodgeHasteTimer > 0) actor.postDodgeHasteTimer = Math.max(0, actor.postDodgeHasteTimer - dt);
     if (actor.comboWindowTimer > 0) actor.comboWindowTimer = Math.max(0, actor.comboWindowTimer - dt);
     if (actor.frenzyTimer > 0) {
       actor.frenzyTimer = Math.max(0, actor.frenzyTimer - dt);
@@ -6095,6 +7702,36 @@
       if (actor.shieldTimer <= 0) actor.shieldHp = 0;
     }
 
+    // Phase 4A.3 Option A Core-Linked Boss Hammer Overheat Burn DoT (4.0s fiery burn on hit players)
+    if ((actor.moltenBurnTimer || 0) > 0) {
+      actor.moltenBurnTimer = Math.max(0, actor.moltenBurnTimer - dt);
+      actor.moltenBurnVfxAccum = (actor.moltenBurnVfxAccum || 0) + dt;
+      if (actor.moltenBurnVfxAccum >= 0.24) {
+        actor.moltenBurnVfxAccum = 0;
+        spawnVfxMesh('lava_spark', {
+          x: actor.x + (NS.utils.prng() - 0.5) * 0.45,
+          y: 0.85 + NS.utils.prng() * 0.65,
+          z: actor.z + (NS.utils.prng() - 0.5) * 0.45,
+          vx: (NS.utils.prng() - 0.5) * 0.8,
+          vy: 1.8 + NS.utils.prng() * 1.1,
+          vz: (NS.utils.prng() - 0.5) * 0.8,
+          gravity: -2.0,
+          color: 0xff6b1a,
+          radius: 0.20,
+          life: 0.32
+        });
+      }
+      var netBurn = NS.engine.net;
+      var canAuthBurn = !netBurn || !netBurn.isCoopActive() || netBurn.isHost();
+      if (canAuthBurn && !actor.downed) {
+        actor.moltenBurnTickAccum = (actor.moltenBurnTickAccum || 0) + dt;
+        if (actor.moltenBurnTickAccum >= 0.80) {
+          actor.moltenBurnTickAccum = 0;
+          applyDamageToActor(actor, 7, { isLavaHazard: true, fromMoltenBurn: true });
+        }
+      }
+    }
+
     // Ranged auto-reload & 1.5s idle auto-refill (can move & dodge freely while reloading)
     if (actor.maxAmmo > 0) {
       if (actor.reloading) {
@@ -6119,12 +7756,12 @@
     for (var hi = 0; hi < hazards.length; hi++) {
       var hz = hazards[hi];
       if (NS.utils.dist2D(actor.x, actor.z, hz.x, hz.z) <= hz.radius) {
-        actor.inSlowHazard = true;
+        if (!hz.isLavaHazard) actor.inSlowHazard = true;
         if (!actor.downed && hz.dps > 0) {
           actor.hazardTickAccum += dt;
           if (actor.hazardTickAccum >= 1.0) {
             actor.hazardTickAccum = 0;
-            applyDamageToActor(actor, hz.dps);
+            applyDamageToActor(actor, hz.dps, { isLavaHazard: !!hz.isLavaHazard });
           }
         }
       }
@@ -6195,7 +7832,8 @@
       localDt = 0;
     }
 
-    var baseSpeed = NS.config.MOVE_SPEED_BASE * (w.moveSpeedMult || 1.0) * (1 + (mods.moveSpeedPct || 0)) * hazardMult;
+    var dodgeHasteMove = (actor.postDodgeHasteTimer > 0 && mods.postDodgeMovePct) ? mods.postDodgeMovePct : 0;
+    var baseSpeed = NS.config.MOVE_SPEED_BASE * (w.moveSpeedMult || 1.0) * (1 + (mods.moveSpeedPct || 0) + dodgeHasteMove) * hazardMult;
     var passThrough = false;
 
     if (localDt > 0) {
@@ -6449,7 +8087,10 @@
     var coopActiveRun = !!(NS.state.run.active && NS.state.run.mode === 'coop' && net && net.isCoopActive());
     // Phase 3B: In online co-op combat, opening Build/Equip drawer does NOT pause shared combat!
     if (NS.state.uiPaused && !coopActiveRun) return;
-    if (NS.state.mode === 'map' || NS.state.mode === 'reward' || NS.state.mode === 'summary') return;
+    if (NS.state.mode === 'map' || NS.state.mode === 'reward' || NS.state.mode === 'summary') {
+      if (_env && _env.update) _env.update(dt);
+      return;
+    }
 
     NS.state.tick += 1;
     NS.state.elapsedSec += dt;
@@ -6469,6 +8110,19 @@
 
     var activeAimX = (inp.aimDragged || inp.activeDevice === 'keyboard') ? inp.aimX : Math.sin(p.facing);
     var activeAimZ = (inp.aimDragged || inp.activeDevice === 'keyboard') ? inp.aimZ : Math.cos(p.facing);
+
+    // Phase 3C: Decay post-dodge shadow timer & Common T3 Dual Resonance dynamic buff
+    if (p.postDodgeShadowTimer > 0) p.postDodgeShadowTimer = Math.max(0, p.postDodgeShadowTimer - dt);
+    if (partner && partner.postDodgeShadowTimer > 0) partner.postDodgeShadowTimer = Math.max(0, partner.postDodgeShadowTimer - dt);
+    if (NS.state.run && NS.state.run.resonanceTimer > 0) {
+      NS.state.run.resonanceTimer = Math.max(0, NS.state.run.resonanceTimer - dt);
+    }
+    var curResActive = isDuoResonanceCurrentlyActive();
+    if (p.computedMods && p.computedMods.resonancePct > 0 && (!!p.computedMods.resonanceActive !== curResActive)) {
+      recomputeActorMods(p);
+      if (partner) recomputeActorMods(partner);
+    }
+
     stepActor(p, inp.moveX, inp.moveZ, activeAimX, activeAimZ, dt);
 
     if (net && net.ensureActorSlotsAndModes) net.ensureActorSlotsAndModes();
@@ -6620,10 +8274,11 @@
           }
         }
       }
-      // Toxic hazard pools also apply Poisoned status to enemies
+      // Toxic hazard pools also apply Poisoned status to enemies (STRICTLY skip playerOnly magma pools!)
       var enHazards = NS.state.hazards || [];
       for (var eh = 0; eh < enHazards.length; eh++) {
         var ehz = enHazards[eh];
+        if (ehz.playerOnly || ehz.isLavaHazard) continue;
         if (ehz.dps > 0 && NS.utils.dist2D(en.x, en.z, ehz.x, ehz.z) <= ehz.radius) {
           en.poisonTimer = Math.max(en.poisonTimer || 0, 2.2);
         }
@@ -6635,6 +8290,20 @@
           en.poisonTickAccum = 0;
           if (!net || !net.isCoopActive() || net.isHost()) {
             applyDamageToEnemy(p, en, { dmg: 10, poise: 0, heavy: false, color: 0x84cc16 });
+          }
+          if (!en.isDummy && en.hp <= 0) {
+            NS.state.enemies.splice(ei, 1);
+            continue;
+          }
+        }
+      }
+      if (en.bleedTimer > 0) {
+        en.bleedTimer = Math.max(0, en.bleedTimer - dt);
+        en.bleedTickAccum = (en.bleedTickAccum || 0) + dt;
+        if (en.bleedTickAccum >= 0.65) {
+          en.bleedTickAccum = 0;
+          if (!net || !net.isCoopActive() || net.isHost()) {
+            applyDamageToEnemy(p, en, { dmg: Math.max(8, Math.round((en.bleedDps || 16) * 0.65)), poise: 0, heavy: false, color: 0xf43f5e });
           }
           if (!en.isDummy && en.hp <= 0) {
             NS.state.enemies.splice(ei, 1);
@@ -6684,11 +8353,38 @@
       applyEnemySoftSeparation(dt);
     }
 
+    var liveBossForTether = null;
+    var liveFurnaceCores = 0;
+    for (var bti = 0; bti < NS.state.enemies.length; bti++) {
+      var bCand = NS.state.enemies[bti];
+      if (bCand.isBoss && bCand.hp > 0 && !liveBossForTether) liveBossForTether = bCand;
+      if (bCand.defId === 'furnace_core' && bCand.hp > 0) liveFurnaceCores += 1;
+    }
+    if (liveBossForTether && liveBossForTether.defId === 'molten_colossus') {
+      if (!coopActiveRun || (net && net.isHost())) {
+        var nextOverheat = liveFurnaceCores > 0;
+        if (liveBossForTether.hammerOverheated !== nextOverheat) {
+          liveBossForTether.hammerOverheated = nextOverheat;
+          if (coopActiveRun && net && net.isHost() && net.pushStateSyncNow) net.pushStateSyncNow();
+        }
+      }
+      if (liveBossForTether.rig && liveBossForTether.rig.setOverheat) {
+        liveBossForTether.rig.setOverheat(!!liveBossForTether.hammerOverheated);
+      }
+    }
     for (var ri = 0; ri < NS.state.enemies.length; ri++) {
       var ren = NS.state.enemies[ri];
       if (ren.rig) {
         ren.rig.group.position.set(ren.x, ren.y, ren.z);
         if (!ren.isDummy) ren.rig.group.rotation.y = ren.facing;
+        if (ren.isTotem && ren.rig.setTetherTarget) {
+          var targetBeamY = (ren.defId === 'furnace_core') ? 2.26 : 1.75;
+          if (liveBossForTether) ren.rig.setTetherTarget(liveBossForTether.x, targetBeamY, liveBossForTether.z);
+          else ren.rig.setTetherTarget(null);
+        }
+        if (ren.defId === 'furnace_core' && ren.rig.setHpRatio) {
+          ren.rig.setHpRatio(ren.hp / Math.max(1, ren.maxHp));
+        }
         if (ren.rig.setStatuses) {
           ren.rig.setStatuses({
             burning: ren.burnTimer > 0,
@@ -6808,8 +8504,16 @@
                 poise: proj.poise,
                 heavy: proj.heavy,
                 isCharge: proj.isCharge,
+                isFullCharge: !!proj.isFullCharge,
                 color: proj.color
               });
+              // Crossbow T3-B 雙持傾瀉流: explosive bolt AoE blast!
+              if (proj.isExplosiveBolt && proj.explosiveDmg > 0) {
+                spawnVfxMesh('ring', { x: target.x, z: target.z, color: 0xff5722, targetRadius: 2.5, life: 0.28 });
+                applyCircleAoE(proj.owner || p, target.x, target.z, 2.5, {
+                  dmg: proj.explosiveDmg, poise: 10, burnSec: 2.0, color: 0xff5722
+                });
+              }
 
               // Magic Bow E: Vulnerable Chain Lightning triggers on hit (supports BOTH normal & charged bouncing arrows!)
               if (proj.carryChainLightning) {
@@ -6926,7 +8630,56 @@
     for (var si = NS.state.summons.length - 1; si >= 0; si--) {
       var sum = NS.state.summons[si];
       sum.timer -= dt;
-      if (sum.kind === 'turret_flight') {
+      if (sum.kind === 'mortar_shell') {
+        sum.elapsed += dt;
+        var mu = NS.utils.clamp(sum.elapsed / Math.max(0.08, sum.flightSec), 0, 1);
+        sum.x = NS.utils.lerp(sum.startX, sum.targetX, mu);
+        sum.z = NS.utils.lerp(sum.startZ, sum.targetZ, mu);
+        var mArcY = NS.utils.lerp(sum.startY, 0.24, mu) + 4 * sum.peakY * mu * (1 - mu);
+        sum.y = mArcY;
+        if (mArcY > (sum.maxPeakReached || 0)) sum.maxPeakReached = mArcY;
+        if (sum.mesh) {
+          sum.mesh.position.set(sum.x, mArcY, sum.z);
+          sum.mesh.rotation.x += dt * 7.5;
+          sum.mesh.rotation.y += dt * 5.2;
+        }
+        sum.sparkAccum = (sum.sparkAccum || 0) + dt;
+        if (sum.sparkAccum >= 0.042 && mu < 0.96) {
+          sum.sparkAccum = 0;
+          spawnVfxMesh('lava_spark', {
+            x: sum.x + (NS.utils.prng() - 0.5) * 0.18,
+            y: mArcY,
+            z: sum.z + (NS.utils.prng() - 0.5) * 0.18,
+            vx: (NS.utils.prng() - 0.5) * 1.1,
+            vy: 0.4 + NS.utils.prng() * 0.9,
+            vz: (NS.utils.prng() - 0.5) * 1.1,
+            gravity: -4.2,
+            color: 0xff8a24,
+            radius: 0.22,
+            life: 0.26
+          });
+        }
+        if (mu >= 1) {
+          for (var msb = 0; msb < 5; msb++) {
+            var ba = (msb / 5) * Math.PI * 2 + NS.utils.prng() * 0.5;
+            spawnVfxMesh('lava_spark', {
+              x: sum.targetX,
+              y: 0.28,
+              z: sum.targetZ,
+              vx: Math.cos(ba) * (2.6 + NS.utils.prng() * 2.2),
+              vy: 2.2 + NS.utils.prng() * 2.4,
+              vz: Math.sin(ba) * (2.6 + NS.utils.prng() * 2.2),
+              gravity: -9.5,
+              color: 0xff6b1a,
+              radius: 0.20,
+              life: 0.34
+            });
+          }
+          if (sum.mesh && _roomTracker) _roomTracker.release(sum.mesh);
+          NS.state.summons.splice(si, 1);
+          continue;
+        }
+      } else if (sum.kind === 'turret_flight') {
         sum.elapsed += dt;
         var u = NS.utils.clamp(sum.elapsed / Math.max(0.05, sum.flightSec), 0, 1);
         sum.x = NS.utils.lerp(sum.startX, sum.targetX, u);
@@ -7113,11 +8866,17 @@
             var zen = NS.state.enemies[zi];
             if (zen.hp <= 0) continue;
             if (NS.utils.dist2D(sum.x, sum.z, zen.x, zen.z) <= sum.radius + zen.radius) {
-              applyDamageToEnemy(sum.owner || p, zen, {
+              var vOwner = sum.owner || p;
+              var vMods = (vOwner && vOwner.computedMods) || createEmptyMods();
+              var vShockSec = (sum.kind === 'vortex' && vMods.mbVortexLv > 0) ? 2.5 : 0;
+              var vShockMult = (sum.kind === 'vortex' && vMods.mbVortexLv > 0) ? (1.20 + vMods.mbVortexLv * 0.06) : 1.0;
+              applyDamageToEnemy(vOwner, zen, {
                 dmg: sum.tickDmg,
                 poise: sum.tickPoise,
                 burnSec: sum.burnSec,
                 slowSec: sum.slowSec,
+                shockVulnSec: vShockSec,
+                shockVulnMult: vShockMult,
                 color: sum.color
               });
             }
@@ -7125,6 +8884,17 @@
         }
       }
       if (sum.timer <= 0) {
+        // Magic Bow T3-A 星陣漩渦流: end-of-vortex star-nova AoE burst!
+        if (sum.kind === 'vortex') {
+          var voOwner = sum.owner || p;
+          var voMods = (voOwner && voOwner.computedMods) || createEmptyMods();
+          if (voMods.mbVortexNovaDmg > 0) {
+            spawnVfxMesh('ring', { x: sum.x, z: sum.z, color: 0xe879f9, targetRadius: sum.radius * 1.1, life: 0.40 });
+            applyCircleAoE(voOwner, sum.x, sum.z, sum.radius * 1.05, {
+              dmg: voMods.mbVortexNovaDmg, poise: 26, heavy: true, color: 0xe879f9
+            });
+          }
+        }
         if (sum.mesh && _roomTracker) _roomTracker.release(sum.mesh);
         NS.state.summons.splice(si, 1);
       }
@@ -7211,6 +8981,20 @@
       NS.state.run.activeInteractPrompt = null;
     }
 
+    // Phase 4A: Advance timed lava vents (player-only damage + Host-authoritative sync) & temporary magma pool TTL cleanup!
+    stepLavaVents(dt);
+    var curHazards = NS.state.hazards || [];
+    for (var hti = curHazards.length - 1; hti >= 0; hti--) {
+      var hItem = curHazards[hti];
+      if (hItem && hItem.ttl !== undefined) {
+        hItem.ttl -= dt;
+        if (hItem.ttl <= 0) {
+          if (hItem.mesh && _roomTracker) _roomTracker.release(hItem.mesh);
+          curHazards.splice(hti, 1);
+        }
+      }
+    }
+
     if (_env && _env.update) _env.update(dt);
     updateBoundingBoxes();
   }
@@ -7259,10 +9043,16 @@
         crescentSlashCount: _lastAttackAlign.crescentSlashCount || 0,
         remoteActionSyncCount: _lastAttackAlign.remoteActionSyncCount || 0,
         syncedTelegraphCount: _lastAttackAlign.syncedTelegraphCount || 0,
+        mortarShellCount: _lastAttackAlign.mortarShellCount || 0,
+        mortarShellPeakY: _lastAttackAlign.mortarShellPeakY || 0,
+        syncedMortarShellCount: _lastAttackAlign.syncedMortarShellCount || 0,
         projectileYaw: _lastAttackAlign.projectileYaw,
         hitDirX: _lastAttackAlign.hitDirX,
         hitDirZ: _lastAttackAlign.hitDirZ
-      }
+      },
+      mortarShellCount: _lastAttackAlign.mortarShellCount || 0,
+      mortarShellPeakY: _lastAttackAlign.mortarShellPeakY || 0,
+      syncedMortarShellCount: _lastAttackAlign.syncedMortarShellCount || 0
     };
   }
 
@@ -7333,6 +9123,18 @@
     if (_rangeCircle) _rangeCircle.visible = !!vis;
   }
 
+  function getActiveSceneInfo() {
+    return {
+      sceneVariant: (_env && _env.sceneVariant) || '',
+      floorTexKey: (_env && _env.floorTexKey) || '',
+      sceneFeatureTags: (_env && _env.sceneFeatureTags) ? Object.assign({}, _env.sceneFeatureTags) : {},
+      portalState: (_env && _env.getPortalState) ? _env.getPortalState() : null
+    };
+  }
+  function setPortalOpen(open, instant) {
+    if (_env && _env.setPortalOpen) _env.setPortalOpen(!!open, !!instant);
+  }
+
   NS.engine.combat = {
     init: init,
     resetLobbyArena: resetLobbyArena,
@@ -7369,6 +9171,12 @@
     confirmNonCombatReady: confirmNonCombatReady,
     debugJumpRoom: debugJumpRoom,
     triggerEventAmbushVisual: triggerEventAmbushVisual,
+    stepLavaVents: stepLavaVents,
+    spawnTemporaryLavaPool: spawnTemporaryLavaPool,
+    spawnMortarShell: spawnMortarShell,
+    accelerateRoomLavaVents: accelerateRoomLavaVents,
+    getActiveSceneInfo: getActiveSceneInfo,
+    setPortalOpen: setPortalOpen,
     debugGrantGoldAndRelic: debugGrantGoldAndRelic,
     debugSpawnTestMobs: debugSpawnTestMobs,
     switchWeapon: switchWeapon,
@@ -7404,6 +9212,11 @@
     spawnTurretSummon: spawnTurretSummon,
     triggerChainLightning: triggerChainLightning,
     spawnEnemyFromDef: spawnEnemyFromDef,
+    applyDamageToEnemy: applyDamageToEnemy,
+    applyDamageToActor: applyDamageToActor,
+    startBossChannel: startBossChannel,
+    startBossPhase2Transition: startBossPhase2Transition,
+    spawnBossSaplingTotems: spawnBossSaplingTotems,
     computeMagicBowTargetPos: computeMagicBowTargetPos,
     getAlignmentSnapshot: getAlignmentSnapshot,
     registerCoopEventHandler: registerCoopEventHandler,

@@ -4,5 +4,6 @@ _verify_shots/
 verify_*.ps1
 verify_*.py
 find_*.ps1
+diag_*.ps1
 serve_preview.ps1
 .git

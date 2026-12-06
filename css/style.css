@@ -159,10 +159,10 @@ html, body {
   top: calc(max(4px, env(safe-area-inset-top)) + 48px);
   left: 50%;
   transform: translateX(-50%);
-  width: min(340px, 56vw);
-  padding: 5px 9px;
+  width: min(396px, 62vw);
+  padding: 5px 10px;
   border-radius: 8px;
-  background: rgba(14, 18, 24, 0.84);
+  background: rgba(14, 18, 24, 0.88);
   border: 1px solid rgba(74, 222, 128, 0.45);
   display: none;
   z-index: 22;
@@ -1354,6 +1354,10 @@ html, body {
   white-space: nowrap;
 }
 #dc-toast.is-visible { opacity: 1; }
+body.has-boss-hud #dc-toast {
+  top: auto;
+  bottom: calc(max(8px, env(safe-area-inset-bottom)) + 98px);
+}
 
 /* Smoke Test Overlay (?smoketest=1) */
 #smoke-overlay {
@@ -1545,6 +1549,12 @@ html, body {
   text-overflow: ellipsis;
   pointer-events: none;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
+}
+body.has-boss-hud #coop-status-banner {
+  top: calc(max(2px, env(safe-area-inset-top)) + 132px);
+}
+body.has-boss-hud.has-boss-interrupt #coop-status-banner {
+  top: calc(max(2px, env(safe-area-inset-top)) + 162px);
 }
 #coop-status-banner.is-visible { display: flex; }
 #coop-status-banner.is-wait { border-color: rgba(251, 191, 36, 0.72); color: #fde68a; }
@@ -1840,6 +1850,8 @@ html, body {
   border-radius: 999px;
   background: rgba(148, 163, 184, 0.22);
   color: #cbd5e1;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .dc-ach-card.is-done .dc-ach-pill {
   background: rgba(34, 197, 94, 0.28);
@@ -2343,6 +2355,8 @@ html, body {
   .dc-lobby-btn { padding: 0 7px; font-size: 10.5px; }
   .dc-ver-tag { display: none; }
   #coop-status-banner { top: calc(max(2px, env(safe-area-inset-top)) + 112px); font-size: 11px; padding: 4px 10px; }
+  body.has-boss-hud #coop-status-banner { top: calc(max(2px, env(safe-area-inset-top)) + 122px); }
+  body.has-boss-hud.has-boss-interrupt #coop-status-banner { top: calc(max(2px, env(safe-area-inset-top)) + 148px); }
   #levelup-banner { top: calc(max(2px, env(safe-area-inset-top)) + 50px); font-size: 11px; padding: 4px 10px; }
   .dc-interact-btn { bottom: calc(max(4px, env(safe-area-inset-bottom)) + 68px); min-width: 136px; min-height: 44px; padding: 0 13px; font-size: 12px; }
   .dc-nick-bar { padding: 4px 7px; margin-bottom: 5px; }
@@ -2359,4 +2373,466 @@ html, body {
   .dc-comp-action-btn { padding: 0 9px; font-size: 11px; }
   .dc-room-code-big { font-size: 20px; padding: 4px 8px; }
   .dc-textarea { min-height: 44px; }
+}
+
+
+/* ==================== PHASE 3C VERTICAL 3-TIER TALENT TREE, 18 WEAPON SKINS, UNLOCK INTERSECTION & BOSS INTERRUPT HUD ==================== */
+.dc-cur-pill.is-crystal {
+  background: rgba(14, 165, 233, 0.24);
+  border-color: rgba(56, 189, 248, 0.62);
+  color: #bae6fd;
+}
+.dc-cur-pill.is-melee-seal {
+  background: rgba(234, 88, 12, 0.24);
+  border-color: rgba(251, 146, 60, 0.65);
+  color: #fed7aa;
+}
+.dc-cur-pill.is-ranged-glyph {
+  background: rgba(22, 163, 74, 0.24);
+  border-color: rgba(74, 222, 128, 0.65);
+  color: #bbf7d0;
+}
+
+.dc-tab-btn.is-tree-common.is-active {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.42), rgba(15, 23, 42, 0.92));
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+.dc-tab-btn.is-tree-melee.is-active {
+  background: linear-gradient(135deg, rgba(234, 88, 12, 0.42), rgba(15, 23, 42, 0.92));
+  border-color: #fb923c;
+  color: #ffedd5;
+}
+.dc-tab-btn.is-tree-ranged.is-active {
+  background: linear-gradient(135deg, rgba(22, 163, 74, 0.42), rgba(15, 23, 42, 0.92));
+  border-color: #4ade80;
+  color: #dcfce7;
+}
+
+/* Vertical 3-Tier Talent Layout */
+.dc-tier-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dc-tier-section {
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: rgba(13, 20, 34, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dc-tier-section.is-tier-2 {
+  border-color: rgba(251, 191, 36, 0.36);
+}
+.dc-tier-section.is-tier-3 {
+  border-color: rgba(192, 132, 252, 0.42);
+  background: linear-gradient(155deg, rgba(46, 16, 101, 0.22), rgba(13, 20, 34, 0.92));
+}
+.dc-tier-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dc-tier-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #f8fafc;
+  letter-spacing: 0.3px;
+}
+.dc-tier-gate {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(51, 65, 85, 0.65);
+  color: #cbd5e1;
+}
+.dc-tier-gate.is-met {
+  background: rgba(34, 197, 94, 0.24);
+  color: #86efac;
+}
+.dc-tier-gate.is-locked {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+.dc-tier-row {
+  display: grid;
+  gap: 7px;
+}
+.dc-tier-row.is-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.dc-tier-row.is-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.dc-tier-row.is-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.dc-vnode-card {
+  padding: 7px 8px;
+  border-radius: 9px;
+  background: rgba(20, 30, 48, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.dc-vnode-card.is-selected {
+  border-color: #f5c542;
+  box-shadow: 0 0 12px rgba(245, 197, 66, 0.30);
+  background: linear-gradient(155deg, rgba(161, 98, 7, 0.26), rgba(15, 23, 42, 0.96));
+}
+.dc-vnode-card.is-gate-locked {
+  opacity: 0.62;
+}
+.dc-vnode-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.dc-vnode-head strong {
+  font-size: 12px;
+  color: #f8fafc;
+}
+.dc-vnode-subtag {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.22);
+  color: #bae6fd;
+}
+.dc-vnode-card.is-selected .dc-vnode-subtag {
+  background: rgba(245, 197, 66, 0.30);
+  color: #fef08a;
+}
+.dc-vnode-desc {
+  font-size: 10px;
+  line-height: 1.32;
+  color: #cbd5e1;
+  flex: 1;
+}
+.dc-vnode-actions {
+  display: flex;
+  gap: 5px;
+  margin-top: 2px;
+}
+.dc-vnode-btn {
+  min-height: 44px;
+  min-width: 44px;
+  flex: 1;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  background: rgba(30, 41, 59, 0.92);
+  color: #f8fafc;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.dc-vnode-btn.is-buy {
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  border-color: rgba(96, 165, 250, 0.72);
+}
+.dc-vnode-btn.is-switch {
+  background: rgba(245, 197, 66, 0.18);
+  border-color: rgba(245, 197, 66, 0.62);
+  color: #fef08a;
+}
+.dc-vnode-btn.is-active-tag {
+  background: rgba(34, 197, 94, 0.24);
+  border-color: rgba(74, 222, 128, 0.65);
+  color: #bbf7d0;
+}
+.dc-vnode-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* 6 Weapon Tabs x 18 Mastery Skins + Difficulty III Universal Weapon Aura */
+.dc-wep-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.dc-wep-subtab {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.88);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.dc-wep-subtab.is-active {
+  background: linear-gradient(135deg, rgba(245, 197, 66, 0.32), rgba(30, 41, 59, 0.96));
+  border-color: #f5c542;
+  color: #fef08a;
+}
+.dc-aura-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.24), rgba(245, 197, 66, 0.16), rgba(15, 23, 42, 0.94));
+  border: 1px solid rgba(250, 204, 21, 0.48);
+}
+.dc-aura-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 180px;
+}
+.dc-aura-info strong { font-size: 12px; color: #fef08a; }
+.dc-aura-info span { font-size: 10.5px; color: #e2e8f0; }
+
+/* 18 Skin Badge Color Classes */
+.dc-skin-badge.is-skin-sh-t1 { background: linear-gradient(135deg, #1e4d3c, #4ade80); }
+.dc-skin-badge.is-skin-sh-t2 { background: linear-gradient(135deg, #f1f5f9, #fde047); }
+.dc-skin-badge.is-skin-sh-t3 { background: linear-gradient(135deg, #7f1d1d, #fbbf24); }
+.dc-skin-badge.is-skin-gs-t1 { background: linear-gradient(135deg, #452218, #fb923c); }
+.dc-skin-badge.is-skin-gs-t2 { background: linear-gradient(135deg, #6b1c14, #ff6d00); }
+.dc-skin-badge.is-skin-gs-t3 { background: linear-gradient(135deg, #3b0a18, #f43f5e); }
+.dc-skin-badge.is-skin-db-t1 { background: linear-gradient(135deg, #1b2b44, #38bdf8); }
+.dc-skin-badge.is-skin-db-t2 { background: linear-gradient(135deg, #e2e8f0, #22d3ee); }
+.dc-skin-badge.is-skin-db-t3 { background: linear-gradient(135deg, #4c1026, #fb7185); }
+.dc-skin-badge.is-skin-lb-t1 { background: linear-gradient(135deg, #1e4a35, #7cf29c); }
+.dc-skin-badge.is-skin-lb-t2 { background: linear-gradient(135deg, #164e63, #34d399); }
+.dc-skin-badge.is-skin-lb-t3 { background: linear-gradient(135deg, #1e3a5f, #fde047); }
+.dc-skin-badge.is-skin-cb-t1 { background: linear-gradient(135deg, #5a3a22, #ffb74d); }
+.dc-skin-badge.is-skin-cb-t2 { background: linear-gradient(135deg, #7f1d1d, #fbbf24); }
+.dc-skin-badge.is-skin-cb-t3 { background: linear-gradient(135deg, #2e1d42, #ff9100); }
+.dc-skin-badge.is-skin-mb-t1 { background: linear-gradient(135deg, #2b2459, #38d9ff); }
+.dc-skin-badge.is-skin-mb-t2 { background: linear-gradient(135deg, #3b1c69, #e879f9); }
+.dc-skin-badge.is-skin-mb-t3 { background: linear-gradient(135deg, #1a0e2e, #f43f5e); }
+
+/* Strict Chapter & Difficulty Unlock Intersection Selector */
+.dc-unlock-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 10px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.90);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+}
+.dc-unlock-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dc-unlock-lbl {
+  font-size: 11px;
+  font-weight: 800;
+  color: #94a3b8;
+  min-width: 56px;
+}
+.dc-unlock-chip {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.36);
+  background: rgba(30, 41, 59, 0.88);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.dc-unlock-chip.is-active {
+  border-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.28);
+  color: #e0f2fe;
+}
+.dc-unlock-chip.is-locked,
+.dc-unlock-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  border-color: rgba(248, 113, 113, 0.32);
+}
+.dc-unlock-note {
+  font-size: 10.5px;
+  color: #fcd34d;
+  font-weight: 700;
+}
+
+/* Boss Poise Armor Badge & Interruptible Channel Bar */
+.dc-boss-armor-badge {
+  display: none;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.24);
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  color: #bae6fd;
+}
+.dc-boss-armor-badge.is-visible { display: inline-block; }
+.dc-boss-armor-badge.is-broken {
+  background: rgba(250, 204, 21, 0.30);
+  border-color: #fde047;
+  color: #fef08a;
+}
+.dc-boss-interrupt-wrap {
+  display: none;
+  margin-top: 4px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: rgba(127, 29, 29, 0.62);
+  border: 1px solid rgba(250, 204, 21, 0.85);
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.38);
+}
+.dc-boss-interrupt-wrap.is-visible { display: block; }
+.dc-boss-interrupt-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 900;
+  color: #fef08a;
+  margin-bottom: 3px;
+}
+.dc-bar-track.is-interrupt {
+  height: 9px;
+  background: rgba(15, 23, 42, 0.90);
+}
+#boss-interrupt-fill,
+#boss-oh-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #f59e0b, #fde047, #ffffff);
+  transition: width 0.06s linear;
+}
+#boss-overhead-interrupt {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 188px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  background: rgba(69, 10, 10, 0.88);
+  border: 1.5px solid #fde047;
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.45);
+  pointer-events: none;
+  display: none;
+  z-index: 25;
+}
+#boss-overhead-interrupt.is-visible { display: block; }
+.dc-boss-oh-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 900;
+  color: #fef08a;
+  margin-bottom: 3px;
+}
+
+@media (max-height: 460px) {
+  .dc-meta-card {
+    max-height: 85dvh;
+    padding: 8px 11px;
+  }
+  .dc-tier-section { padding: 5px 7px; gap: 4px; }
+  .dc-tier-row.is-cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dc-vnode-card { padding: 5px 6px; gap: 3px; }
+  .dc-vnode-desc { font-size: 9.5px; }
+  .dc-skin-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+}
+
+/* ==================== PHASE 4A.3 BOSS PHASE II & OVERHEAT HUD ==================== */
+#boss-hud.is-phase2 {
+  border: 1.5px solid rgba(255, 87, 34, 0.88);
+  box-shadow: 0 0 18px rgba(239, 68, 68, 0.48), inset 0 0 12px rgba(255, 87, 34, 0.22);
+  background: rgba(34, 10, 10, 0.92);
+}
+#boss-hud.is-phase2 .dc-boss-head {
+  color: #fed7aa;
+}
+#boss-hud.is-phase2 #boss-hp-fill {
+  background: linear-gradient(90deg, #991b1b, #ef4444, #ff6b1a);
+}
+#boss-hud.is-overheated {
+  border-color: rgba(251, 146, 60, 0.92);
+}
+.dc-boss-head {
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.dc-boss-phase-pips {
+  display: none;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.dc-boss-phase-pips.is-visible { display: inline-flex; }
+.dc-phase-pip {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.35);
+  border: 1px solid rgba(253, 224, 71, 0.55);
+}
+.dc-phase-pip.is-active {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.85);
+}
+.dc-phase-pip.is-spent {
+  background: rgba(127, 29, 29, 0.45);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+.dc-phase-pip.is-p2 {
+  background: #ff4500;
+  border-color: #fde047;
+  box-shadow: 0 0 8px rgba(255, 69, 0, 0.95);
+}
+.dc-boss-phase-tag {
+  display: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  background: rgba(217, 119, 6, 0.28);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  flex-shrink: 0;
+}
+.dc-boss-phase-tag.is-visible { display: inline-block; }
+.dc-boss-phase-tag.is-p2 {
+  background: rgba(220, 38, 38, 0.45);
+  border-color: #fb923c;
+  color: #fef08a;
+}
+.dc-boss-overheat-badge {
+  display: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 900;
+  background: rgba(234, 88, 12, 0.48);
+  border: 1px solid #facc15;
+  color: #fffbeb;
+  box-shadow: 0 0 10px rgba(255, 87, 34, 0.65);
+  flex-shrink: 0;
+}
+.dc-boss-overheat-badge.is-visible { display: inline-block; }
+#boss-hp-val { margin-left: auto; flex-shrink: 0; }
+
+@media (max-height: 440px) {
+  #boss-hud { width: min(410px, 66vw); padding: 4px 8px; }
+  .dc-boss-head { font-size: 10px; gap: 3px; }
+  .dc-boss-phase-tag, .dc-boss-overheat-badge { font-size: 8.5px; padding: 0 4px; }
 }

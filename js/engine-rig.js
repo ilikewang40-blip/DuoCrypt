@@ -7,9 +7,76 @@
   }
 
   var _customGlbLoader = null;
+  var _forgeEnvRT = null;
+  var _forgeEnvTex = null;
 
   function registerGlbLoader(loaderFn) {
     _customGlbLoader = typeof loaderFn === 'function' ? loaderFn : null;
+  }
+
+  // Phase 4A.2: Cached procedural Forge PMREM environment map (blazing molten orange-gold floor + cool steel-blue skylight + dark foundry contrast; zero per-room leak!)
+  function ensureForgeEnvMap(THREE, renderer) {
+    if (_forgeEnvTex) return _forgeEnvTex;
+    if (!THREE || !renderer || typeof THREE.PMREMGenerator !== 'function') return null;
+    try {
+      var pmrem = new THREE.PMREMGenerator(renderer);
+      if (pmrem.compileEquirectangularShader) pmrem.compileEquirectangularShader();
+      var envScene = new THREE.Scene();
+      envScene.background = new THREE.Color(0x10131c);
+
+      // Dark industrial foundry enclosure shell
+      var shellGeo = new THREE.BoxGeometry(28, 18, 28);
+      var shellMat = new THREE.MeshBasicMaterial({ color: 0x121622, side: THREE.BackSide });
+      envScene.add(new THREE.Mesh(shellGeo, shellMat));
+
+      // Bottom blazing molten orange-gold reflection bands (lights lower bevels of dark iron/steel!)
+      var lavaFloorGeo = new THREE.PlaneGeometry(24, 24);
+      var lavaFloorMat = new THREE.MeshBasicMaterial({ color: 0xff6b1a, side: THREE.DoubleSide });
+      var lavaFloor = new THREE.Mesh(lavaFloorGeo, lavaFloorMat);
+      lavaFloor.rotation.x = -Math.PI * 0.5;
+      lavaFloor.position.y = -6.5;
+      envScene.add(lavaFloor);
+
+      var lavaStripGeo = new THREE.PlaneGeometry(22, 3.8);
+      var lavaStripMat = new THREE.MeshBasicMaterial({ color: 0xffb74d, side: THREE.DoubleSide });
+      var ls1 = new THREE.Mesh(lavaStripGeo, lavaStripMat); ls1.position.set(0, -2.8, -11.5);
+      var ls2 = new THREE.Mesh(lavaStripGeo, lavaStripMat); ls2.position.set(0, -2.8, 11.5); ls2.rotation.y = Math.PI;
+      envScene.add(ls1, ls2);
+
+      // Top cool steel-blue & crisp silver skylight strip emitters (creates sharp metallic specular rim highlights!)
+      var skyGeo = new THREE.PlaneGeometry(20, 4.5);
+      var skyMatA = new THREE.MeshBasicMaterial({ color: 0xe2ecff, side: THREE.DoubleSide });
+      var skyMatB = new THREE.MeshBasicMaterial({ color: 0x93c5fd, side: THREE.DoubleSide });
+      var sky1 = new THREE.Mesh(skyGeo, skyMatA); sky1.rotation.x = Math.PI * 0.5; sky1.position.set(0, 7.8, -3.5);
+      var sky2 = new THREE.Mesh(skyGeo, skyMatB); sky2.rotation.x = Math.PI * 0.5; sky2.position.set(0, 7.8, 4.5);
+      var sideL = new THREE.Mesh(new THREE.PlaneGeometry(18, 3.2), skyMatB); sideL.position.set(-12.2, 3.2, 0); sideL.rotation.y = Math.PI * 0.5;
+      var sideR = new THREE.Mesh(new THREE.PlaneGeometry(18, 3.2), skyMatA); sideR.position.set(12.2, 3.2, 0); sideR.rotation.y = -Math.PI * 0.5;
+      envScene.add(sky1, sky2, sideL, sideR);
+
+      _forgeEnvRT = pmrem.fromScene(envScene, 0.032);
+      _forgeEnvTex = _forgeEnvRT.texture;
+      _forgeEnvTex.userData = _forgeEnvTex.userData || {};
+      _forgeEnvTex.userData._shared = true;
+
+      // Immediately dispose all temporary envScene geometries, materials & generator!
+      disposeObject3D(envScene);
+      pmrem.dispose();
+      return _forgeEnvTex;
+    } catch (_errEnv) {
+      return null;
+    }
+  }
+
+  function applyChapterEnvironment(scene, isCh2) {
+    if (!scene) return;
+    if (isCh2) {
+      if (!_forgeEnvTex && NS.state && NS.state.renderer && NS.state.renderer.webgl && window.THREE) {
+        ensureForgeEnvMap(window.THREE, NS.state.renderer.webgl);
+      }
+      scene.environment = _forgeEnvTex || null;
+    } else {
+      scene.environment = null;
+    }
   }
 
   function disposeMaterialSafe(m) {
@@ -60,8 +127,29 @@
     var trackedTexs = [];
     var sharedCache = {};
 
+    function getRoomShadowDepthMat() {
+      return getSharedMat('roomShadowDepthMat', function () {
+        var THREE = window.THREE;
+        return new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+      });
+    }
+
+    function bindSafeShadowDepth(obj3d) {
+      if (!obj3d || typeof obj3d.traverse !== 'function') return;
+      var depthMat = null;
+      obj3d.traverse(function (o) {
+        if (o && o.castShadow && !o.customDepthMaterial && o.material && !Array.isArray(o.material) && o.material.map) {
+          if (!depthMat) depthMat = getRoomShadowDepthMat();
+          o.customDepthMaterial = depthMat;
+        }
+      });
+    }
+
     function track(obj3d) {
-      if (obj3d && trackedObjects.indexOf(obj3d) === -1) trackedObjects.push(obj3d);
+      if (obj3d && trackedObjects.indexOf(obj3d) === -1) {
+        trackedObjects.push(obj3d);
+        bindSafeShadowDepth(obj3d);
+      }
       return obj3d;
     }
 
@@ -142,7 +230,10 @@
       trackedGeos.length = 0;
 
       for (var m = 0; m < trackedMats.length; m++) {
-        if (trackedMats[m] && typeof trackedMats[m].dispose === 'function') trackedMats[m].dispose();
+        if (trackedMats[m]) {
+          if (trackedMats[m].isMeshDepthMaterial) trackedMats[m].map = null;
+          if (typeof trackedMats[m].dispose === 'function') trackedMats[m].dispose();
+        }
       }
       trackedMats.length = 0;
 
@@ -193,7 +284,8 @@
     }
 
     function buildSet() {
-      var isRadialArena = (kind === 'floor_spirit_altar' || kind === 'floor_treant_sanctum' || kind === 'floor_shadow_path' || kind === 'floor_merchant_camp' || kind === 'floor_shelter_fire' || kind === 'floor_moss_courtyard' || kind === 'floor_ancient_spring');
+      var isCh2Floor = (kind.indexOf('floor_ch2_') === 0);
+      var isRadialArena = isCh2Floor || (kind === 'floor_spirit_altar' || kind === 'floor_treant_sanctum' || kind === 'floor_shadow_path' || kind === 'floor_merchant_camp' || kind === 'floor_shelter_fire' || kind === 'floor_moss_courtyard' || kind === 'floor_ancient_spring');
       var isLargeFloor = isRadialArena || (kind === 'floor_lobby_flagstone' || kind === 'lobby_stone' || kind === 'ruins_moss_stone' || kind === 'ruins_shadow_stone' || kind === 'ruins_altar_stone');
       var size = isLargeFloor ? 512 : 128;
 
@@ -733,6 +825,328 @@
           bCtx.beginPath(); bCtx.arc(sbx, sby, sbr, 0, Math.PI * 2); bCtx.fill();
           rCtx.fillStyle = '#d4d4d4';
           rCtx.beginPath(); rCtx.arc(sbx, sby, sbr, 0, Math.PI * 2); rCtx.fill();
+        }
+      } else if (kind.indexOf('floor_ch2_') === 0) {
+        // Phase 4A.1 Chapter 2 Molten Forge: 9 DISTINCT Procedural 3-Map PBR Floors (zero repeating big brown bricks!)
+        if (kind === 'floor_ch2_obsidian') {
+          // 1. 黑曜鑄廳: Deep charcoal beveled hexagonal/cut-stone obsidian tiles + dark bronze flow channels
+          cCtx.fillStyle = '#121318'; cCtx.fillRect(0, 0, size, size);
+          bCtx.fillStyle = '#242424'; bCtx.fillRect(0, 0, size, size);
+          rCtx.fillStyle = '#d8d8d8'; rCtx.fillRect(0, 0, size, size);
+          var hexR = 26;
+          var dxH = hexR * 1.732;
+          var dyH = hexR * 1.5;
+          for (var ry = -1; ry < size / dyH + 2; ry++) {
+            for (var rx = -1; rx < size / dxH + 2; rx++) {
+              var cxH = rx * dxH + ((ry & 1) ? dxH * 0.5 : 0);
+              var cyH = ry * dyH;
+              var hh = texHash(rx * 13 + 7, ry * 19 + 3, 301);
+              var v = 24 + Math.round(hh * 16);
+              cCtx.beginPath();
+              bCtx.beginPath();
+              rCtx.beginPath();
+              for (var k = 0; k < 6; k++) {
+                var aH = (k / 6) * Math.PI * 2 + Math.PI / 6;
+                var pxH = cxH + Math.cos(aH) * (hexR - 2.2);
+                var pyH = cyH + Math.sin(aH) * (hexR - 2.2);
+                if (k === 0) { cCtx.moveTo(pxH, pyH); bCtx.moveTo(pxH, pyH); rCtx.moveTo(pxH, pyH); }
+                else { cCtx.lineTo(pxH, pyH); bCtx.lineTo(pxH, pyH); rCtx.lineTo(pxH, pyH); }
+              }
+              cCtx.closePath(); bCtx.closePath(); rCtx.closePath();
+              cCtx.fillStyle = 'rgb(' + v + ',' + (v + 1) + ',' + (v + 6) + ')';
+              cCtx.fill();
+              bCtx.fillStyle = 'rgb(' + (155 + Math.round(hh * 55)) + ',' + (155 + Math.round(hh * 55)) + ',' + (155 + Math.round(hh * 55)) + ')';
+              bCtx.fill();
+              rCtx.fillStyle = 'rgb(' + (135 + Math.round(hh * 45)) + ',' + (135 + Math.round(hh * 45)) + ',' + (135 + Math.round(hh * 45)) + ')';
+              rCtx.fill();
+            }
+          }
+          // Dark bronze ceremonial inlay border + subtle radial guide lines
+          cCtx.strokeStyle = '#7e5c2c'; cCtx.lineWidth = 7;
+          cCtx.beginPath(); cCtx.arc(half, half, size * 0.36, 0, Math.PI * 2); cCtx.stroke();
+          cCtx.strokeStyle = '#5a4120'; cCtx.lineWidth = 4;
+          cCtx.beginPath(); cCtx.arc(half, half, size * 0.20, 0, Math.PI * 2); cCtx.stroke();
+          cCtx.strokeStyle = 'rgba(234,88,12,0.45)'; cCtx.lineWidth = 2.5;
+          for (var oh = 0; oh < 6; oh++) {
+            var oaH = (oh / 6) * Math.PI * 2;
+            cCtx.beginPath();
+            cCtx.moveTo(half + Math.cos(oaH) * size * 0.20, half + Math.sin(oaH) * size * 0.20);
+            cCtx.lineTo(half + Math.cos(oaH) * size * 0.36, half + Math.sin(oaH) * size * 0.36);
+            cCtx.stroke();
+          }
+        } else if (kind === 'floor_ch2_magma_canal') {
+          // 2. 熔流運河 (Option A): Glowing magma river flanks visible through cast-iron grates + heavy riveted central steel bridge!
+          cCtx.fillStyle = '#1d1e24'; cCtx.fillRect(0, 0, size, size);
+          bCtx.fillStyle = '#555555'; bCtx.fillRect(0, 0, size, size);
+          rCtx.fillStyle = '#909090'; rCtx.fillRect(0, 0, size, size);
+
+          // Twin glowing lava river troughs running vertically on left & right halves
+          var riverZones = [[size * 0.08, size * 0.26], [size * 0.66, size * 0.26]];
+          for (var rz = 0; rz < riverZones.length; rz++) {
+            var rx0 = riverZones[rz][0], rw0 = riverZones[rz][1];
+            var lg = cCtx.createLinearGradient(rx0, 0, rx0 + rw0, 0);
+            lg.addColorStop(0.0, '#7c2d12');
+            lg.addColorStop(0.22, '#ea580c');
+            lg.addColorStop(0.50, '#facc15');
+            lg.addColorStop(0.78, '#ea580c');
+            lg.addColorStop(1.0, '#7c2d12');
+            cCtx.fillStyle = lg;
+            cCtx.fillRect(rx0, 0, rw0, size);
+            // Magma swirls inside river
+            for (var sw = 0; sw < 14; sw++) {
+              var sy = texHash(sw, rz + 1, 311) * size;
+              var sx = rx0 + texHash(sw, rz + 3, 311) * rw0;
+              softBlob(cCtx, sx, sy, 18 + (sw % 3) * 8, 'rgba(255,243,176,0.65)', 'rgba(234,88,12,0)');
+            }
+            // Cast-iron open metal grate grid overlaid directly over glowing lava river!
+            cCtx.fillStyle = '#1f232a';
+            bCtx.fillStyle = '#d8d8d8';
+            rCtx.fillStyle = '#686868';
+            for (var gx = rx0; gx <= rx0 + rw0; gx += 18) {
+              cCtx.fillRect(gx - 3, 0, 6, size);
+              bCtx.fillRect(gx - 3, 0, 6, size);
+            }
+            for (var gy = 0; gy < size; gy += 22) {
+              cCtx.fillRect(rx0, gy - 3, rw0, 6);
+              bCtx.fillRect(rx0, gy - 3, rw0, 6);
+            }
+            // Thick iron curb frames along river edges
+            cCtx.fillStyle = '#383d47';
+            cCtx.fillRect(rx0 - 8, 0, 10, size);
+            cCtx.fillRect(rx0 + rw0 - 2, 0, 10, size);
+          }
+
+          // Central heavy riveted steel bridge deck (x from 0.34 to 0.66)
+          var brX = size * 0.34, brW = size * 0.32;
+          cCtx.fillStyle = '#2c313b'; cCtx.fillRect(brX, 0, brW, size);
+          bCtx.fillStyle = '#c8c8c8'; bCtx.fillRect(brX, 0, brW, size);
+          rCtx.fillStyle = '#7a7a7a'; rCtx.fillRect(brX, 0, brW, size);
+          for (var py2 = 0; py2 < size; py2 += 36) {
+            cCtx.fillStyle = '#181b21'; cCtx.fillRect(brX, py2, brW, 4);
+            cCtx.fillStyle = '#78613a';
+            cCtx.beginPath(); cCtx.arc(brX + 12, py2 + 18, 3.5, 0, Math.PI * 2); cCtx.fill();
+            cCtx.beginPath(); cCtx.arc(brX + brW - 12, py2 + 18, 3.5, 0, Math.PI * 2); cCtx.fill();
+          }
+          // Crosswalk riveted steel bridges at top/mid/bottom
+          var crossYs = [size * 0.22, size * 0.50, size * 0.78];
+          for (var cy2 = 0; cy2 < crossYs.length; cy2++) {
+            cCtx.fillStyle = '#313742';
+            cCtx.fillRect(0, crossYs[cy2] - 18, size, 36);
+            cCtx.fillStyle = '#7c5d2c';
+            cCtx.fillRect(0, crossYs[cy2] - 20, size, 4);
+            cCtx.fillRect(0, crossYs[cy2] + 16, size, 4);
+          }
+        } else if (kind === 'floor_ch2_anvil') {
+          // 3. 巨砧試煉場: Octagonal brushed forged-steel trial deck with radial hammer-grooves & outer slag trough!
+          cCtx.fillStyle = '#1b1718'; cCtx.fillRect(0, 0, size, size);
+          bCtx.fillStyle = '#484848'; bCtx.fillRect(0, 0, size, size);
+          rCtx.fillStyle = '#d0d0d0'; rCtx.fillRect(0, 0, size, size);
+          // Outer glowing slag trough ring
+          cCtx.strokeStyle = '#9a3412'; cCtx.lineWidth = 22;
+          cCtx.beginPath(); cCtx.arc(half, half, size * 0.43, 0, Math.PI * 2); cCtx.stroke();
+          cCtx.strokeStyle = '#fb923c'; cCtx.lineWidth = 6;
+          cCtx.beginPath(); cCtx.arc(half, half, size * 0.43, 0, Math.PI * 2); cCtx.stroke();
+          // Octagonal brushed steel inner platform
+          cCtx.beginPath(); bCtx.beginPath(); rCtx.beginPath();
+          for (var ao = 0; ao <= 8; ao++) {
+            var aa = (ao / 8) * Math.PI * 2 + Math.PI / 8;
+            var ar = size * 0.37;
+            var ax = half + Math.cos(aa) * ar, ay = half + Math.sin(aa) * ar;
+            if (ao === 0) { cCtx.moveTo(ax, ay); bCtx.moveTo(ax, ay); rCtx.moveTo(ax, ay); }
+            else { cCtx.lineTo(ax, ay); bCtx.lineTo(ax, ay); rCtx.lineTo(ax, ay); }
+          }
+          cCtx.closePath(); bCtx.closePath(); rCtx.closePath();
+          cCtx.fillStyle = '#2d2d34'; cCtx.fill();
+          bCtx.fillStyle = '#c0c0c0'; bCtx.fill();
+          rCtx.fillStyle = '#7e7e7e'; rCtx.fill();
+          cCtx.strokeStyle = '#b48332'; cCtx.lineWidth = 6; cCtx.stroke();
+          // Radial forged grooves & brushed steel wear marks
+          for (var rg = 0; rg < 16; rg++) {
+            var raG = (rg / 16) * Math.PI * 2;
+            cCtx.strokeStyle = rg % 2 === 0 ? '#1c1d22' : 'rgba(180,131,50,0.55)';
+            cCtx.lineWidth = rg % 2 === 0 ? 4 : 2;
+            cCtx.beginPath();
+            cCtx.moveTo(half + Math.cos(raG) * 34, half + Math.sin(raG) * 34);
+            cCtx.lineTo(half + Math.cos(raG) * (size * 0.36), half + Math.sin(raG) * (size * 0.36));
+            cCtx.stroke();
+          }
+          // Hammer-scorch wear scuffs
+          for (var scA = 0; scA < 28; scA++) {
+            var sAng = texHash(scA, 2, 323) * Math.PI * 2;
+            var sRad = 25 + texHash(scA, 4, 323) * (size * 0.30);
+            softBlob(cCtx, half + Math.cos(sAng) * sRad, half + Math.sin(sAng) * sRad, 14, 'rgba(95,102,115,0.22)', 'rgba(0,0,0,0)');
+          }
+        } else if (kind === 'floor_ch2_steam') {
+          // 4. 蒸氣管廊: Cold industrial riveted perforated iron armor plating + oil-slick roughness sheen (NO brown stone!)
+          cCtx.fillStyle = '#252c35'; cCtx.fillRect(0, 0, size, size);
+          bCtx.fillStyle = '#909090'; bCtx.fillRect(0, 0, size, size);
+          rCtx.fillStyle = '#969696'; rCtx.fillRect(0, 0, size, size);
+          var plateS = 64;
+          for (var pyS = 0; pyS < size; pyS += plateS) {
+            for (var pxS = 0; pxS < size; pxS += plateS) {
+              var hp = texHash(pxS, pyS, 337);
+              var gv = 42 + Math.round(hp * 16);
+              cCtx.fillStyle = 'rgb(' + gv + ',' + (gv + 6) + ',' + (gv + 14) + ')';
+              cCtx.fillRect(pxS + 2, pyS + 2, plateS - 4, plateS - 4);
+              bCtx.fillStyle = '#c8c8c8';
+              bCtx.fillRect(pxS + 3, pyS + 3, plateS - 6, plateS - 6);
+              // Corner rivets
+              cCtx.fillStyle = '#7a8696';
+              var rivs = [[8, 8], [plateS - 8, 8], [8, plateS - 8], [plateS - 8, plateS - 8]];
+              for (var rv = 0; rv < 4; rv++) {
+                cCtx.beginPath(); cCtx.arc(pxS + rivs[rv][0], pyS + rivs[rv][1], 2.6, 0, Math.PI * 2); cCtx.fill();
+              }
+              // Perforated diamond tread vents on alternating iron plates
+              if (((pxS / plateS + pyS / plateS) & 1) === 0) {
+                cCtx.fillStyle = '#141920';
+                for (var hx = 18; hx <= plateS - 18; hx += 14) {
+                  for (var hy = 18; hy <= plateS - 18; hy += 14) {
+                    cCtx.beginPath(); cCtx.arc(pxS + hx, pyS + hy, 3.0, 0, Math.PI * 2); cCtx.fill();
+                  }
+                }
+              }
+            }
+          }
+          // Subtle oil slicks (dark shiny low-roughness patches) + brass steam pipe conduit inlay
+          for (var ol = 0; ol < 9; ol++) {
+            var ox = texHash(ol, 1, 349) * size, oy = texHash(ol, 2, 349) * size;
+            softBlob(cCtx, ox, oy, 34, 'rgba(18,24,34,0.45)', 'rgba(18,24,34,0)');
+            softBlob(rCtx, ox, oy, 34, 'rgba(42,42,42,0.85)', 'rgba(150,150,150,0)');
+          }
+          cCtx.strokeStyle = '#a47e3b'; cCtx.lineWidth = 8;
+          cCtx.strokeRect(size * 0.16, size * 0.16, size * 0.68, size * 0.68);
+        } else if (kind === 'floor_ch2_foundry') {
+          // 5. 爐心精煉台: Deep basalt concentric smelter rings + radial glowing molten slag channels into central sunken grate!
+          cCtx.fillStyle = '#141216'; cCtx.fillRect(0, 0, size, size);
+          bCtx.fillStyle = '#555555'; bCtx.fillRect(0, 0, size, size);
+          rCtx.fillStyle = '#c4c4c4'; rCtx.fillRect(0, 0, size, size);
+          var ringRadii = [size * 0.44, size * 0.34, size * 0.24, size * 0.14];
+          for (var rr = 0; rr < ringRadii.length; rr++) {
+            cCtx.strokeStyle = rr % 2 === 0 ? '#2b252c' : '#3a2b25';
+            cCtx.lineWidth = 22;
+            cCtx.beginPath(); cCtx.arc(half, half, ringRadii[rr], 0, Math.PI * 2); cCtx.stroke();
+            cCtx.strokeStyle = '#7c5d2c'; cCtx.lineWidth = 3;
+            cCtx.beginPath(); cCtx.arc(half, half, ringRadii[rr] + 10, 0, Math.PI * 2); cCtx.stroke();
+          }
+          // 8 Radial glowing molten slag channels pouring inward
+          for (var scF = 0; scF < 8; scF++) {
+            var faF = (scF / 8) * Math.PI * 2;
+            cCtx.strokeStyle = '#ea580c'; cCtx.lineWidth = 9;
+            cCtx.beginPath();
+            cCtx.moveTo(half + Math.cos(faF) * 26, half + Math.sin(faF) * 26);
+            cCtx.lineTo(half + Math.cos(faF) * (size * 0.47), half + Math.sin(faF) * (size * 0.47));
+            cCtx.stroke();
+            cCtx.strokeStyle = '#fde047'; cCtx.lineWidth = 3;
+            cCtx.stroke();
+          }
+          // Central sunken glowing smelting grate
+          softBlob(cCtx, half, half, 56, 'rgba(255,140,26,0.92)', 'rgba(234,88,12,0)');
+          cCtx.strokeStyle = '#1f1c22'; cCtx.lineWidth = 5;
+          for (var cgF = -42; cgF <= 42; cgF += 14) {
+            cCtx.beginPath(); cCtx.moveTo(half + cgF, half - 42); cCtx.lineTo(half + cgF, half + 42); cCtx.stroke();
+            cCtx.beginPath(); cCtx.moveTo(half - 42, half + cgF); cCtx.lineTo(half + 42, half + cgF); cCtx.stroke();
+          }
+        } else if (kind === 'floor_ch2_boss') {
+          // 6. 熔核鍛造大殿: Wide octagonal dark-bronze inlaid obsidian throne floor + central giant forged gear & molten core crest!
+          cCtx.fillStyle = '#141117'; cCtx.fillRect(0, 0, size, size);
+          bCtx.fillStyle = '#383838'; bCtx.fillRect(0, 0, size, size);
+          rCtx.fillStyle = '#b8b8b8'; rCtx.fillRect(0, 0, size, size);
+          // Concentric cut obsidian radial slabs
+          for (var seg = 0; seg < 16; seg++) {
+            var a0 = (seg / 16) * Math.PI * 2;
+            var a1 = ((seg + 1) / 16) * Math.PI * 2;
+            cCtx.fillStyle = seg % 2 === 0 ? '#1d1922' : '#241e27';
+            cCtx.beginPath();
+            cCtx.moveTo(half, half);
+            cCtx.arc(half, half, size * 0.48, a0, a1);
+            cCtx.closePath();
+            cCtx.fill();
+            cCtx.strokeStyle = '#100d12'; cCtx.lineWidth = 3; cCtx.stroke();
+          }
+          // Octagonal dark-bronze frame + giant central forged gear emblem
+          cCtx.strokeStyle = '#b48332'; cCtx.lineWidth = 10;
+          cCtx.beginPath();
+          for (var ob = 0; ob <= 8; ob++) {
+            var oab = (ob / 8) * Math.PI * 2 + Math.PI / 8;
+            var orb = size * 0.42;
+            if (ob === 0) cCtx.moveTo(half + Math.cos(oab) * orb, half + Math.sin(oab) * orb);
+            else cCtx.lineTo(half + Math.cos(oab) * orb, half + Math.sin(oab) * orb);
+          }
+          cCtx.stroke();
+          // Central giant gear teeth + glowing magma core emblem
+          cCtx.strokeStyle = '#c8943c'; cCtx.lineWidth = 8;
+          cCtx.beginPath(); cCtx.arc(half, half, size * 0.21, 0, Math.PI * 2); cCtx.stroke();
+          cCtx.fillStyle = '#b48332';
+          for (var gt = 0; gt < 12; gt++) {
+            var gta = (gt / 12) * Math.PI * 2;
+            cCtx.save();
+            cCtx.translate(half + Math.cos(gta) * (size * 0.235), half + Math.sin(gta) * (size * 0.235));
+            cCtx.rotate(gta);
+            cCtx.fillRect(-7, -9, 14, 18);
+            cCtx.restore();
+          }
+          softBlob(cCtx, half, half, size * 0.16, 'rgba(255,95,20,0.48)', 'rgba(255,95,20,0)');
+          cCtx.strokeStyle = 'rgba(251,146,60,0.62)'; cCtx.lineWidth = 4;
+          for (var brB = 0; brB < 8; brB++) {
+            var baB = (brB / 8) * Math.PI * 2;
+            cCtx.beginPath();
+            cCtx.moveTo(half + Math.cos(baB) * (size * 0.25), half + Math.sin(baB) * (size * 0.25));
+            cCtx.lineTo(half + Math.cos(baB) * (size * 0.42), half + Math.sin(baB) * (size * 0.42));
+            cCtx.stroke();
+          }
+        } else if (kind === 'floor_ch2_camp') {
+          // 7. 淬火冷泉站: Cool slate-iron quenched flagstones with cerulean water sheen (strong cool contrast vs molten rooms!)
+          cCtx.fillStyle = '#141c24'; cCtx.fillRect(0, 0, size, size);
+          bCtx.fillStyle = '#363636'; bCtx.fillRect(0, 0, size, size);
+          rCtx.fillStyle = '#9e9e9e'; rCtx.fillRect(0, 0, size, size);
+          for (var cyC = 0; cyC < size; cyC += 44) {
+            for (var cxC = 0; cxC < size; cxC += 44) {
+              var hc = texHash(cxC, cyC, 367);
+              var sl = 30 + Math.round(hc * 16);
+              cCtx.fillStyle = 'rgb(' + sl + ',' + (sl + 10) + ',' + (sl + 20) + ')';
+              cCtx.fillRect(cxC + 3, cyC + 3, 38, 38);
+              bCtx.fillStyle = 'rgb(' + (145 + Math.round(hc * 45)) + ',' + (145 + Math.round(hc * 45)) + ',' + (145 + Math.round(hc * 45)) + ')';
+              bCtx.fillRect(cxC + 3, cyC + 3, 38, 38);
+            }
+          }
+          softBlob(cCtx, half, half, size * 0.30, 'rgba(56,189,248,0.28)', 'rgba(56,189,248,0)');
+          cCtx.strokeStyle = '#38bdf8'; cCtx.lineWidth = 4;
+          cCtx.beginPath(); cCtx.arc(half, half, size * 0.28, 0, Math.PI * 2); cCtx.stroke();
+        } else if (kind === 'floor_ch2_merchant') {
+          // 8. 鍛造行商營位: Warm compacted dark iron-cobble plaza with bronze wagon-wheel tracks
+          cCtx.fillStyle = '#1d1715'; cCtx.fillRect(0, 0, size, size);
+          bCtx.fillStyle = '#404040'; bCtx.fillRect(0, 0, size, size);
+          rCtx.fillStyle = '#d4d4d4'; rCtx.fillRect(0, 0, size, size);
+          for (var mcY = 0; mcY < size; mcY += 34) {
+            var mOff = ((mcY / 34) & 1) * 20;
+            for (var mcX = -20; mcX < size + 20; mcX += 40) {
+              var hm = texHash(mcX, mcY, 379);
+              var mv = 36 + Math.round(hm * 18);
+              cCtx.fillStyle = 'rgb(' + (mv + 8) + ',' + mv + ',' + (mv - 3) + ')';
+              cCtx.fillRect(mcX + mOff + 2, mcY + 2, 36, 30);
+            }
+          }
+          cCtx.strokeStyle = 'rgba(180,131,50,0.52)'; cCtx.lineWidth = 7;
+          cCtx.beginPath(); cCtx.moveTo(size * 0.36, 0); cCtx.lineTo(size * 0.36, size); cCtx.stroke();
+          cCtx.beginPath(); cCtx.moveTo(size * 0.64, 0); cCtx.lineTo(size * 0.64, size); cCtx.stroke();
+        } else {
+          // 9. 鍛造秘碑 (floor_ch2_event): Concentric ceremonial obsidian altar flagstones + molten-gold rune circles
+          cCtx.fillStyle = '#151018'; cCtx.fillRect(0, 0, size, size);
+          bCtx.fillStyle = '#3c3c3c'; bCtx.fillRect(0, 0, size, size);
+          rCtx.fillStyle = '#c8c8c8'; rCtx.fillRect(0, 0, size, size);
+          for (var er = 4; er >= 1; er--) {
+            cCtx.fillStyle = er % 2 === 0 ? '#1f1824' : '#281f2e';
+            cCtx.beginPath(); cCtx.arc(half, half, size * 0.11 * er, 0, Math.PI * 2); cCtx.fill();
+            cCtx.strokeStyle = '#b48332'; cCtx.lineWidth = 3; cCtx.stroke();
+          }
+          cCtx.strokeStyle = 'rgba(251,146,60,0.55)'; cCtx.lineWidth = 2.5;
+          for (var es = 0; es < 12; es++) {
+            var ea = (es / 12) * Math.PI * 2;
+            cCtx.beginPath();
+            cCtx.moveTo(half + Math.cos(ea) * 30, half + Math.sin(ea) * 30);
+            cCtx.lineTo(half + Math.cos(ea) * (size * 0.44), half + Math.sin(ea) * (size * 0.44));
+            cCtx.stroke();
+          }
         }
       } else {
         // stone_warden
@@ -1940,13 +2354,7 @@
       root.add(heroRimLight);
     }
 
-    var shadowDisc = new THREE.Mesh(
-      new THREE.CircleGeometry(0.58, 22),
-      new THREE.MeshBasicMaterial({ color: 0x05070c, transparent: true, opacity: 0.42, depthWrite: false })
-    );
-    shadowDisc.rotation.x = -Math.PI * 0.5;
-    shadowDisc.position.y = 0.02;
-    root.add(shadowDisc);
+    // Ground contact shadow is rendered by soft radial heroContactAO below (eliminates harsh double-disc overlap & saves 2 DC per room!)
 
     // Sculpted layered torso (core cloth + metallic breastplate + collar + belt clasp)
     var chestMesh = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.50, 0.25), outfitMat);
@@ -1956,7 +2364,6 @@
 
     var breastPlate = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.30, 0.28), armorMat);
     breastPlate.position.set(0, 0.34, 0.01);
-    breastPlate.castShadow = true;
     torso.add(breastPlate);
 
     var collarTrim = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.23, 0.09, 8), trimMat);
@@ -2025,29 +2432,36 @@
     headMesh.castShadow = true;
     head.add(headMesh);
 
-    // Bright dual-tone chibi eyes with specular glint & expressive brows
+    // Bright dual-tone chibi eyes with specular glint & expressive brows (batched into 4 InstancedMeshes — saves 4 DC per hero!)
     var eyeIrisMat = new THREE.MeshBasicMaterial({ color: 0x2563eb });
     var eyePupilMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
     var eyeGlintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     var browMat = new THREE.MeshStandardMaterial({ color: currentColors.hairColor, roughness: 0.8 });
 
-    function createEye(sideSign) {
-      var eg = new THREE.Group();
-      var iris = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.095, 0.025), eyeIrisMat);
-      var pupil = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.055, 0.030), eyePupilMat);
-      pupil.position.set(0, -0.008, 0.004);
-      var glint = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.024, 0.032), eyeGlintMat);
-      glint.position.set(0.018 * sideSign, 0.022, 0.006);
-      var brow = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.022, 0.025), browMat);
-      brow.position.set(0, 0.078, 0.004);
-      brow.rotation.z = -sideSign * 0.12;
-      eg.add(iris, pupil, glint, brow);
-      eg.position.set(sideSign * 0.105, 0.21, 0.245);
-      return eg;
+    var heroDummy = new THREE.Object3D();
+    var eyesGroup = new THREE.Group();
+    eyesGroup.position.set(0, 0.21, 0.245);
+    var irisInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.075, 0.095, 0.025), eyeIrisMat, 2);
+    var pupilInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.042, 0.055, 0.030), eyePupilMat, 2);
+    var glintInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.022, 0.024, 0.032), eyeGlintMat, 2);
+    var browInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.088, 0.022, 0.025), browMat, 2);
+    for (var ei = 0; ei < 2; ei++) {
+      var sideSign = ei === 0 ? 1 : -1;
+      heroDummy.position.set(sideSign * 0.105, 0, 0); heroDummy.rotation.set(0, 0, 0); heroDummy.scale.set(1, 1, 1); heroDummy.updateMatrix();
+      irisInst.setMatrixAt(ei, heroDummy.matrix);
+      heroDummy.position.set(sideSign * 0.105, -0.008, 0.004); heroDummy.updateMatrix();
+      pupilInst.setMatrixAt(ei, heroDummy.matrix);
+      heroDummy.position.set(sideSign * 0.105 + 0.018 * sideSign, 0.022, 0.006); heroDummy.updateMatrix();
+      glintInst.setMatrixAt(ei, heroDummy.matrix);
+      heroDummy.position.set(sideSign * 0.105, 0.078, 0.004); heroDummy.rotation.set(0, 0, -sideSign * 0.12); heroDummy.updateMatrix();
+      browInst.setMatrixAt(ei, heroDummy.matrix);
     }
-    var eyeL = createEye(1);
-    var eyeR = createEye(-1);
-    head.add(eyeL, eyeR);
+    irisInst.instanceMatrix.needsUpdate = true;
+    pupilInst.instanceMatrix.needsUpdate = true;
+    glintInst.instanceMatrix.needsUpdate = true;
+    browInst.instanceMatrix.needsUpdate = true;
+    eyesGroup.add(irisInst, pupilInst, glintInst, browInst);
+    head.add(eyesGroup);
 
     // Layered Hair Cap
     var hairCrown = new THREE.Mesh(new THREE.SphereGeometry(0.285, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.62), hairMat);
@@ -2055,32 +2469,34 @@
     hairCrown.position.set(0, 0.25, -0.02);
     head.add(hairCrown);
 
-    // Male layered spiky bangs & swept rear spikes
+    // Male layered spiky bangs & swept rear spikes (batched into 1 InstancedMesh — saves 5 DC!)
     var maleHairGroup = new THREE.Group();
+    var maleSpikesInst = new THREE.InstancedMesh(new THREE.ConeGeometry(0.092, 0.25, 4), hairMat, 6);
+    var mIdx = 0;
     for (var mb = -1; mb <= 1; mb++) {
-      var spikeF = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.22, 4), hairMat);
-      spikeF.position.set(mb * 0.10, 0.36, 0.22);
-      spikeF.rotation.set(1.15, mb * 0.22, -mb * 0.28);
-      maleHairGroup.add(spikeF);
-      var spikeB = new THREE.Mesh(new THREE.ConeGeometry(0.10, 0.28, 4), hairMat);
-      spikeB.position.set(mb * 0.11, 0.24, -0.26);
-      spikeB.rotation.set(-1.1, 0, -mb * 0.22);
-      maleHairGroup.add(spikeB);
+      heroDummy.position.set(mb * 0.10, 0.36, 0.22);
+      heroDummy.rotation.set(1.15, mb * 0.22, -mb * 0.28);
+      heroDummy.scale.set(0.92, 0.88, 0.92);
+      heroDummy.updateMatrix();
+      maleSpikesInst.setMatrixAt(mIdx++, heroDummy.matrix);
+      heroDummy.position.set(mb * 0.11, 0.24, -0.26);
+      heroDummy.rotation.set(-1.1, 0, -mb * 0.22);
+      heroDummy.scale.set(1.08, 1.12, 1.08);
+      heroDummy.updateMatrix();
+      maleSpikesInst.setMatrixAt(mIdx++, heroDummy.matrix);
     }
+    maleSpikesInst.instanceMatrix.needsUpdate = true;
+    maleHairGroup.add(maleSpikesInst);
     head.add(maleHairGroup);
 
-    // Female layered curved bangs + side locks + animated high ponytail
+    // Female layered curved bangs + side locks (batched into 1 InstancedMesh — saves 3 DC!) + animated high ponytail
     var femaleHairGroup = new THREE.Group();
-    var bangL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.10), hairMat);
-    bangL.position.set(0.10, 0.35, 0.22);
-    bangL.rotation.z = -0.25;
-    var bangR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.10), hairMat);
-    bangR.position.set(-0.10, 0.35, 0.22);
-    bangR.rotation.z = 0.25;
-    var sideLockL = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.30, 0.12), hairMat);
-    sideLockL.position.set(0.25, 0.14, 0.08);
-    var sideLockR = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.30, 0.12), hairMat);
-    sideLockR.position.set(-0.25, 0.14, 0.08);
+    var femaleLocksInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), hairMat, 4);
+    heroDummy.position.set(0.10, 0.35, 0.22); heroDummy.rotation.set(0, 0, -0.25); heroDummy.scale.set(0.18, 0.14, 0.10); heroDummy.updateMatrix(); femaleLocksInst.setMatrixAt(0, heroDummy.matrix);
+    heroDummy.position.set(-0.10, 0.35, 0.22); heroDummy.rotation.set(0, 0, 0.25); heroDummy.scale.set(0.18, 0.14, 0.10); heroDummy.updateMatrix(); femaleLocksInst.setMatrixAt(1, heroDummy.matrix);
+    heroDummy.position.set(0.25, 0.14, 0.08); heroDummy.rotation.set(0, 0, 0); heroDummy.scale.set(0.085, 0.30, 0.12); heroDummy.updateMatrix(); femaleLocksInst.setMatrixAt(2, heroDummy.matrix);
+    heroDummy.position.set(-0.25, 0.14, 0.08); heroDummy.rotation.set(0, 0, 0); heroDummy.scale.set(0.085, 0.30, 0.12); heroDummy.updateMatrix(); femaleLocksInst.setMatrixAt(3, heroDummy.matrix);
+    femaleLocksInst.instanceMatrix.needsUpdate = true;
     var hairBand = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.022, 6, 10), trimMat);
     hairBand.position.set(0, 0.34, -0.26);
     hairBand.rotation.x = 0.6;
@@ -2090,7 +2506,7 @@
     tailMain.position.set(0, -0.18, -0.12);
     tailMain.rotation.x = 2.45;
     ponytailPivot.add(tailMain);
-    femaleHairGroup.add(bangL, bangR, sideLockL, sideLockR, hairBand, ponytailPivot);
+    femaleHairGroup.add(femaleLocksInst, hairBand, ponytailPivot);
     head.add(femaleHairGroup);
 
     // TWO-SEGMENT ARTICULATED ARMS: upperArm (L1=0.31) -> elbow -> forearm (L2=0.31) -> hand!
@@ -2102,7 +2518,6 @@
       upper.position.set(sideSign * 0.33, 0.45, 0);
       var upMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.062, ARM_L1, 7), outfitMat);
       upMesh.position.y = -ARM_L1 * 0.5;
-      upMesh.castShadow = true;
       var elbowBall = new THREE.Mesh(new THREE.SphereGeometry(0.068, 7, 6), darkMat);
       elbowBall.position.y = -ARM_L1;
       upper.add(upMesh, elbowBall);
@@ -2112,7 +2527,6 @@
       elbow.position.set(0, -ARM_L1, 0);
       var foreMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.056, ARM_L2 * 0.85, 7), armorMat);
       foreMesh.position.y = -ARM_L2 * 0.44;
-      foreMesh.castShadow = true;
       var cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.068, 0.06, 7), trimMat);
       cuff.position.y = -ARM_L2 * 0.16;
       var hand = new THREE.Mesh(new THREE.DodecahedronGeometry(0.075, 0), skinMat);
@@ -2206,10 +2620,20 @@
     );
     auraRing.rotation.x = -Math.PI * 0.5;
     auraRing.position.y = 0.06;
+    auraRing.visible = false;
     root.add(auraRing);
 
-    // Phase 2.11: Sword & Shield E Hexagonal Holy Shield Wall + AdditiveBlending Counter-Rotating Rune Bands + Soft Bloom
+    // Phase 2.11 / 4A.4: Grounded Soft Contact AO Disc + Sword & Shield E Hexagonal Holy Shield Wall
     var rigGlowTex = getSoftVfxTexture(THREE, 'vfx_soft_glow', null);
+    var heroContactAo = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.72, 1.72),
+      new THREE.MeshBasicMaterial({ map: rigGlowTex, color: 0x020408, transparent: true, opacity: 0.56, depthWrite: false })
+    );
+    heroContactAo.rotation.x = -Math.PI * 0.5;
+    heroContactAo.position.y = 0.019;
+    heroContactAo.name = 'heroContactAO';
+    root.add(heroContactAo);
+
     var bastionGroup = new THREE.Group();
     bastionGroup.name = 'bastionDome';
     var bastionDome = new THREE.Mesh(
@@ -2468,16 +2892,22 @@
 
       weaponParts = buildWeaponMeshes(THREE, currentWeaponId, slots, accentHex) || {};
 
-      // Phase 3A 3D Weapon Rune Edge Sheen (zero extra geometry -> maintains No-Clip & zero-leak!)
-      if (weaponRuneGlow > 0 && skinData && skinData.weaponRuneHex) {
-        var runeColorHex = new THREE.Color(skinData.weaponRuneHex).getHex();
+      // Phase 3A/3C 3D Weapon Rune Edge Sheen + Difficulty III Universal Weapon Aura (zero extra geometry -> maintains No-Clip & zero-leak!)
+      var auraEnabled = !!(colors && colors.weaponAuraEnabled);
+      var auraDef = (NS.data.meta && NS.data.meta.universalWeaponAura) || null;
+      var effectiveGlow = Math.max(weaponRuneGlow, auraEnabled ? (auraDef ? auraDef.emissiveBoost : 0.95) : 0);
+      var effectiveRuneStr = auraEnabled
+        ? (auraDef ? auraDef.auraHex : '#fde047')
+        : (skinData && skinData.weaponRuneHex);
+      if (effectiveGlow > 0 && effectiveRuneStr) {
+        var runeColorHex = new THREE.Color(effectiveRuneStr).getHex();
         var slotList = [weaponRightSlot, weaponLeftSlot, twoHandSlot, rangedMount, shieldSlot];
         for (var sl = 0; sl < slotList.length; sl++) {
           slotList[sl].traverse(function (child) {
             if (child.isMesh && child.material && child.material.emissive) {
-              if (child.material.emissiveIntensity < weaponRuneGlow * 0.45) {
+              if (auraEnabled || child.material.emissiveIntensity < effectiveGlow * 0.45) {
                 child.material.emissive.setHex(runeColorHex);
-                child.material.emissiveIntensity = weaponRuneGlow * 0.42;
+                child.material.emissiveIntensity = auraEnabled ? 0.62 : (effectiveGlow * 0.42);
               }
             }
           });
@@ -2531,6 +2961,7 @@
     }
 
     function setAura(opacity, scale, hexColor) {
+      auraRing.visible = opacity > 0.01;
       auraRing.material.opacity = opacity;
       auraRing.scale.set(scale, scale, 1);
       if (hexColor !== undefined && hexColor !== null) auraRing.material.color.setHex(hexColor);
@@ -2594,13 +3025,11 @@
       if (fxState.frenzy) {
         eyeIrisMat.color.setHex(0xff1744);
         eyePupilMat.color.setHex(0xff8a80);
-        eyeL.scale.set(1.38, 1.25, 1.3);
-        eyeR.scale.set(1.38, 1.25, 1.3);
+        eyesGroup.scale.set(1.12, 1.25, 1.25);
       } else {
         eyeIrisMat.color.setHex(0x2563eb);
         eyePupilMat.color.setHex(0x0f172a);
-        eyeL.scale.set(1, 1, 1);
-        eyeR.scale.set(1, 1, 1);
+        eyesGroup.scale.set(1, 1, 1);
       }
 
       if (weaponParts.offhandCrossbow) weaponParts.offhandCrossbow.visible = fxState.dualCrossbow;
@@ -3369,6 +3798,22 @@
     base.receiveShadow = true;
     root.add(base);
 
+    var dummyContactAo = new THREE.Mesh(
+      tracker ? tracker.getSharedGeo('dummy_ao_disc', function () { return new THREE.PlaneGeometry(2.25, 2.25); }) : new THREE.PlaneGeometry(2.25, 2.25),
+      tracker ? tracker.getSharedMat('shadowContactAoMat', function () {
+        return new THREE.MeshBasicMaterial({
+          map: getSoftVfxTexture(THREE, 'vfx_soft_glow', tracker),
+          color: 0x020306,
+          transparent: true,
+          opacity: 0.62,
+          depthWrite: false
+        });
+      }) : new THREE.MeshBasicMaterial({ map: getSoftVfxTexture(THREE, 'vfx_soft_glow', null), color: 0x020306, transparent: true, opacity: 0.62, depthWrite: false })
+    );
+    dummyContactAo.rotation.x = -Math.PI * 0.5;
+    dummyContactAo.position.y = 0.018;
+    root.add(dummyContactAo);
+
     var pivot = new THREE.Group();
     pivot.position.y = 0.18;
     root.add(pivot);
@@ -3565,23 +4010,763 @@
     function sharedMat(key, fn) { return tracker ? tracker.getSharedMat(key, fn) : fn(); }
 
     var shadow = new THREE.Mesh(
-      sharedGeo('shadow_' + enemyDef.archetype, function () { return new THREE.CircleGeometry(enemyDef.radius || 0.6, 14); }),
-      sharedMat('shadowDisc', function () { return new THREE.MeshBasicMaterial({ color: 0x030508, transparent: true, opacity: 0.52, depthWrite: false }); })
+      sharedGeo('shadow_ao_' + enemyDef.archetype, function () { return new THREE.PlaneGeometry((enemyDef.radius || 0.6) * 3.1, (enemyDef.radius || 0.6) * 3.1); }),
+      sharedMat('shadowContactAoMat', function () {
+        return new THREE.MeshBasicMaterial({
+          map: getSoftVfxTexture(THREE, 'vfx_soft_glow', tracker),
+          color: 0x020306,
+          transparent: true,
+          opacity: 0.62,
+          depthWrite: false
+        });
+      })
     );
     shadow.rotation.x = -Math.PI * 0.5;
-    shadow.position.y = 0.02;
+    shadow.position.y = 0.019;
     root.add(shadow);
 
     var bodyGroup = new THREE.Group();
     root.add(bodyGroup);
 
     var arch = enemyDef.archetype;
+    var defId = enemyDef.id || '';
     var armL = null;
     var armR = null;
     var pulseMesh = null;
+    var totemHalo = null;
+    var tetherMesh = null;
+    var tetherMat = null;
+    var tetherGroup = null;
+    var tetherCoreMesh = null;
+    var tetherSheathMesh = null;
+    var tetherSheathMat = null;
+    var tetherRingsInst = null;
+    var tetherEmitOrb = null;
+    var tetherAbsorbOrb = null;
+    var tetherDist = 0;
+    var flailPivot = null;
+    var flailChainInst = null;
+    var flailMeteorGrp = null;
+    var flailTrailMat = null;
+    var flailTrailMesh = null;
+    var flailSpinSpeed = 0;
+    var mortarBarrelGrp = null;
+    var cannonRecoil = 0;
+    var colJawL = null;
+    var colJawR = null;
+    var bossPhase = 1;
+    var hammerOverheated = false;
+    var hammerGlowMat = null;
+    var colossusP1HeadGrp = null;
+    var colossusP2Pivot = null;
+    var colossusP2HeadGrp = null;
+    var overheatSparksInst = null;
+    var strikeOriginMarker = null;
+    var strikeFaceMarker = null;
+    var handleTipMarker = null;
+    var p2StrikeOriginMarker = null;
+    var p2StrikeFaceMarker = null;
+    var p2HandleTipMarker = null;
+    var axeFistMarker = null;
+    var axeGripMarker = null;
+    var axeHeadOriginMarker = null;
+    var axeBladeEdgeMarker = null;
+    var bomberShards = [];
+    var bomberShardsInst = null;
+    var shardDummy = new THREE.Object3D();
+    var _upAxis = new THREE.Vector3(0, 1, 0);
+    var _tetherDir = new THREE.Vector3();
+    var _quatTmp = new THREE.Quaternion();
+    var _quatRoll = new THREE.Quaternion();
+    var _zAxis = new THREE.Vector3(0, 0, 1);
+    var pylonCoilUpper = null;
+    var pylonCoilLower = null;
+    var pylonArcs = [];
+    var pylonHpFrac = 1.0;
+    var overseerPhase = 1;
+    var overseerP1Group = null;
+    var overseerP2Group = null;
+    var rigMeta = {};
     var height = 1.65;
 
-    if (arch === 'boss') {
+    if (defId === 'molten_colossus') {
+      // Phase 4A.3 True 2-Phase Asymmetric Ch2 Boss:
+      // PHASE 1: Right Arm = 90°-Aligned Y-Axis Double-Headed Molten Warhammer + Left Arm = Furnace Pincer Cannon
+      // PHASE 2 (Scheme A): Left Pincer Cannon Shattered -> Wields Colossal Two-Handed Y-Axis Molten Warhammer!
+      // Option A Core-Linked Overheat: Bright incandescent hammer faces + falling ember sparks while furnace_core alive!
+      height = 4.65;
+      rigMeta = {
+        isAsymmetricBoss: true,
+        bossPhase: 1,
+        hasRightWarhammer: true,
+        hasVerticalAlignedHammer: true,
+        hasLeftPincerCannon: true,
+        leftCannonVisible: true,
+        hasColossal2HHammer: false,
+        hammerOverheated: false,
+        hasSilverHydraulicPincers: true
+      };
+      var obsMat = new THREE.MeshStandardMaterial({ color: 0x262a34, roughness: 0.28, metalness: 0.88, envMapIntensity: 1.45 });
+      var colSteelMat = new THREE.MeshStandardMaterial({ color: 0x9aa6ba, roughness: 0.20, metalness: 0.92, envMapIntensity: 1.65 });
+      var forgeGoldMat = new THREE.MeshStandardMaterial({ color: 0xd8a84e, roughness: 0.22, metalness: 0.88, envMapIntensity: 1.45 });
+      var magmaMat = new THREE.MeshStandardMaterial({ color: 0xff7022, emissive: 0xff4500, emissiveIntensity: 1.55, roughness: 0.18, metalness: 0.25 });
+      hammerGlowMat = new THREE.MeshStandardMaterial({ color: 0xff7a22, emissive: 0xff4500, emissiveIntensity: 1.65, roughness: 0.16, metalness: 0.22 });
+      flashMats.push(obsMat, colSteelMat, forgeGoldMat, magmaMat);
+
+      // Heavy hydraulic armored legs + kneecaps (batched kneecaps & legs keep drawcalls low while casting strong shadows)
+      var legGeoC = sharedGeo('col_leg2', function () { return new THREE.CylinderGeometry(0.42, 0.58, 1.38, 8); });
+      var legLC = new THREE.Mesh(legGeoC, obsMat); legLC.position.set(0.74, 0.70, 0); legLC.castShadow = true;
+      var legRC = new THREE.Mesh(legGeoC, obsMat); legRC.position.set(-0.74, 0.70, 0); legRC.castShadow = true;
+      var kneeInst = new THREE.InstancedMesh(sharedGeo('col_knee2', function () { return new THREE.BoxGeometry(0.62, 0.42, 0.64); }), forgeGoldMat, 2);
+      shardDummy.position.set(0.74, 0.96, 0.20); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); kneeInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.74, 0.96, 0.20); shardDummy.updateMatrix(); kneeInst.setMatrixAt(1, shardDummy.matrix);
+      kneeInst.instanceMatrix.needsUpdate = true;
+      var waistC = new THREE.Mesh(sharedGeo('col_waist2', function () { return new THREE.CylinderGeometry(0.92, 1.10, 0.68, 8); }), obsMat);
+      waistC.position.set(0, 1.28, 0);
+
+      // Multi-layered beveled dark-steel heavy armor chest revealing pulsing molten furnace core
+      var chestCore = new THREE.Mesh(sharedGeo('col_chest2', function () { return new THREE.CylinderGeometry(1.24, 1.06, 1.88, 8); }), obsMat);
+      chestCore.position.set(0, 2.28, 0); chestCore.castShadow = true;
+      var chestPlate = new THREE.Mesh(sharedGeo('col_cplate', function () { return new THREE.BoxGeometry(2.15, 1.25, 1.38); }), colSteelMat);
+      chestPlate.position.set(0, 2.52, 0.12); chestPlate.castShadow = true;
+      var collarRing = new THREE.Mesh(sharedGeo('col_collar', function () { return new THREE.TorusGeometry(0.94, 0.14, 6, 8); }), forgeGoldMat);
+      collarRing.rotation.x = Math.PI * 0.5; collarRing.position.set(0, 3.24, 0.06);
+
+      var furnaceCore = new THREE.Mesh(sharedGeo('col_heart2', function () { return new THREE.OctahedronGeometry(0.64, 0); }), magmaMat);
+      furnaceCore.position.set(0, 2.26, 0.72);
+      pulseMesh = furnaceCore;
+      var grateInst = new THREE.InstancedMesh(sharedGeo('col_grate2', function () { return new THREE.BoxGeometry(0.11, 1.12, 0.16); }), colSteelMat, 3);
+      for (var gb = -1; gb <= 1; gb++) {
+        shardDummy.position.set(gb * 0.34, 2.26, 0.92); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix();
+        grateInst.setMatrixAt(gb + 1, shardDummy.matrix);
+      }
+      grateInst.instanceMatrix.needsUpdate = true;
+
+      // Twin dorsal forge exhaust chimneys (instanced pairs to save DrawCalls)
+      var stackInst = new THREE.InstancedMesh(sharedGeo('col_stack2', function () { return new THREE.CylinderGeometry(0.26, 0.38, 1.65, 8); }), obsMat, 2);
+      shardDummy.position.set(0.82, 3.74, -0.52); shardDummy.rotation.set(0, 0, -0.20); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); stackInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.82, 3.74, -0.52); shardDummy.rotation.set(0, 0, 0.20); shardDummy.updateMatrix(); stackInst.setMatrixAt(1, shardDummy.matrix);
+      stackInst.instanceMatrix.needsUpdate = true;
+      var stackCapInst = new THREE.InstancedMesh(sharedGeo('col_stack_c', function () { return new THREE.TorusGeometry(0.28, 0.06, 5, 8); }), forgeGoldMat, 2);
+      shardDummy.position.set(0.96, 4.46, -0.52); shardDummy.rotation.set(Math.PI * 0.5, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); stackCapInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.96, 4.46, -0.52); shardDummy.updateMatrix(); stackCapInst.setMatrixAt(1, shardDummy.matrix);
+      stackCapInst.instanceMatrix.needsUpdate = true;
+      var stackGlowInst = new THREE.InstancedMesh(sharedGeo('col_stack_g2', function () { return new THREE.CylinderGeometry(0.21, 0.21, 0.18, 8); }), magmaMat, 2);
+      shardDummy.position.set(0.96, 4.46, -0.52); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); stackGlowInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.96, 4.46, -0.52); shardDummy.updateMatrix(); stackGlowInst.setMatrixAt(1, shardDummy.matrix);
+      stackGlowInst.instanceMatrix.needsUpdate = true;
+
+      // Molten Forge Crown + Glowing Cyclops Visor Slit
+      var helmC = new THREE.Mesh(sharedGeo('col_helm2', function () { return new THREE.CylinderGeometry(0.46, 0.54, 0.78, 8); }), obsMat);
+      helmC.position.set(0, 3.58, 0.12);
+      var visorC = new THREE.Mesh(sharedGeo('col_visor2', function () { return new THREE.BoxGeometry(0.76, 0.16, 0.56); }), magmaMat);
+      visorC.position.set(0, 3.60, 0.32);
+      var crownBand = new THREE.Mesh(sharedGeo('col_crown', function () { return new THREE.TorusGeometry(0.48, 0.08, 5, 8); }), colSteelMat);
+      crownBand.rotation.x = Math.PI * 0.5; crownBand.position.set(0, 3.92, 0.12);
+      var hornInst = new THREE.InstancedMesh(sharedGeo('col_horn2', function () { return new THREE.ConeGeometry(0.15, 0.86, 5); }), forgeGoldMat, 2);
+      shardDummy.position.set(0.56, 4.02, 0.12); shardDummy.rotation.set(0, 0, -0.46); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); hornInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.56, 4.02, 0.12); shardDummy.rotation.set(0, 0, 0.46); shardDummy.updateMatrix(); hornInst.setMatrixAt(1, shardDummy.matrix);
+      hornInst.instanceMatrix.needsUpdate = true;
+
+      // Massive sloped double-layered heavy shoulder armor plates (instanced pairs)
+      var paulMainInst = new THREE.InstancedMesh(sharedGeo('col_paul2', function () { return new THREE.BoxGeometry(1.06, 0.76, 1.18); }), obsMat, 2);
+      shardDummy.position.set(1.48, 3.04, 0); shardDummy.rotation.set(0, 0, -0.22); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); paulMainInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-1.48, 3.04, 0); shardDummy.rotation.set(0, 0, 0.22); shardDummy.updateMatrix(); paulMainInst.setMatrixAt(1, shardDummy.matrix);
+      paulMainInst.instanceMatrix.needsUpdate = true;
+      var paulLipInst = new THREE.InstancedMesh(sharedGeo('col_paullip', function () { return new THREE.BoxGeometry(1.14, 0.16, 1.26); }), colSteelMat, 2);
+      shardDummy.position.set(1.52, 3.38, 0); shardDummy.rotation.set(0, 0, -0.22); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); paulLipInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-1.52, 3.38, 0); shardDummy.rotation.set(0, 0, 0.22); shardDummy.updateMatrix(); paulLipInst.setMatrixAt(1, shardDummy.matrix);
+      paulLipInst.instanceMatrix.needsUpdate = true;
+
+      var cArmGeo = sharedGeo('col_arm2', function () { return new THREE.CylinderGeometry(0.32, 0.36, 1.44, 8); });
+
+      // === PHASE 1 RIGHT ARM (-X): 90°-CORRECTED Y-AXIS DOUBLE-HEADED MOLTEN WARHAMMER ===
+      // Hammerhead long axis sits along Y (perpendicular to +Z handle), with blazing striking faces at -Y (primary slam face) & +Y!
+      armR = new THREE.Group(); armR.name = 'colossus_right_warhammer'; armR.position.set(-1.56, 2.74, 0.08);
+      var caR = new THREE.Mesh(cArmGeo, obsMat); caR.position.y = -0.66;
+      var gauntR = new THREE.Mesh(sharedGeo('col_gauntR', function () { return new THREE.BoxGeometry(0.58, 0.56, 0.58); }), colSteelMat);
+      gauntR.position.set(0, -1.36, 0.06);
+      var hShaft = new THREE.Mesh(sharedGeo('col_wh_shaft2', function () { return new THREE.CylinderGeometry(0.14, 0.16, 2.85, 8); }), colSteelMat);
+      hShaft.position.set(0, -1.36, 1.18); hShaft.rotation.x = Math.PI * 0.5; hShaft.castShadow = true;
+      var hPommel = new THREE.Mesh(sharedGeo('col_wh_pom', function () { return new THREE.OctahedronGeometry(0.26, 0); }), forgeGoldMat);
+      hPommel.position.set(0, -1.36, -0.32);
+
+      var whHeadGrp = new THREE.Group();
+      whHeadGrp.name = 'colossus_y_hammer_head';
+      whHeadGrp.position.set(0, -1.36, 2.38);
+      colossusP1HeadGrp = whHeadGrp;
+      var whCore = new THREE.Mesh(sharedGeo('col_ywh_core', function () { return new THREE.CylinderGeometry(0.48, 0.48, 2.08, 8); }), obsMat);
+      whCore.castShadow = true;
+      // Bright cold-silver beveled cheek plates flanking +-X sides of the Y-aligned head
+      var whCheekInst = new THREE.InstancedMesh(sharedGeo('col_ywh_cheek', function () { return new THREE.BoxGeometry(0.20, 1.94, 0.88); }), colSteelMat, 2);
+      shardDummy.position.set(0.44, 0, 0); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); whCheekInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.44, 0, 0); shardDummy.updateMatrix(); whCheekInst.setMatrixAt(1, shardDummy.matrix);
+      whCheekInst.instanceMatrix.needsUpdate = true;
+      // Gleaming brass reinforcement collars around upper (+Y) and lower (-Y) striking necks
+      var whBandInst = new THREE.InstancedMesh(sharedGeo('col_ywh_band', function () { return new THREE.TorusGeometry(0.52, 0.09, 6, 8); }), forgeGoldMat, 2);
+      shardDummy.position.set(0, 0.62, 0); shardDummy.rotation.set(Math.PI * 0.5, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); whBandInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(0, -0.62, 0); shardDummy.updateMatrix(); whBandInst.setMatrixAt(1, shardDummy.matrix);
+      whBandInst.instanceMatrix.needsUpdate = true;
+      // Blazing red-hot striking faces at -Y (primary slam impact face!) & +Y (top impact face!)
+      var whFaceInst = new THREE.InstancedMesh(sharedGeo('col_ywh_face', function () { return new THREE.CylinderGeometry(0.44, 0.52, 0.24, 8); }), hammerGlowMat, 2);
+      shardDummy.position.set(0, -1.12, 0); shardDummy.rotation.set(Math.PI, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); whFaceInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(0, 1.12, 0); shardDummy.rotation.set(0, 0, 0); shardDummy.updateMatrix(); whFaceInst.setMatrixAt(1, shardDummy.matrix);
+      whFaceInst.instanceMatrix.needsUpdate = true;
+      var whVein = new THREE.Mesh(sharedGeo('col_ywh_vein', function () { return new THREE.BoxGeometry(0.16, 1.88, 0.98); }), hammerGlowMat);
+      strikeOriginMarker = new THREE.Object3D(); strikeOriginMarker.position.set(0, 0, 0);
+      strikeFaceMarker = new THREE.Object3D(); strikeFaceMarker.position.set(0, -1.0, 0);
+      handleTipMarker = new THREE.Object3D(); handleTipMarker.position.set(0, 0, 1.0);
+      whHeadGrp.add(whCore, whCheekInst, whBandInst, whFaceInst, whVein, strikeOriginMarker, strikeFaceMarker, handleTipMarker);
+      armR.add(caR, gauntR, hShaft, hPommel, whHeadGrp);
+
+      // === PHASE 1 LEFT ARM (+X): Forward-Protruding Furnace Cannon + Bright-Silver Twin Pincers ===
+      armL = new THREE.Group(); armL.name = 'colossus_left_pincer_cannon'; armL.position.set(1.56, 2.74, 0.08);
+      var caL = new THREE.Mesh(cArmGeo, obsMat); caL.position.y = -0.66;
+      mortarBarrelGrp = new THREE.Group();
+      mortarBarrelGrp.name = 'colossus_cannon_barrel_grp';
+      mortarBarrelGrp.position.set(0, -1.34, 0.88);
+      var cannonTube = new THREE.Mesh(sharedGeo('col_can_tube2', function () { return new THREE.CylinderGeometry(0.36, 0.44, 1.78, 8); }), obsMat);
+      cannonTube.rotation.x = Math.PI * 0.5; cannonTube.position.z = 0.22; cannonTube.castShadow = true;
+      var cannonFinInst = new THREE.InstancedMesh(sharedGeo('col_can_fin', function () { return new THREE.TorusGeometry(0.42, 0.08, 5, 8); }), forgeGoldMat, 3);
+      var cFinZs = [-0.22, 0.26, 0.86];
+      for (var cfi = 0; cfi < 3; cfi++) {
+        shardDummy.position.set(0, 0, cFinZs[cfi]); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix();
+        cannonFinInst.setMatrixAt(cfi, shardDummy.matrix);
+      }
+      cannonFinInst.instanceMatrix.needsUpdate = true;
+      var cannonMuzzle = new THREE.Mesh(sharedGeo('col_can_mz2', function () { return new THREE.CylinderGeometry(0.28, 0.30, 0.22, 8); }), magmaMat);
+      cannonMuzzle.rotation.x = Math.PI * 0.5; cannonMuzzle.position.z = 1.12;
+      var jawBaseGeo = sharedGeo('col_pincer_jaw2', function () { return new THREE.BoxGeometry(0.24, 0.40, 1.18); });
+      var jawClawGeo = sharedGeo('col_pincer_claw2', function () { return new THREE.ConeGeometry(0.20, 0.68, 4); });
+      colJawL = new THREE.Group(); colJawL.position.set(0.58, 0, 0.56); colJawL.rotation.y = 0.16;
+      var jlArm = new THREE.Mesh(jawBaseGeo, colSteelMat); jlArm.position.z = 0.48;
+      var jlClaw = new THREE.Mesh(jawClawGeo, colSteelMat); jlClaw.rotation.x = Math.PI * 0.5; jlClaw.rotation.z = 0.42; jlClaw.position.set(-0.14, 0, 1.28);
+      colJawL.add(jlArm, jlClaw);
+      colJawR = new THREE.Group(); colJawR.position.set(-0.58, 0, 0.56); colJawR.rotation.y = -0.16;
+      var jrArm = new THREE.Mesh(jawBaseGeo, colSteelMat); jrArm.position.z = 0.48;
+      var jrClaw = new THREE.Mesh(jawClawGeo, colSteelMat); jrClaw.rotation.x = Math.PI * 0.5; jrClaw.rotation.z = -0.42; jrClaw.position.set(0.14, 0, 1.28);
+      colJawR.add(jrArm, jrClaw);
+      mortarBarrelGrp.add(cannonTube, cannonFinInst, cannonMuzzle, colJawL, colJawR);
+      armL.add(caL, mortarBarrelGrp);
+
+      // === PHASE 2 (SCHEME A): COLOSSAL TWO-HANDED MOLTEN WARHAMMER (Left Cannon Shattered!) ===
+      colossusP2Pivot = new THREE.Group();
+      colossusP2Pivot.name = 'colossus_p2_colossal_warhammer';
+      colossusP2Pivot.position.set(0, 2.58, 0.18);
+      colossusP2Pivot.visible = false;
+      // Exact shoulder-to-gauntlet vector alignment: ZERO shoulder gap & ZERO wrist gap!
+      var p2ArmUnitGeo = sharedGeo('col_p2_arm_u', function () { return new THREE.CylinderGeometry(0.30, 0.34, 1.0, 8); });
+      var p2ArmsInst = new THREE.InstancedMesh(p2ArmUnitGeo, obsMat, 2);
+      var armPairsP2 = [
+        { sx: -1.36, sy: 0.34, sz: -0.10, gx: -0.16, gy: -1.04, gz: 0.82 },
+        { sx: 1.36, sy: 0.34, sz: -0.10, gx: 0.16, gy: -1.04, gz: 1.54 }
+      ];
+      for (var ap2 = 0; ap2 < 2; ap2++) {
+        var ap = armPairsP2[ap2];
+        var adx = ap.gx - ap.sx, ady = ap.gy - ap.sy, adz = ap.gz - ap.sz;
+        var aLen = Math.sqrt(adx * adx + ady * ady + adz * adz);
+        _tetherDir.set(adx / aLen, ady / aLen, adz / aLen);
+        shardDummy.position.set((ap.sx + ap.gx) * 0.5, (ap.sy + ap.gy) * 0.5, (ap.sz + ap.gz) * 0.5);
+        shardDummy.quaternion.setFromUnitVectors(_upAxis, _tetherDir);
+        shardDummy.scale.set(1, aLen + 0.18, 1);
+        shardDummy.updateMatrix();
+        p2ArmsInst.setMatrixAt(ap2, shardDummy.matrix);
+      }
+      p2ArmsInst.instanceMatrix.needsUpdate = true;
+      p2ArmsInst.castShadow = true;
+      var p2GauntInst = new THREE.InstancedMesh(sharedGeo('col_p2_gaunt', function () { return new THREE.BoxGeometry(0.56, 0.54, 0.56); }), colSteelMat, 2);
+      shardDummy.position.set(-0.14, -1.04, 0.82); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); p2GauntInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(0.14, -1.04, 1.54); shardDummy.updateMatrix(); p2GauntInst.setMatrixAt(1, shardDummy.matrix);
+      p2GauntInst.instanceMatrix.needsUpdate = true;
+      var p2ColShaft = new THREE.Mesh(sharedGeo('col_p2_shaft', function () { return new THREE.CylinderGeometry(0.17, 0.20, 3.88, 8); }), colSteelMat);
+      p2ColShaft.position.set(0, -1.04, 1.48); p2ColShaft.rotation.x = Math.PI * 0.5; p2ColShaft.castShadow = true;
+      var p2ColPom = new THREE.Mesh(sharedGeo('col_p2_pom', function () { return new THREE.OctahedronGeometry(0.34, 0); }), forgeGoldMat);
+      p2ColPom.position.set(0, -1.04, -0.56);
+
+      // Colossal Y-Axis Double-Headed Molten Warhammer Head (2.82m tall along Y, -Y primary slam face!)
+      colossusP2HeadGrp = new THREE.Group();
+      colossusP2HeadGrp.name = 'colossus_p2_y_hammer_head';
+      colossusP2HeadGrp.position.set(0, -1.04, 3.16);
+      var p2WhCore = new THREE.Mesh(sharedGeo('col_p2_whcore', function () { return new THREE.CylinderGeometry(0.66, 0.66, 2.72, 8); }), obsMat);
+      p2WhCore.castShadow = true;
+      var p2CheekInst = new THREE.InstancedMesh(sharedGeo('col_p2_cheek', function () { return new THREE.BoxGeometry(0.24, 2.52, 1.24); }), colSteelMat, 2);
+      shardDummy.position.set(0.62, 0, 0); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); p2CheekInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.62, 0, 0); shardDummy.updateMatrix(); p2CheekInst.setMatrixAt(1, shardDummy.matrix);
+      p2CheekInst.instanceMatrix.needsUpdate = true;
+      var p2BandInst = new THREE.InstancedMesh(sharedGeo('col_p2_band', function () { return new THREE.TorusGeometry(0.72, 0.11, 6, 8); }), forgeGoldMat, 2);
+      shardDummy.position.set(0, 0.80, 0); shardDummy.rotation.set(Math.PI * 0.5, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); p2BandInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(0, -0.80, 0); shardDummy.updateMatrix(); p2BandInst.setMatrixAt(1, shardDummy.matrix);
+      p2BandInst.instanceMatrix.needsUpdate = true;
+      var p2FaceInst = new THREE.InstancedMesh(sharedGeo('col_p2_face', function () { return new THREE.CylinderGeometry(0.60, 0.72, 0.30, 8); }), hammerGlowMat, 2);
+      shardDummy.position.set(0, -1.46, 0); shardDummy.rotation.set(Math.PI, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); p2FaceInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(0, 1.46, 0); shardDummy.rotation.set(0, 0, 0); shardDummy.updateMatrix(); p2FaceInst.setMatrixAt(1, shardDummy.matrix);
+      p2FaceInst.instanceMatrix.needsUpdate = true;
+      var p2Vein = new THREE.Mesh(sharedGeo('col_p2_vein', function () { return new THREE.BoxGeometry(0.22, 2.48, 1.32); }), hammerGlowMat);
+      p2StrikeOriginMarker = new THREE.Object3D(); p2StrikeOriginMarker.position.set(0, 0, 0);
+      p2StrikeFaceMarker = new THREE.Object3D(); p2StrikeFaceMarker.position.set(0, -1.0, 0);
+      p2HandleTipMarker = new THREE.Object3D(); p2HandleTipMarker.position.set(0, 0, 1.0);
+      colossusP2HeadGrp.add(p2WhCore, p2CheekInst, p2BandInst, p2FaceInst, p2Vein, p2StrikeOriginMarker, p2StrikeFaceMarker, p2HandleTipMarker);
+      colossusP2Pivot.add(p2ArmsInst, p2GauntInst, p2ColShaft, p2ColPom, colossusP2HeadGrp);
+
+      // Option A Core-Linked Overheat Ember Sparks (8 orbiting/dripping fiery sparks attached to active hammerhead)
+      overheatSparksInst = new THREE.InstancedMesh(
+        sharedGeo('col_oh_spark', function () { return new THREE.OctahedronGeometry(0.14, 0); }),
+        sharedMat('col_oh_spark_mat', function () {
+          return new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+        }),
+        8
+      );
+      overheatSparksInst.visible = false;
+      whHeadGrp.add(overheatSparksInst);
+
+      bodyGroup.add(legLC, legRC, kneeInst, waistC, chestCore, chestPlate, collarRing, furnaceCore, grateInst, stackInst, stackCapInst, stackGlowInst, helmC, visorC, crownBand, hornInst, paulMainInst, paulLipInst, armL, armR, colossusP2Pivot);
+    } else if (defId === 'furnace_core') {
+      // Phase 4A.3 Sleek Vertical Obsidian-Bronze High-Voltage Plasma Pylon + 4-Layer Overload Energy Conduit Beam!
+      height = 3.15;
+      rigMeta = { coreModelKey: 'ch2_plasma_obsidian_pylon', isHighVoltagePylon: true, has4LayerBeam: true, beamLayerCount: 4 };
+      var pyObsMat = new THREE.MeshStandardMaterial({ color: 0x262934, roughness: 0.26, metalness: 0.88, envMapIntensity: 1.50 });
+      var pySilverMat = new THREE.MeshStandardMaterial({ color: 0xb0bdd0, roughness: 0.18, metalness: 0.94, envMapIntensity: 1.70 });
+      var pyBrassMat = new THREE.MeshStandardMaterial({ color: 0xdca94a, roughness: 0.22, metalness: 0.88, envMapIntensity: 1.50 });
+      var pyPrismMat = new THREE.MeshStandardMaterial({ color: 0xff6b1a, emissive: 0xff3d00, emissiveIntensity: 1.75, roughness: 0.12, metalness: 0.20 });
+      var pyArcMat = new THREE.MeshBasicMaterial({ color: 0xffc44d, transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false });
+      flashMats.push(pyObsMat, pySilverMat, pyBrassMat, pyPrismMat);
+
+      var pyBase = new THREE.Mesh(sharedGeo('py_base', function () { return new THREE.CylinderGeometry(0.62, 0.86, 0.42, 6); }), pyObsMat);
+      pyBase.position.y = 0.21; pyBase.castShadow = true;
+      var pyBaseCollar = new THREE.Mesh(sharedGeo('py_bcol', function () { return new THREE.TorusGeometry(0.66, 0.075, 5, 6); }), pyBrassMat);
+      pyBaseCollar.rotation.x = Math.PI * 0.5; pyBaseCollar.position.y = 0.44;
+
+      var pyStrutInst = new THREE.InstancedMesh(sharedGeo('py_strut', function () { return new THREE.BoxGeometry(0.11, 2.35, 0.16); }), pyObsMat, 3);
+      for (var psI = 0; psI < 3; psI++) {
+        var psa = (psI / 3) * Math.PI * 2;
+        shardDummy.position.set(Math.cos(psa) * 0.42, 1.52, Math.sin(psa) * 0.42);
+        shardDummy.rotation.set(0, -psa, 0.11);
+        shardDummy.scale.set(1, 1, 1);
+        shardDummy.updateMatrix();
+        pyStrutInst.setMatrixAt(psI, shardDummy.matrix);
+      }
+      pyStrutInst.instanceMatrix.needsUpdate = true;
+      pyStrutInst.castShadow = true;
+      var pySpire = new THREE.Mesh(sharedGeo('py_spire', function () { return new THREE.ConeGeometry(0.24, 0.78, 6); }), pyBrassMat);
+      pySpire.position.y = 2.86;
+
+      var pyCrystal = new THREE.Mesh(sharedGeo('py_prism', function () { return new THREE.OctahedronGeometry(0.42, 0); }), pyPrismMat);
+      pyCrystal.scale.set(0.76, 1.65, 0.76);
+      pyCrystal.position.y = 1.58;
+      pulseMesh = pyCrystal;
+
+      pylonCoilUpper = new THREE.Mesh(sharedGeo('py_coil', function () { return new THREE.TorusGeometry(0.56, 0.055, 6, 16); }), pySilverMat);
+      pylonCoilUpper.position.y = 2.02; pylonCoilUpper.rotation.x = Math.PI * 0.42;
+      pylonCoilLower = new THREE.Mesh(sharedGeo('py_coil', function () { return new THREE.TorusGeometry(0.56, 0.055, 6, 16); }), pySilverMat);
+      pylonCoilLower.position.y = 1.12; pylonCoilLower.rotation.x = -Math.PI * 0.42;
+
+      var pyArcGeo = sharedGeo('py_arc', function () { return new THREE.BoxGeometry(0.05, 0.72, 0.05); });
+      for (var paI = 0; paI < 3; paI++) {
+        var paM = new THREE.Mesh(pyArcGeo, pyArcMat);
+        paM.position.set(Math.cos(paI * 2.1) * 0.46, 1.56, Math.sin(paI * 2.1) * 0.46);
+        bodyGroup.add(paM);
+        pylonArcs.push(paM);
+      }
+
+      totemHalo = new THREE.Mesh(
+        sharedGeo('py_halo', function () { return new THREE.TorusGeometry(0.68, 0.045, 5, 16); }),
+        sharedMat('py_halo_mat', function () {
+          return new THREE.MeshBasicMaterial({ color: 0xff7022, transparent: true, opacity: 0.76, blending: THREE.AdditiveBlending, depthWrite: false });
+        })
+      );
+      totemHalo.position.y = 1.58;
+      totemHalo.rotation.x = Math.PI * 0.5;
+
+      // === 4-LAYER DYNAMIC PLASMA OVERLOAD BEAM (Spire Tip -> Boss Chest Core) ===
+      tetherGroup = new THREE.Group();
+      tetherGroup.name = 'pylon_4layer_overload_beam';
+      tetherGroup.visible = false;
+      // Layer 1: High-brightness platinum-white core cylinder
+      tetherMat = new THREE.MeshBasicMaterial({ color: 0xfff7ed, transparent: true, opacity: 0.96, depthWrite: false, fog: false });
+      tetherCoreMesh = new THREE.Mesh(sharedGeo('fc_beam_core', function () { return new THREE.CylinderGeometry(0.068, 0.068, 1.0, 6, 1, true); }), tetherMat);
+      tetherCoreMesh.position.y = 0.5;
+      // Layer 2: Pulsing crimson-orange translucent additive sheath
+      tetherSheathMat = new THREE.MeshBasicMaterial({ color: 0xff4500, transparent: true, opacity: 0.56, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+      tetherSheathMesh = new THREE.Mesh(sharedGeo('fc_beam_sheath', function () { return new THREE.CylinderGeometry(0.22, 0.22, 1.0, 8, 1, true); }), tetherSheathMat);
+      tetherSheathMesh.position.y = 0.5;
+      // Layer 3: 4 High-speed unidirectional flowing gold-orange conduit rings (1 InstancedMesh)
+      tetherRingsInst = new THREE.InstancedMesh(
+        sharedGeo('fc_beam_ring', function () { return new THREE.TorusGeometry(0.27, 0.048, 5, 10); }),
+        sharedMat('fc_beam_ring_mat', function () {
+          return new THREE.MeshBasicMaterial({ color: 0xffb703, transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+        }),
+        4
+      );
+      // Layer 4: Twin soft additive emitter (spire) & absorption (Boss core) glow orbs
+      var glowOrbMat = sharedMat('fc_beam_orb_mat', function () {
+        return new THREE.MeshBasicMaterial({
+          map: getSoftVfxTexture(THREE, 'vfx_soft_glow', tracker),
+          color: 0xff8c24,
+          transparent: true,
+          opacity: 0.88,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          fog: false
+        });
+      });
+      var orbGeo = sharedGeo('fc_beam_orb_geo', function () { return new THREE.PlaneGeometry(1.15, 1.15); });
+      tetherEmitOrb = new THREE.Group();
+      var eoA = new THREE.Mesh(orbGeo, glowOrbMat);
+      var eoB = new THREE.Mesh(orbGeo, glowOrbMat); eoB.rotation.y = Math.PI * 0.5;
+      var eoC = new THREE.Mesh(orbGeo, glowOrbMat); eoC.rotation.x = Math.PI * 0.5;
+      tetherEmitOrb.add(eoA, eoB, eoC);
+      tetherAbsorbOrb = new THREE.Group();
+      var aoA = new THREE.Mesh(orbGeo, glowOrbMat);
+      var aoB = new THREE.Mesh(orbGeo, glowOrbMat); aoB.rotation.y = Math.PI * 0.5;
+      var aoC = new THREE.Mesh(orbGeo, glowOrbMat); aoC.rotation.x = Math.PI * 0.5;
+      tetherAbsorbOrb.add(aoA, aoB, aoC);
+      tetherAbsorbOrb.scale.set(1.25, 1.25, 1.25);
+
+      tetherGroup.add(tetherCoreMesh, tetherSheathMesh, tetherRingsInst, tetherEmitOrb, tetherAbsorbOrb);
+      tetherMesh = tetherGroup;
+      root.add(tetherGroup);
+      bodyGroup.add(pyBase, pyBaseCollar, pyStrutInst, pySpire, pyCrystal, pylonCoilUpper, pylonCoilLower, totemHalo);
+    } else if (defId === 'iron_bulwark') {
+      // Phase 4A.4 Heavy Iron Bulwark Knight: obsidian tower shield + Short-Haft Heavy Forged-Iron Battle Axe (bulwark_forge_axe)!
+      height = 2.15;
+      rigMeta = { hasTowerShield: true, hasForgeAxe: true, weaponKey: 'bulwark_forge_axe' };
+      var ibPlateMat = new THREE.MeshStandardMaterial({ color: 0x364050, roughness: 0.26, metalness: 0.88, envMapIntensity: 1.50 });
+      var ibDarkIronMat = new THREE.MeshStandardMaterial({ color: 0x242a34, roughness: 0.28, metalness: 0.90, envMapIntensity: 1.45 });
+      var ibSilverBladeMat = new THREE.MeshStandardMaterial({ color: 0xdbe6f5, roughness: 0.18, metalness: 0.94, envMapIntensity: 1.85 });
+      var ibTrimMat = new THREE.MeshStandardMaterial({ color: 0xdca94a, roughness: 0.22, metalness: 0.88, envMapIntensity: 1.50 });
+      var ibEmberMat = new THREE.MeshStandardMaterial({ color: 0xff7022, emissive: 0xea580c, emissiveIntensity: 1.35, roughness: 0.22 });
+      flashMats.push(ibPlateMat, ibDarkIronMat, ibSilverBladeMat, ibTrimMat, ibEmberMat);
+
+      var ibTorso = new THREE.Mesh(sharedGeo('ib_torso2', function () { return new THREE.CylinderGeometry(0.46, 0.56, 1.05, 8); }), ibPlateMat);
+      ibTorso.position.y = 1.08; ibTorso.castShadow = true;
+      var ibTasset = new THREE.Mesh(sharedGeo('ib_tasset', function () { return new THREE.CylinderGeometry(0.56, 0.66, 0.44, 8); }), ibTrimMat);
+      ibTasset.position.y = 0.52;
+      var ibPaulInst = new THREE.InstancedMesh(sharedGeo('ib_paul', function () { return new THREE.BoxGeometry(0.42, 0.34, 0.54); }), ibTrimMat, 2);
+      shardDummy.position.set(0.54, 1.54, 0); shardDummy.rotation.set(0, 0, -0.32); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); ibPaulInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.54, 1.54, 0); shardDummy.rotation.set(0, 0, 0.32); shardDummy.updateMatrix(); ibPaulInst.setMatrixAt(1, shardDummy.matrix);
+      ibPaulInst.instanceMatrix.needsUpdate = true;
+      var ibHelm = new THREE.Mesh(sharedGeo('ib_helm2', function () { return new THREE.CylinderGeometry(0.26, 0.32, 0.48, 8); }), ibPlateMat);
+      ibHelm.position.y = 1.84;
+      var ibVisor = new THREE.Mesh(sharedGeo('ib_vis2', function () { return new THREE.BoxGeometry(0.42, 0.09, 0.36); }), ibEmberMat);
+      ibVisor.position.set(0, 1.86, 0.16);
+      var ibLegInst = new THREE.InstancedMesh(sharedGeo('ib_leg2', function () { return new THREE.CylinderGeometry(0.16, 0.20, 0.54, 6); }), darkMat, 2);
+      shardDummy.position.set(0.24, 0.27, 0); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); ibLegInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.24, 0.27, 0); shardDummy.updateMatrix(); ibLegInst.setMatrixAt(1, shardDummy.matrix);
+      ibLegInst.instanceMatrix.needsUpdate = true;
+
+      armL = new THREE.Group(); armL.position.set(0.14, 1.08, 0.62);
+      var shBrassFrame = new THREE.Mesh(sharedGeo('ib_shframe_all', function () { return new THREE.BoxGeometry(1.28, 1.60, 0.14); }), ibTrimMat);
+      var shSlab = new THREE.Mesh(sharedGeo('ib_shield2', function () { return new THREE.BoxGeometry(1.12, 1.44, 0.19); }), ibPlateMat);
+      var shCrest = new THREE.Mesh(sharedGeo('ib_crest2', function () { return new THREE.OctahedronGeometry(0.26, 0); }), ibEmberMat);
+      shCrest.position.set(0, 0.08, 0.14);
+      pulseMesh = shCrest;
+      armL.add(shBrassFrame, shSlab, shCrest);
+
+      // RIGHT ARM (-X): Armored Gauntlet Gripping Short-Haft Heavy Forged-Iron Battle Axe (bulwark_forge_axe)!
+      armR = new THREE.Group(); armR.name = 'bulwark_right_arm'; armR.position.set(-0.62, 1.30, 0.12);
+      var ibArmInst = new THREE.InstancedMesh(sharedGeo('ib_arm_box_u', function () { return new THREE.BoxGeometry(1, 1, 1); }), ibPlateMat, 2);
+      shardDummy.position.set(0, -0.22, 0.10); shardDummy.rotation.set(-0.36, 0, 0); shardDummy.scale.set(0.24, 0.54, 0.24); shardDummy.updateMatrix(); ibArmInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(0, -0.44, 0.24); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(0.26, 0.26, 0.28); shardDummy.updateMatrix(); ibArmInst.setMatrixAt(1, shardDummy.matrix);
+      ibArmInst.instanceMatrix.needsUpdate = true;
+      axeFistMarker = new THREE.Object3D(); axeFistMarker.position.set(0, -0.44, 0.24);
+
+      var axeGrp = new THREE.Group();
+      axeGrp.name = 'bulwark_forge_axe';
+      axeGrp.position.set(0, -0.44, 0.24); // Centered 1:1 in right fist (0.00m drift!)
+      axeGrp.rotation.x = 0.28;
+      axeGripMarker = new THREE.Object3D(); axeGripMarker.position.set(0, 0, 0);
+      // Thick dark-steel battle haft + heavy chamfered dark-steel axe head housing (batched into 1 InstancedMesh!)
+      var axeDarkInst = new THREE.InstancedMesh(sharedGeo('ib_axe_box_u', function () { return new THREE.BoxGeometry(1, 1, 1); }), ibDarkIronMat, 2);
+      shardDummy.position.set(0, 0.28, 0); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(0.115, 1.24, 0.115); shardDummy.updateMatrix(); axeDarkInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(0, 0.74, 0.04); shardDummy.scale.set(0.16, 0.44, 0.30); shardDummy.updateMatrix(); axeDarkInst.setMatrixAt(1, shardDummy.matrix);
+      axeDarkInst.instanceMatrix.needsUpdate = true;
+      // Brass pommel counterweight, grip rings & riveted head collar strap (batched into 1 InstancedMesh!)
+      var axeBrassInst = new THREE.InstancedMesh(sharedGeo('ib_axe_box_u', function () { return new THREE.BoxGeometry(1, 1, 1); }), ibTrimMat, 4);
+      shardDummy.position.set(0, -0.36, 0); shardDummy.rotation.set(0, Math.PI * 0.25, 0); shardDummy.scale.set(0.17, 0.16, 0.17); shardDummy.updateMatrix(); axeBrassInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(0, 0.14, 0); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(0.145, 0.055, 0.145); shardDummy.updateMatrix(); axeBrassInst.setMatrixAt(1, shardDummy.matrix);
+      shardDummy.position.set(0, 0.52, 0); shardDummy.scale.set(0.145, 0.055, 0.145); shardDummy.updateMatrix(); axeBrassInst.setMatrixAt(2, shardDummy.matrix);
+      shardDummy.position.set(0, 0.74, 0.04); shardDummy.scale.set(0.19, 0.14, 0.34); shardDummy.updateMatrix(); axeBrassInst.setMatrixAt(3, shardDummy.matrix);
+      axeBrassInst.instanceMatrix.needsUpdate = true;
+
+      // Single-piece Forged High-Reflectance Bright Cold-Silver Wide Curved Bearded Axe Blade (+Z) + Armor-Piercing Back Spike (-Z)!
+      var axeBladeGeo = sharedGeo('ib_axe_head_v5', function () {
+        var sh = new THREE.Shape();
+        sh.moveTo(-0.08, -0.10);
+        sh.lineTo(0.08, -0.18);
+        sh.quadraticCurveTo(0.28, -0.26, 0.52, -0.44);
+        sh.quadraticCurveTo(0.72, -0.04, 0.54, 0.44);
+        sh.quadraticCurveTo(0.28, 0.24, 0.08, 0.18);
+        sh.lineTo(-0.08, 0.12);
+        sh.lineTo(-0.46, 0.02); // Sharp rear armor-piercing spike (-Z after rotateY)
+        sh.closePath();
+        var g = new THREE.ExtrudeGeometry(sh, {
+          depth: 0.06,
+          bevelEnabled: true,
+          bevelThickness: 0.022,
+          bevelSize: 0.022,
+          bevelSegments: 2
+        });
+        g.translate(0, 0, -0.03);
+        g.rotateY(-Math.PI * 0.5); // Maps shape +X (curved razor cutting edge) directly onto local +Z & -X onto -Z!
+        return g;
+      });
+      var axeBlade = new THREE.Mesh(axeBladeGeo, ibSilverBladeMat);
+      axeBlade.position.set(0, 0.74, 0.02);
+      axeBlade.castShadow = true;
+
+      axeHeadOriginMarker = new THREE.Object3D(); axeHeadOriginMarker.position.set(0, 0.74, 0);
+      axeBladeEdgeMarker = new THREE.Object3D(); axeBladeEdgeMarker.position.set(0, 0.74, 1.0);
+      axeGrp.add(axeGripMarker, axeDarkInst, axeBrassInst, axeBlade, axeHeadOriginMarker, axeBladeEdgeMarker);
+      armR.add(ibArmInst, axeFistMarker, axeGrp);
+
+      bodyGroup.add(ibTorso, ibTasset, ibPaulInst, ibHelm, ibVisor, ibLegInst, armL, armR);
+    } else if (defId === 'magma_bomber') {
+      height = 1.56;
+      rigMeta = { hasObsidianShards: true, shardCount: 6 };
+      var mbShellMat = new THREE.MeshStandardMaterial({ color: 0x1e1a22, roughness: 0.78, metalness: 0.45 });
+      var mbCoreMat = new THREE.MeshStandardMaterial({ color: 0xffa726, emissive: 0xff4500, emissiveIntensity: 1.65, roughness: 0.16 });
+      flashMats.push(mbShellMat, mbCoreMat);
+
+      var mbCore = new THREE.Mesh(sharedGeo('mgb_core2', function () { return new THREE.IcosahedronGeometry(0.42, 0); }), mbCoreMat);
+      mbCore.position.y = 0.68; mbCore.castShadow = true;
+      pulseMesh = mbCore;
+      // 6 Animated jagged obsidian shards batched into ONE InstancedMesh (saves 5 DrawCalls per bomber!)
+      var shardGeo = sharedGeo('mgb_shard', function () { return new THREE.ConeGeometry(0.28, 0.56, 4); });
+      bomberShardsInst = new THREE.InstancedMesh(shardGeo, mbShellMat, 6);
+      for (var sh = 0; sh < 6; sh++) {
+        var saS = (sh / 6) * Math.PI * 2;
+        var baseYSh = 0.68 + ((sh & 1) ? 0.14 : -0.10);
+        var udSh = { dirX: Math.cos(saS), dirY: (sh & 1) ? 0.25 : -0.15, dirZ: Math.sin(saS), baseY: baseYSh, rx: Math.sin(saS) * 1.05, rz: -Math.cos(saS) * 1.05 };
+        bomberShards.push(udSh);
+        shardDummy.position.set(udSh.dirX * 0.34, udSh.baseY, udSh.dirZ * 0.34);
+        shardDummy.rotation.set(udSh.rx, 0, udSh.rz);
+        shardDummy.scale.set(1, 1, 1);
+        shardDummy.updateMatrix();
+        bomberShardsInst.setMatrixAt(sh, shardDummy.matrix);
+      }
+      bomberShardsInst.instanceMatrix.needsUpdate = true;
+      var mbHornInst = new THREE.InstancedMesh(sharedGeo('mgb_horn', function () { return new THREE.ConeGeometry(0.14, 0.46, 4); }), mbCoreMat, 2);
+      shardDummy.position.set(0.18, 1.24, 0); shardDummy.rotation.set(0, 0, -0.28); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); mbHornInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.18, 1.24, 0); shardDummy.rotation.set(0, 0, 0.28); shardDummy.updateMatrix(); mbHornInst.setMatrixAt(1, shardDummy.matrix);
+      mbHornInst.instanceMatrix.needsUpdate = true;
+      var mbFootInst = new THREE.InstancedMesh(sharedGeo('mgb_foot2', function () { return new THREE.CylinderGeometry(0.10, 0.15, 0.28, 6); }), mbShellMat, 2);
+      shardDummy.position.set(0.22, 0.14, 0); shardDummy.rotation.set(0, 0, 0); shardDummy.updateMatrix(); mbFootInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.22, 0.14, 0); shardDummy.updateMatrix(); mbFootInst.setMatrixAt(1, shardDummy.matrix);
+      mbFootInst.instanceMatrix.needsUpdate = true;
+      bodyGroup.add(mbCore, bomberShardsInst, mbHornInst, mbFootInst);
+    } else if (defId === 'obsidian_mortar') {
+      height = 2.04;
+      rigMeta = { hasMortarBarrel: true };
+      var omBodyMat = new THREE.MeshStandardMaterial({ color: 0x343a48, roughness: 0.28, metalness: 0.88, envMapIntensity: 1.50 });
+      var omBrassMat = new THREE.MeshStandardMaterial({ color: 0xd8a84e, roughness: 0.22, metalness: 0.88, envMapIntensity: 1.45 });
+      var omLavaMat = new THREE.MeshStandardMaterial({ color: 0xff8c1a, emissive: 0xff4500, emissiveIntensity: 1.50, roughness: 0.18 });
+      flashMats.push(omBodyMat, omBrassMat, omLavaMat);
+
+      var omLegsInst = new THREE.InstancedMesh(sharedGeo('om_tleg', function () { return new THREE.BoxGeometry(0.28, 0.56, 0.72); }), omBodyMat, 3);
+      for (var tl = 0; tl < 3; tl++) {
+        var tla = (tl / 3) * Math.PI * 2 + Math.PI / 6;
+        shardDummy.position.set(Math.cos(tla) * 0.44, 0.28, Math.sin(tla) * 0.44);
+        shardDummy.rotation.set(0, -tla, 0);
+        shardDummy.scale.set(1, 1, 1);
+        shardDummy.updateMatrix();
+        omLegsInst.setMatrixAt(tl, shardDummy.matrix);
+      }
+      omLegsInst.instanceMatrix.needsUpdate = true;
+      var omChassis = new THREE.Mesh(sharedGeo('om_chas', function () { return new THREE.CylinderGeometry(0.48, 0.62, 0.76, 8); }), omBodyMat);
+      omChassis.position.y = 0.62; omChassis.castShadow = true;
+      var omVisor = new THREE.Mesh(sharedGeo('om_vis2', function () { return new THREE.BoxGeometry(0.42, 0.12, 0.14); }), omLavaMat);
+      omVisor.position.set(0, 0.86, 0.52);
+
+      mortarBarrelGrp = new THREE.Group();
+      mortarBarrelGrp.name = 'obsidian_mortar_barrel';
+      mortarBarrelGrp.position.set(0, 1.38, -0.06);
+      mortarBarrelGrp.rotation.x = 0.52;
+      var omTube = new THREE.Mesh(sharedGeo('om_tube2', function () { return new THREE.CylinderGeometry(0.30, 0.38, 1.32, 8); }), omBodyMat);
+      var omBandsInst = new THREE.InstancedMesh(sharedGeo('om_band', function () { return new THREE.TorusGeometry(0.34, 0.065, 5, 10); }), omBrassMat, 3);
+      var bandYs = [-0.18, 0.36, 0.64];
+      for (var obi = 0; obi < 3; obi++) {
+        shardDummy.position.set(0, bandYs[obi], 0);
+        shardDummy.rotation.set(Math.PI * 0.5, 0, 0);
+        shardDummy.scale.set(1, 1, 1);
+        shardDummy.updateMatrix();
+        omBandsInst.setMatrixAt(obi, shardDummy.matrix);
+      }
+      omBandsInst.instanceMatrix.needsUpdate = true;
+      var omMuzzle = new THREE.Mesh(sharedGeo('om_muz2', function () { return new THREE.SphereGeometry(0.24, 8, 6); }), omLavaMat);
+      omMuzzle.position.y = 0.58;
+      pulseMesh = omMuzzle;
+      mortarBarrelGrp.add(omTube, omBandsInst, omMuzzle);
+      bodyGroup.add(omLegsInst, omChassis, omVisor, mortarBarrelGrp);
+    } else if (defId === 'furnace_overseer') {
+      // Phase 4A.3 Furnace Overseer (Elite) Dual-Phase Weapons:
+      // Phase 1 (100%~50% HP): Forged-Iron Battle Handle + 9 Tight Dark-Gunmetal Oval 90° Chain Links + Spiked Dark-Steel Molten-Crack Meteor Head!
+      // Phase 2 (<= 50% HP):   90°-Corrected Y-Axis Massive Two-Handed Molten Warhammer (-Y striking face slams flat downward; rolls 90° for sweeps)!
+      height = 2.92;
+      rigMeta = {
+        hasChainFlail: true,
+        hasFlailHandle: true,
+        hasDarkGunmetalChain: true,
+        hasSpikedMoltenFlailHead: true,
+        chainLinkCount: 9,
+        flailSpikeCount: 10,
+        hasFlameTrailRing: true,
+        hasTwoPhaseWeapon: true,
+        hasVerticalAlignedHammer: true,
+        activeWeaponKey: 'chain_mega_flail'
+      };
+      var foIronMat = new THREE.MeshStandardMaterial({ color: 0x2a303b, roughness: 0.28, metalness: 0.90, envMapIntensity: 1.50 });
+      var foChainMat = new THREE.MeshStandardMaterial({ color: 0x2d333d, roughness: 0.28, metalness: 0.90, envMapIntensity: 1.45 });
+      var foSilverMat = new THREE.MeshStandardMaterial({ color: 0xc2cfe0, roughness: 0.16, metalness: 0.95, envMapIntensity: 1.80 });
+      var foGoldMat = new THREE.MeshStandardMaterial({ color: 0xd8a84e, roughness: 0.22, metalness: 0.88, envMapIntensity: 1.45 });
+      var foMagmaMat = new THREE.MeshStandardMaterial({ color: 0xff6b1a, emissive: 0xff4500, emissiveIntensity: 1.70, roughness: 0.16 });
+      flashMats.push(foIronMat, foChainMat, foSilverMat, foGoldMat, foMagmaMat);
+
+      var foTorso = new THREE.Mesh(sharedGeo('fo_torso2', function () { return new THREE.CylinderGeometry(0.68, 0.58, 1.48, 8); }), foIronMat);
+      foTorso.position.y = 1.30; foTorso.castShadow = true;
+      var foBelly = new THREE.Mesh(sharedGeo('fo_belly2', function () { return new THREE.OctahedronGeometry(0.46, 0); }), foMagmaMat);
+      foBelly.position.set(0, 1.32, 0.42);
+      pulseMesh = foBelly;
+      var foRibInst = new THREE.InstancedMesh(sharedGeo('fo_rib', function () { return new THREE.BoxGeometry(0.09, 0.82, 0.12); }), foSilverMat, 3);
+      for (var fr = -1; fr <= 1; fr++) {
+        shardDummy.position.set(fr * 0.24, 1.32, 0.62); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix();
+        foRibInst.setMatrixAt(fr + 1, shardDummy.matrix);
+      }
+      foRibInst.instanceMatrix.needsUpdate = true;
+      var foHead = new THREE.Mesh(sharedGeo('fo_head2', function () { return new THREE.BoxGeometry(0.58, 0.52, 0.58); }), foIronMat);
+      foHead.position.y = 2.28; foHead.castShadow = true;
+      var foVisor = new THREE.Mesh(sharedGeo('fo_vis2', function () { return new THREE.BoxGeometry(0.48, 0.14, 0.62); }), foMagmaMat);
+      foVisor.position.y = 2.30;
+      var foHornInst = new THREE.InstancedMesh(sharedGeo('fo_horn', function () { return new THREE.ConeGeometry(0.11, 0.56, 5); }), foGoldMat, 2);
+      shardDummy.position.set(0.36, 2.66, 0.04); shardDummy.rotation.set(0, 0, -0.45); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); foHornInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.36, 2.66, 0.04); shardDummy.rotation.set(0, 0, 0.45); shardDummy.updateMatrix(); foHornInst.setMatrixAt(1, shardDummy.matrix);
+      foHornInst.instanceMatrix.needsUpdate = true;
+
+      var foShInst = new THREE.InstancedMesh(sharedGeo('fo_sh2', function () { return new THREE.BoxGeometry(0.72, 0.52, 0.78); }), foSilverMat, 2);
+      shardDummy.position.set(0.86, 1.94, 0); shardDummy.rotation.set(0, 0, -0.20); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); foShInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.86, 1.94, 0); shardDummy.rotation.set(0, 0, 0.20); shardDummy.updateMatrix(); foShInst.setMatrixAt(1, shardDummy.matrix);
+      foShInst.instanceMatrix.needsUpdate = true;
+      var foSpInst = new THREE.InstancedMesh(sharedGeo('fo_spike', function () { return new THREE.ConeGeometry(0.09, 0.42, 4); }), foGoldMat, 2);
+      shardDummy.position.set(1.08, 2.30, 0); shardDummy.rotation.set(0, 0, -0.45); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); foSpInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-1.08, 2.30, 0); shardDummy.rotation.set(0, 0, 0.45); shardDummy.updateMatrix(); foSpInst.setMatrixAt(1, shardDummy.matrix);
+      foSpInst.instanceMatrix.needsUpdate = true;
+
+      // RIGHT ARM (-X)
+      armR = new THREE.Group(); armR.position.set(-0.92, 1.72, 0.08);
+      var foArmRMesh = new THREE.Mesh(sharedGeo('fo_armr', function () { return new THREE.CylinderGeometry(0.18, 0.22, 0.86, 6); }), foIronMat);
+      foArmRMesh.position.y = -0.38;
+
+      // === PHASE 1 WEAPON: FORGED BATTLE HANDLE + 9 TIGHT DARK-GUNMETAL OVAL LINKS + SPIKED MOLTEN METEOR FLAIL ===
+      overseerP1Group = new THREE.Group();
+      overseerP1Group.name = 'overseer_p1_mega_flail';
+      // Complete forged-iron flail shaft (grip + brass cross-guard + pommel + forged chain eyelet!)
+      var foGrip = new THREE.Mesh(sharedGeo('fo_grip_v3', function () { return new THREE.CylinderGeometry(0.068, 0.082, 1.18, 6); }), foChainMat);
+      foGrip.position.set(0, -0.82, 0.34); foGrip.rotation.x = Math.PI * 0.5; foGrip.castShadow = true;
+      var foGuard = new THREE.Mesh(sharedGeo('fo_guard_v3', function () { return new THREE.BoxGeometry(0.32, 0.14, 0.10); }), foGoldMat);
+      foGuard.position.set(0, -0.82, 0.12);
+      var foPommel = new THREE.Mesh(sharedGeo('fo_pom_v3', function () { return new THREE.OctahedronGeometry(0.13, 0); }), foGoldMat);
+      foPommel.position.set(0, -0.82, -0.28);
+      var foEyelet = new THREE.Mesh(sharedGeo('fo_eye_v3', function () { return new THREE.TorusGeometry(0.11, 0.032, 5, 10); }), foGoldMat);
+      foEyelet.position.set(0, -0.82, 0.94);
+
+      flailPivot = new THREE.Group();
+      flailPivot.name = 'overseer_chain_flail_pivot';
+      flailPivot.position.set(0, -0.82, 0.96);
+      // 9 Tightly-interlocked slender oval dark-gunmetal chain links (dynamically catenary in idle, taut radial in whirl!)
+      var linkGeo = sharedGeo('fo_clink_oval', function () { return new THREE.TorusGeometry(0.115, 0.032, 5, 10); });
+      flailChainInst = new THREE.InstancedMesh(linkGeo, foChainMat, 9);
+      flailChainInst.castShadow = true;
+      flailPivot.add(flailChainInst);
+
+      // Heavy Forged-Steel Banded Spiked Molten Meteor Head (10 sharp bright cold-silver spikes + blazing magma cracks!)
+      flailMeteorGrp = new THREE.Group();
+      flailMeteorGrp.name = 'overseer_spiked_molten_meteor';
+      flailMeteorGrp.position.set(0, -0.35, 1.98);
+      var meteorCore = new THREE.Mesh(sharedGeo('fo_mball_v3', function () { return new THREE.DodecahedronGeometry(0.68, 0); }), foIronMat);
+      meteorCore.castShadow = true;
+      var meteorLava = new THREE.Mesh(sharedGeo('fo_mlava_v3', function () { return new THREE.IcosahedronGeometry(0.645, 0); }), foMagmaMat);
+      var meteorBandInst = new THREE.InstancedMesh(sharedGeo('fo_mband_v3', function () { return new THREE.TorusGeometry(0.68, 0.085, 5, 10); }), foGoldMat, 2);
+      shardDummy.position.set(0, 0, 0); shardDummy.rotation.set(Math.PI * 0.5, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); meteorBandInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.rotation.set(0, Math.PI * 0.5, 0); shardDummy.updateMatrix(); meteorBandInst.setMatrixAt(1, shardDummy.matrix);
+      meteorBandInst.instanceMatrix.needsUpdate = true;
+      // 10 Sharp bright-silver spikes bristling across equatorial & diagonal axes!
+      var mSpikeGeo = sharedGeo('fo_mspike_v3', function () { return new THREE.ConeGeometry(0.135, 0.48, 4); });
+      var spInst = new THREE.InstancedMesh(mSpikeGeo, foSilverMat, 10);
+      var spDirs = [
+        [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
+        [0.707, 0.707, 0], [-0.707, 0.707, 0], [0.707, -0.707, 0], [-0.707, -0.707, 0]
+      ];
+      for (var ms = 0; ms < spDirs.length; ms++) {
+        var dv = new THREE.Vector3(spDirs[ms][0], spDirs[ms][1], spDirs[ms][2]).normalize();
+        shardDummy.position.set(dv.x * 0.74, dv.y * 0.74, dv.z * 0.74);
+        shardDummy.quaternion.setFromUnitVectors(_upAxis, dv);
+        shardDummy.scale.set(1, 1, 1);
+        shardDummy.updateMatrix();
+        spInst.setMatrixAt(ms, shardDummy.matrix);
+      }
+      spInst.instanceMatrix.needsUpdate = true;
+      flailMeteorGrp.add(meteorCore, meteorLava, meteorBandInst, spInst);
+      flailPivot.add(flailMeteorGrp);
+      overseerP1Group.add(foGrip, foGuard, foPommel, foEyelet, flailPivot);
+
+      // === PHASE 2 WEAPON (<= 50% HP): 90°-CORRECTED Y-AXIS MASSIVE TWO-HANDED MOLTEN WARHAMMER ===
+      overseerP2Group = new THREE.Group();
+      overseerP2Group.name = 'overseer_p2_twohand_warhammer';
+      overseerP2Group.visible = false;
+      overseerP2Group.position.set(0.92, -0.78, 0.52);
+      var p2Shaft = new THREE.Mesh(sharedGeo('fo_p2_shaft', function () { return new THREE.CylinderGeometry(0.11, 0.13, 3.15, 8); }), foSilverMat);
+      p2Shaft.rotation.x = Math.PI * 0.5; p2Shaft.position.set(0, 0, 0.86); p2Shaft.castShadow = true;
+      var p2Pommel = new THREE.Mesh(sharedGeo('fo_p2_pom', function () { return new THREE.OctahedronGeometry(0.22, 0); }), foGoldMat);
+      p2Pommel.position.set(0, 0, -0.76);
+      // Y-Aligned Double-Faced Cold-Steel & Molten-Core Hammerhead (-Y primary slam face, +-X cold-silver cheeks!)
+      var foP2HeadGrp = new THREE.Group();
+      foP2HeadGrp.name = 'overseer_p2_y_hammer_head';
+      foP2HeadGrp.position.set(0, 0, 2.28);
+      var p2HeadCore = new THREE.Mesh(sharedGeo('fo_p2_yhcore', function () { return new THREE.BoxGeometry(0.76, 2.08, 0.86); }), foIronMat);
+      p2HeadCore.castShadow = true;
+      var p2CheekInst = new THREE.InstancedMesh(sharedGeo('fo_p2_ycheek', function () { return new THREE.BoxGeometry(0.16, 2.16, 0.94); }), foSilverMat, 2);
+      shardDummy.position.set(0.42, 0, 0); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); p2CheekInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.42, 0, 0); shardDummy.updateMatrix(); p2CheekInst.setMatrixAt(1, shardDummy.matrix);
+      p2CheekInst.instanceMatrix.needsUpdate = true;
+      var p2FaceInst = new THREE.InstancedMesh(sharedGeo('fo_p2_yface', function () { return new THREE.BoxGeometry(0.72, 0.24, 0.78); }), foMagmaMat, 2);
+      shardDummy.position.set(0, -1.12, 0); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); p2FaceInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(0, 1.12, 0); shardDummy.updateMatrix(); p2FaceInst.setMatrixAt(1, shardDummy.matrix);
+      p2FaceInst.instanceMatrix.needsUpdate = true;
+      var p2CenterBand = new THREE.Mesh(sharedGeo('fo_p2_yband', function () { return new THREE.BoxGeometry(0.94, 0.36, 1.00); }), foGoldMat);
+      strikeOriginMarker = new THREE.Object3D(); strikeOriginMarker.position.set(0, 0, 0);
+      strikeFaceMarker = new THREE.Object3D(); strikeFaceMarker.position.set(0, -1.0, 0);
+      handleTipMarker = new THREE.Object3D(); handleTipMarker.position.set(0, 0, 1.0);
+      foP2HeadGrp.add(p2HeadCore, p2CheekInst, p2FaceInst, p2CenterBand, strikeOriginMarker, strikeFaceMarker, handleTipMarker);
+      overseerP2Group.add(p2Shaft, p2Pommel, foP2HeadGrp);
+
+      armR.add(foArmRMesh, overseerP1Group, overseerP2Group);
+
+      // Blazing Crimson-Orange Circular Flame Trail Ring around Overseer during Phase 1 FLAIL_WHIRL!
+      flailTrailMat = new THREE.MeshBasicMaterial({
+        map: getSoftVfxTexture(THREE, 'vfx_soft_ring', tracker),
+        color: 0xff5722,
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      flailTrailMesh = new THREE.Mesh(
+        sharedGeo('fo_flail_trail', function () { return new THREE.RingGeometry(1.95, 3.65, 32); }),
+        flailTrailMat
+      );
+      flailTrailMesh.rotation.x = -Math.PI * 0.5;
+      flailTrailMesh.position.y = 1.65;
+      flailTrailMesh.visible = false;
+      root.add(flailTrailMesh);
+
+      armL = new THREE.Group(); armL.position.set(0.90, 1.62, 0.10);
+      var foFist = new THREE.Mesh(sharedGeo('fo_fist2', function () { return new THREE.BoxGeometry(0.40, 0.82, 0.40); }), foIronMat);
+      foFist.position.y = -0.38;
+      armL.add(foFist);
+
+      bodyGroup.add(foTorso, foBelly, foRibInst, foHead, foVisor, foHornInst, foShInst, foSpInst, armL, armR);
+    } else if (arch === 'boss') {
       // Ancient Treant Guardian: deep furrowed 3-map PBR oak bark, carved ribcage cradling dazzling Emerald Sacred Heart,
       // glowing moss runes, asymmetrical branching antlers + multi-tier canopy, vine-wrapped granite-bark fists!
       height = 4.35;
@@ -3756,14 +4941,15 @@
       bGill.position.y = 0.82;
       var crackA = new THREE.Mesh(sharedGeo('bm_crk', function () { return new THREE.BoxGeometry(0.76, 0.08, 0.76); }), glowMat);
       crackA.position.y = 0.58; crackA.rotation.y = 0.6;
-      var bFootGeo = sharedGeo('bm_foot', function () { return new THREE.CylinderGeometry(0.11, 0.14, 0.24, 6); });
-      var fBL = new THREE.Mesh(bFootGeo, darkMat); fBL.position.set(0.20, 0.12, 0);
-      var fBR = new THREE.Mesh(bFootGeo, darkMat); fBR.position.set(-0.20, 0.12, 0);
-      var bEyeL = new THREE.Mesh(sharedGeo('bm_eye', function () { return new THREE.BoxGeometry(0.09, 0.09, 0.06); }), glowMat);
-      bEyeL.position.set(0.15, 0.64, 0.43);
-      var bEyeR = new THREE.Mesh(sharedGeo('bm_eye', function () { return new THREE.BoxGeometry(0.09, 0.09, 0.06); }), glowMat);
-      bEyeR.position.set(-0.15, 0.64, 0.43);
-      bodyGroup.add(bBelly, bCap, bGill, crackA, fBL, fBR, bEyeL, bEyeR);
+      var bFootInst = new THREE.InstancedMesh(sharedGeo('bm_foot', function () { return new THREE.CylinderGeometry(0.11, 0.14, 0.24, 6); }), darkMat, 2);
+      shardDummy.position.set(0.20, 0.12, 0); shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); bFootInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.20, 0.12, 0); shardDummy.updateMatrix(); bFootInst.setMatrixAt(1, shardDummy.matrix);
+      bFootInst.instanceMatrix.needsUpdate = true;
+      var bEyeInst = new THREE.InstancedMesh(sharedGeo('bm_eye', function () { return new THREE.BoxGeometry(0.09, 0.09, 0.06); }), glowMat, 2);
+      shardDummy.position.set(0.15, 0.64, 0.43); shardDummy.updateMatrix(); bEyeInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.15, 0.64, 0.43); shardDummy.updateMatrix(); bEyeInst.setMatrixAt(1, shardDummy.matrix);
+      bEyeInst.instanceMatrix.needsUpdate = true;
+      bodyGroup.add(bBelly, bCap, bGill, crackA, bFootInst, bEyeInst);
     } else if (arch === 'ranged') {
       // Spore Archer: 3-map PBR spotted toxic cap with raised warts, detailed underside radial gills, glowing poison veins & sac!
       height = 1.84;
@@ -3782,33 +4968,80 @@
 
       var stem = new THREE.Mesh(sharedGeo('sp_stem', function () { return new THREE.CylinderGeometry(0.24, 0.36, 1.04, 8); }), darkMat);
       stem.position.y = 0.54;
-      stem.castShadow = true;
-      var stemRing = new THREE.Mesh(sharedGeo('sp_sring', function () { return new THREE.TorusGeometry(0.28, 0.045, 5, 10); }), glowMat);
-      stemRing.position.y = 0.72; stemRing.rotation.x = Math.PI * 0.5;
       var sac = new THREE.Mesh(sharedGeo('sp_sac', function () { return new THREE.SphereGeometry(0.28, 8, 6); }), glowMat);
       sac.position.set(0, 0.88, 0.25);
       pulseMesh = sac;
       var mCap = new THREE.Mesh(sharedGeo('sp_cap', function () { return new THREE.SphereGeometry(0.65, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.54); }), capMatR);
       mCap.position.y = 1.06;
       mCap.castShadow = true;
-      // Sculpted underside gill skirt + radial gill fins
       var gillPlate = new THREE.Mesh(sharedGeo('sp_gill', function () { return new THREE.CylinderGeometry(0.60, 0.26, 0.14, 12); }), gillMat);
       gillPlate.position.y = 1.02;
-      var veinRing = new THREE.Mesh(sharedGeo('sp_vein', function () { return new THREE.TorusGeometry(0.56, 0.032, 5, 14); }), glowMat);
-      veinRing.position.y = 1.09; veinRing.rotation.x = Math.PI * 0.5;
+      var ringInst = new THREE.InstancedMesh(sharedGeo('sp_vein', function () { return new THREE.TorusGeometry(0.56, 0.036, 5, 12); }), glowMat, 2);
+      shardDummy.position.set(0, 0.72, 0); shardDummy.rotation.set(Math.PI * 0.5, 0, 0); shardDummy.scale.set(0.50, 0.50, 1.25); shardDummy.updateMatrix(); ringInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(0, 1.09, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); ringInst.setMatrixAt(1, shardDummy.matrix);
+      ringInst.instanceMatrix.needsUpdate = true;
       var spotGeo = sharedGeo('sp_spot', function () { return new THREE.SphereGeometry(0.095, 6, 5); });
+      var spotInst = new THREE.InstancedMesh(spotGeo, accentMat, 5);
       for (var sp = 0; sp < 5; sp++) {
         var sa = (sp / 5) * Math.PI * 2 + 0.35;
-        var spot = new THREE.Mesh(spotGeo, accentMat);
-        spot.position.set(Math.cos(sa) * 0.38, 1.38 + (sp % 2) * 0.06, Math.sin(sa) * 0.38);
-        bodyGroup.add(spot);
+        shardDummy.position.set(Math.cos(sa) * 0.38, 1.38 + (sp % 2) * 0.06, Math.sin(sa) * 0.38);
+        shardDummy.rotation.set(0, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix();
+        spotInst.setMatrixAt(sp, shardDummy.matrix);
       }
+      spotInst.instanceMatrix.needsUpdate = true;
       var tendGeo = sharedGeo('sp_tend', function () { return new THREE.CylinderGeometry(0.04, 0.065, 0.64, 5); });
       armL = new THREE.Group(); armL.position.set(0.32, 0.86, 0.06);
       var tL = new THREE.Mesh(tendGeo, capMatR); tL.position.y = -0.28; tL.rotation.z = 0.36; armL.add(tL);
       armR = new THREE.Group(); armR.position.set(-0.32, 0.86, 0.06);
       var tR = new THREE.Mesh(tendGeo, capMatR); tR.position.y = -0.28; tR.rotation.z = -0.36; armR.add(tR);
-      bodyGroup.add(stem, stemRing, sac, mCap, gillPlate, veinRing, armL, armR);
+      bodyGroup.add(stem, sac, mCap, gillPlate, ringInst, spotInst, armL, armR);
+    } else if (arch === 'totem') {
+      // Phase 3C Regeneration Sapling Totem: mossy stone plinth + gnarled emerald sapling + floating crystal bud + soft additive green tether beam to Boss!
+      height = 2.05;
+      var totemBarkMat = new THREE.MeshStandardMaterial({ color: 0x4b3828, roughness: 0.90, metalness: 0.05 });
+      var totemLeafMat = new THREE.MeshStandardMaterial({ color: 0x16a34a, emissive: 0x15803d, emissiveIntensity: 0.45, roughness: 0.55 });
+      var totemCoreMat = new THREE.MeshStandardMaterial({ color: 0x6ee7b7, emissive: 0x34d399, emissiveIntensity: 1.25, roughness: 0.18 });
+      flashMats.push(totemBarkMat, totemLeafMat, totemCoreMat);
+
+      var plinth = new THREE.Mesh(sharedGeo('totem_plinth', function () { return new THREE.CylinderGeometry(0.46, 0.58, 0.34, 8); }), darkMat);
+      plinth.position.y = 0.17;
+      plinth.castShadow = true;
+      var trunkT = new THREE.Mesh(sharedGeo('totem_trunk', function () { return new THREE.CylinderGeometry(0.16, 0.28, 1.12, 7); }), totemBarkMat);
+      trunkT.position.y = 0.84;
+      trunkT.castShadow = true;
+      var bud = new THREE.Mesh(sharedGeo('totem_bud', function () { return new THREE.OctahedronGeometry(0.32, 0); }), totemCoreMat);
+      bud.position.y = 1.56;
+      pulseMesh = bud;
+      var leafGeo = sharedGeo('totem_leaf', function () { return new THREE.ConeGeometry(0.18, 0.56, 5); });
+      for (var lf = 0; lf < 4; lf++) {
+        var la = (lf / 4) * Math.PI * 2 + 0.4;
+        var leaf = new THREE.Mesh(leafGeo, totemLeafMat);
+        leaf.position.set(Math.cos(la) * 0.28, 1.26, Math.sin(la) * 0.28);
+        leaf.rotation.z = -Math.cos(la) * 0.72;
+        leaf.rotation.x = Math.sin(la) * 0.72;
+        bodyGroup.add(leaf);
+      }
+      totemHalo = new THREE.Mesh(
+        sharedGeo('totem_halo', function () { return new THREE.TorusGeometry(0.50, 0.045, 6, 16); }),
+        sharedMat('totem_halo_mat', function () {
+          return new THREE.MeshBasicMaterial({ color: 0x4ade80, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false });
+        })
+      );
+      totemHalo.position.y = 1.56;
+      totemHalo.rotation.x = Math.PI * 0.5;
+
+      tetherMat = new THREE.MeshBasicMaterial({
+        color: 0x4ade80,
+        transparent: true,
+        opacity: 0.56,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      tetherMesh = new THREE.Mesh(sharedGeo('totem_tether_beam', function () { return new THREE.CylinderGeometry(0.065, 0.065, 1.0, 6, 1, true); }), tetherMat);
+      tetherMesh.visible = false;
+      root.add(tetherMesh);
+
+      bodyGroup.add(plinth, trunkT, bud, totemHalo);
     } else {
       // Mist Stalker: hunched assassin, layered ragged shoulder mantle + tattered cloak tail, deep hood shadow with crimson slit eyes,
       // and gleaming cold-steel curved twin claws!
@@ -3819,35 +5052,32 @@
 
       var cloak = new THREE.Mesh(sharedGeo('ms_cloak', function () { return new THREE.ConeGeometry(0.46, 1.06, 7); }), cloakMat);
       cloak.position.set(0, 0.62, -0.04); cloak.rotation.x = 0.24; cloak.castShadow = true;
-      // Layered tattered shoulder mantle + ragged cape strips
-      var mantle = new THREE.Mesh(sharedGeo('ms_mantle', function () { return new THREE.ConeGeometry(0.50, 0.42, 7); }), darkMat);
-      mantle.position.set(0, 1.00, 0.02); mantle.rotation.x = 0.22;
-      var scarf = new THREE.Mesh(sharedGeo('ms_scarf', function () { return new THREE.TorusGeometry(0.24, 0.06, 5, 10); }), primaryMat);
-      scarf.position.set(0, 1.06, 0.08); scarf.rotation.x = 1.45;
-      var hood = new THREE.Mesh(sharedGeo('ms_hood', function () { return new THREE.ConeGeometry(0.36, 0.58, 6); }), darkMat);
-      hood.position.set(0, 1.26, 0.08); hood.rotation.x = 0.30;
-      var faceVoid = new THREE.Mesh(sharedGeo('ms_face', function () { return new THREE.BoxGeometry(0.28, 0.24, 0.24); }), darkMat);
-      faceVoid.position.set(0, 1.15, 0.14);
-      var mEyeL = new THREE.Mesh(sharedGeo('ms_eye', function () { return new THREE.BoxGeometry(0.085, 0.045, 0.04); }), glowMat);
-      mEyeL.position.set(0.075, 1.16, 0.28); mEyeL.rotation.z = -0.18;
-      var mEyeR = new THREE.Mesh(sharedGeo('ms_eye', function () { return new THREE.BoxGeometry(0.085, 0.045, 0.04); }), glowMat);
-      mEyeR.position.set(-0.075, 1.16, 0.28); mEyeR.rotation.z = 0.18;
+      // Layered tattered shoulder mantle + deep hood (batched into 1 InstancedMesh — saves 2 DrawCalls per Mist Stalker!)
+      var mHoodInst = new THREE.InstancedMesh(sharedGeo('ms_hood', function () { return new THREE.ConeGeometry(0.38, 0.56, 6); }), darkMat, 2);
+      shardDummy.position.set(0, 1.00, 0.02); shardDummy.rotation.set(0.22, 0, 0); shardDummy.scale.set(1.32, 0.76, 1.32); shardDummy.updateMatrix(); mHoodInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(0, 1.26, 0.08); shardDummy.rotation.set(0.30, 0, 0); shardDummy.scale.set(0.95, 1.04, 0.95); shardDummy.updateMatrix(); mHoodInst.setMatrixAt(1, shardDummy.matrix);
+      mHoodInst.instanceMatrix.needsUpdate = true;
+      var mEyesInst = new THREE.InstancedMesh(sharedGeo('ms_eye', function () { return new THREE.BoxGeometry(0.085, 0.045, 0.04); }), glowMat, 2);
+      shardDummy.position.set(0.075, 1.16, 0.28); shardDummy.rotation.set(0, 0, -0.18); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); mEyesInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.075, 1.16, 0.28); shardDummy.rotation.set(0, 0, 0.18); shardDummy.updateMatrix(); mEyesInst.setMatrixAt(1, shardDummy.matrix);
+      mEyesInst.instanceMatrix.needsUpdate = true;
 
       var clawGeo = sharedGeo('ms_claw', function () { return new THREE.ConeGeometry(0.055, 0.52, 4); });
-      var guardGeo = sharedGeo('ms_cguard', function () { return new THREE.BoxGeometry(0.14, 0.14, 0.18); });
       armL = new THREE.Group(); armL.position.set(0.35, 0.92, 0.12);
-      var gL = new THREE.Mesh(guardGeo, darkMat); gL.position.set(0, -0.04, 0.06);
-      var cL1 = new THREE.Mesh(clawGeo, steelClawMat); cL1.rotation.x = Math.PI * 0.56; cL1.position.set(0.03, -0.09, 0.26);
-      var cL2 = new THREE.Mesh(clawGeo, steelClawMat); cL2.rotation.x = Math.PI * 0.60; cL2.position.set(-0.04, -0.11, 0.22); cL2.scale.set(0.85, 0.85, 0.85);
-      armL.add(gL, cL1, cL2);
+      var cLInst = new THREE.InstancedMesh(clawGeo, steelClawMat, 2);
+      shardDummy.position.set(0.03, -0.09, 0.26); shardDummy.rotation.set(Math.PI * 0.56, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); cLInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(-0.04, -0.11, 0.22); shardDummy.rotation.set(Math.PI * 0.60, 0, 0); shardDummy.scale.set(0.85, 0.85, 0.85); shardDummy.updateMatrix(); cLInst.setMatrixAt(1, shardDummy.matrix);
+      cLInst.instanceMatrix.needsUpdate = true;
+      armL.add(cLInst);
 
       armR = new THREE.Group(); armR.position.set(-0.35, 0.92, 0.12);
-      var gR = new THREE.Mesh(guardGeo, darkMat); gR.position.set(0, -0.04, 0.06);
-      var cR1 = new THREE.Mesh(clawGeo, steelClawMat); cR1.rotation.x = Math.PI * 0.56; cR1.position.set(-0.03, -0.09, 0.26);
-      var cR2 = new THREE.Mesh(clawGeo, steelClawMat); cR2.rotation.x = Math.PI * 0.60; cR2.position.set(0.04, -0.11, 0.22); cR2.scale.set(0.85, 0.85, 0.85);
-      armR.add(gR, cR1, cR2);
+      var cRInst = new THREE.InstancedMesh(clawGeo, steelClawMat, 2);
+      shardDummy.position.set(-0.03, -0.09, 0.26); shardDummy.rotation.set(Math.PI * 0.56, 0, 0); shardDummy.scale.set(1, 1, 1); shardDummy.updateMatrix(); cRInst.setMatrixAt(0, shardDummy.matrix);
+      shardDummy.position.set(0.04, -0.11, 0.22); shardDummy.rotation.set(Math.PI * 0.60, 0, 0); shardDummy.scale.set(0.85, 0.85, 0.85); shardDummy.updateMatrix(); cRInst.setMatrixAt(1, shardDummy.matrix);
+      cRInst.instanceMatrix.needsUpdate = true;
+      armR.add(cRInst);
 
-      bodyGroup.add(cloak, mantle, scarf, hood, faceVoid, mEyeL, mEyeR, armL, armR);
+      bodyGroup.add(cloak, mHoodInst, mEyesInst, armL, armR);
     }
 
     var stunRing = new THREE.Group();
@@ -3903,16 +5133,313 @@
       };
     }
 
+    function setTetherTarget(worldX, worldY, worldZ) {
+      if (!tetherMesh) return;
+      if (worldX === null || worldX === undefined) {
+        tetherMesh.visible = false;
+        tetherDist = 0;
+        return;
+      }
+      var originY = (defId === 'furnace_core') ? 2.95 : 1.56;
+      var targetY = (worldY !== undefined && worldY !== null) ? worldY : (defId === 'furnace_core' ? 2.26 : 1.75);
+      var dx = worldX - root.position.x;
+      var dy = targetY - (root.position.y + originY);
+      var dz = worldZ - root.position.z;
+      var dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (dist < 0.25) {
+        tetherMesh.visible = false;
+        tetherDist = 0;
+        return;
+      }
+      tetherDist = dist;
+      tetherMesh.visible = true;
+      // Compute direction in root-local coordinates (accounting for root.rotation.y)
+      var cosR = Math.cos(-root.rotation.y);
+      var sinR = Math.sin(-root.rotation.y);
+      var lx = dx * cosR - dz * sinR;
+      var lz = dx * sinR + dz * cosR;
+      _tetherDir.set(lx, dy, lz).normalize();
+      if (tetherGroup) {
+        // 4-Layer Plasma Overload Conduit Beam (anchored at pylon spire tip y=2.95, extending dist along local +Y)
+        tetherGroup.position.set(0, originY, 0);
+        tetherGroup.quaternion.setFromUnitVectors(_upAxis, _tetherDir);
+        var sheathPulse = 1.0 + Math.sin(clock * 14.0) * 0.22;
+        if (tetherCoreMesh) {
+          tetherCoreMesh.scale.set(1, dist, 1);
+          tetherCoreMesh.position.y = dist * 0.5;
+        }
+        if (tetherSheathMesh) {
+          tetherSheathMesh.scale.set(sheathPulse, dist, sheathPulse);
+          tetherSheathMesh.position.y = dist * 0.5;
+        }
+        if (tetherSheathMat) tetherSheathMat.opacity = 0.44 + 0.22 * Math.sin(clock * 12.0);
+        if (tetherMat) tetherMat.opacity = 0.90 + 0.08 * Math.sin(clock * 18.0);
+        if (tetherRingsInst) {
+          for (var ri = 0; ri < 4; ri++) {
+            var u = ((clock * 1.55 + ri * 0.25) % 1 + 1) % 1;
+            var rScl = 0.72 + Math.sin(u * Math.PI) * 0.48;
+            shardDummy.position.set(0, u * dist, 0);
+            shardDummy.rotation.set(Math.PI * 0.5, 0, clock * 3.0 + ri);
+            shardDummy.scale.set(rScl, rScl, rScl);
+            shardDummy.updateMatrix();
+            tetherRingsInst.setMatrixAt(ri, shardDummy.matrix);
+          }
+          tetherRingsInst.instanceMatrix.needsUpdate = true;
+        }
+        if (tetherEmitOrb) {
+          var eS = 0.92 + Math.sin(clock * 15.0) * 0.16;
+          tetherEmitOrb.position.set(0, 0.02, 0);
+          tetherEmitOrb.scale.set(eS, eS, eS);
+        }
+        if (tetherAbsorbOrb) {
+          var aS = 1.15 + Math.cos(clock * 16.0) * 0.20;
+          tetherAbsorbOrb.position.set(0, dist, 0);
+          tetherAbsorbOrb.scale.set(aS, aS, aS);
+        }
+      } else {
+        tetherMesh.position.set(lx * 0.5, originY + dy * 0.5, lz * 0.5);
+        tetherMesh.scale.set(1, dist, 1);
+        tetherMesh.quaternion.setFromUnitVectors(_upAxis, _tetherDir);
+        if (tetherMat) tetherMat.opacity = 0.42 + 0.24 * Math.sin(clock * 8.0);
+      }
+    }
+
+    function triggerRecoil() { cannonRecoil = 1.0; }
+
+    function setWeaponPhase(ph) {
+      var nextPh = (ph >= 2) ? 2 : 1;
+      overseerPhase = nextPh;
+      if (defId === 'furnace_overseer') {
+        if (overseerP1Group) overseerP1Group.visible = (nextPh === 1);
+        if (overseerP2Group) overseerP2Group.visible = (nextPh === 2);
+        if (flailTrailMesh && nextPh === 2) flailTrailMesh.visible = false;
+        rigMeta.activeWeaponKey = (nextPh === 2) ? 'twohand_warhammer' : 'chain_mega_flail';
+      }
+    }
+
+    function getWeaponPhase() { return overseerPhase; }
+
+    function setBossPhase(ph) {
+      var nextPh = (ph >= 2) ? 2 : 1;
+      bossPhase = nextPh;
+      if (defId === 'molten_colossus') {
+        var isP2 = (nextPh === 2);
+        if (armL) armL.visible = !isP2;
+        if (armR) armR.visible = !isP2;
+        if (colossusP2Pivot) colossusP2Pivot.visible = isP2;
+        if (overheatSparksInst) {
+          var hostHead = isP2 ? colossusP2HeadGrp : colossusP1HeadGrp;
+          if (hostHead && overheatSparksInst.parent !== hostHead) hostHead.add(overheatSparksInst);
+        }
+        rigMeta.bossPhase = nextPh;
+        rigMeta.leftCannonVisible = !isP2;
+        rigMeta.hasColossal2HHammer = isP2;
+      }
+    }
+
+    function getBossPhase() { return bossPhase; }
+
+    function setOverheat(on) {
+      hammerOverheated = !!on;
+      if (defId === 'molten_colossus') {
+        rigMeta.hammerOverheated = hammerOverheated;
+        if (overheatSparksInst) overheatSparksInst.visible = hammerOverheated;
+        if (hammerGlowMat) {
+          if (hammerOverheated) {
+            hammerGlowMat.color.setHex(0xff8c1a);
+            hammerGlowMat.emissive.setHex(0xff3d00);
+            hammerGlowMat.emissiveIntensity = 2.05;
+          } else {
+            hammerGlowMat.color.setHex(0xd9480f);
+            hammerGlowMat.emissive.setHex(0xc2410c);
+            hammerGlowMat.emissiveIntensity = 1.15;
+          }
+        }
+      }
+    }
+
+    function getHammerStrikeAlignment() {
+      var oM = (defId === 'molten_colossus' && bossPhase === 2) ? p2StrikeOriginMarker : strikeOriginMarker;
+      var fM = (defId === 'molten_colossus' && bossPhase === 2) ? p2StrikeFaceMarker : strikeFaceMarker;
+      var hM = (defId === 'molten_colossus' && bossPhase === 2) ? p2HandleTipMarker : handleTipMarker;
+      if (!oM || !fM || !hM) return null;
+      root.updateMatrixWorld(true);
+      var oW = new THREE.Vector3();
+      var fW = new THREE.Vector3();
+      var hW = new THREE.Vector3();
+      oM.getWorldPosition(oW);
+      fM.getWorldPosition(fW);
+      hM.getWorldPosition(hW);
+      var strikeDir = fW.sub(oW).normalize();
+      var handleDir = hW.sub(oW).normalize();
+      var perpDot = NS.utils.clamp(strikeDir.dot(handleDir), -1, 1);
+      var perpDeg = Math.acos(perpDot) * (180 / Math.PI);
+      var perpErrDeg = Math.abs(90 - perpDeg);
+      // Compare strikeDir against root's vertical slam plane (world -Y when arm is horizontal, perpendicular to rootRight)
+      var rootRight = new THREE.Vector3(Math.cos(root.rotation.y), 0, -Math.sin(root.rotation.y));
+      var lateralLeak = Math.abs(NS.utils.clamp(strikeDir.dot(rootRight), -1, 1));
+      var planeErrDeg = Math.asin(lateralLeak) * (180 / Math.PI);
+      var downDot = NS.utils.clamp(strikeDir.dot(new THREE.Vector3(0, -1, 0)), -1, 1);
+      var downAngleDeg = Math.acos(downDot) * (180 / Math.PI);
+      return {
+        defId: defId,
+        phase: defId === 'molten_colossus' ? bossPhase : overseerPhase,
+        perpErrDeg: Number(perpErrDeg.toFixed(2)),
+        angleErrDeg: Number(planeErrDeg.toFixed(2)),
+        downAngleDeg: Number(downAngleDeg.toFixed(2)),
+        strikeDir: [Number(strikeDir.x.toFixed(3)), Number(strikeDir.y.toFixed(3)), Number(strikeDir.z.toFixed(3))],
+        handleDir: [Number(handleDir.x.toFixed(3)), Number(handleDir.y.toFixed(3)), Number(handleDir.z.toFixed(3))],
+        isAligned: perpErrDeg <= 5 && planeErrDeg <= 5
+      };
+    }
+
+    function getBulwarkAxeAlignment() {
+      if (!axeFistMarker || !axeGripMarker || !axeHeadOriginMarker || !axeBladeEdgeMarker) return null;
+      root.updateMatrixWorld(true);
+      var fW = new THREE.Vector3();
+      var gW = new THREE.Vector3();
+      var oW = new THREE.Vector3();
+      var eW = new THREE.Vector3();
+      axeFistMarker.getWorldPosition(fW);
+      axeGripMarker.getWorldPosition(gW);
+      axeHeadOriginMarker.getWorldPosition(oW);
+      axeBladeEdgeMarker.getWorldPosition(eW);
+      var gripOffsetDist = fW.distanceTo(gW);
+      var bladeDir = eW.sub(oW);
+      var bladeFlat = new THREE.Vector3(bladeDir.x, 0, bladeDir.z).normalize();
+      var rootFwd = new THREE.Vector3(Math.sin(root.rotation.y), 0, Math.cos(root.rotation.y)).normalize();
+      var fwdDot = NS.utils.clamp(bladeFlat.dot(rootFwd), -1, 1);
+      var angleErrDeg = Math.acos(fwdDot) * (180 / Math.PI);
+      return {
+        weaponKey: 'bulwark_forge_axe',
+        gripOffsetDist: Number(gripOffsetDist.toFixed(4)),
+        angleErrDeg: Number(angleErrDeg.toFixed(2)),
+        bladeForwardDot: Number(fwdDot.toFixed(3)),
+        isAligned: gripOffsetDist <= 0.05 && angleErrDeg <= 5
+      };
+    }
+
+    function setHpRatio(frac) {
+      pylonHpFrac = NS.utils.clamp(frac === undefined ? 1 : frac, 0, 1);
+    }
+
+    function updateFlailChainGeometry(isWhirl) {
+      if (!flailChainInst || !flailMeteorGrp) return;
+      var links = 9;
+      var reach = isWhirl ? 2.15 : 1.52;
+      var sag = isWhirl ? 0.04 : 0.62;
+      var endY = isWhirl ? 0.0 : -0.44;
+      var prevX = 0, prevY = 0, prevZ = 0.04;
+      for (var cl = 0; cl < links; cl++) {
+        var t = (cl + 0.5) / links;
+        var tNext = (cl + 1.0) / links;
+        var yC = endY * t - Math.sin(t * Math.PI) * sag;
+        var zC = reach * t;
+        var yN = endY * tNext - Math.sin(tNext * Math.PI) * sag;
+        var zN = reach * tNext;
+        _tetherDir.set(0, yN - prevY, zN - prevZ).normalize();
+        _quatTmp.setFromUnitVectors(_upAxis, _tetherDir);
+        _quatRoll.setFromAxisAngle(_upAxis, (cl % 2 === 0) ? 0 : Math.PI * 0.5);
+        shardDummy.position.set(0, yC, zC);
+        shardDummy.quaternion.copy(_quatTmp).multiply(_quatRoll);
+        shardDummy.scale.set(0.62, 1.38, 0.72);
+        shardDummy.updateMatrix();
+        flailChainInst.setMatrixAt(cl, shardDummy.matrix);
+        prevY = yN;
+        prevZ = zN;
+      }
+      flailChainInst.instanceMatrix.needsUpdate = true;
+      flailMeteorGrp.position.set(0, endY, reach + 0.42);
+      flailMeteorGrp.rotation.x = isWhirl ? (clock * 8.0) : (Math.sin(clock * 3.0) * 0.14);
+      flailMeteorGrp.rotation.y = isWhirl ? (clock * 4.5) : 0;
+    }
+
     function update(dt, stateName) {
       clock += dt;
       if (hitFlash > 0) hitFlash = Math.max(0, hitFlash - dt);
+      if (cannonRecoil > 0) cannonRecoil = Math.max(0, cannonRecoil - dt * 3.4);
+
+      // Phase 4A.3 Molten Colossus Overheat incandescent pulse & orbiting/dripping ember sparks
+      if (defId === 'molten_colossus' && hammerGlowMat) {
+        if (hammerOverheated) {
+          hammerGlowMat.emissiveIntensity = 1.95 + Math.sin(clock * 14.0) * 0.35;
+        } else {
+          hammerGlowMat.emissiveIntensity = 1.10 + Math.sin(clock * 5.0) * 0.16;
+        }
+        if (overheatSparksInst && overheatSparksInst.visible) {
+          var sparkRad = (bossPhase === 2) ? 0.92 : 0.72;
+          var sparkHalfH = (bossPhase === 2) ? 1.38 : 1.04;
+          for (var osi = 0; osi < 8; osi++) {
+            var oa = clock * 3.4 + osi * 0.7854;
+            var dropU = ((clock * 1.35 + osi * 0.125) % 1 + 1) % 1;
+            var sy = sparkHalfH - dropU * (sparkHalfH * 2.2);
+            var sr = sparkRad * (0.85 + Math.sin(clock * 6 + osi) * 0.22);
+            var sScale = (1.0 - dropU * 0.55) * (0.85 + (osi % 2) * 0.35);
+            shardDummy.position.set(Math.cos(oa) * sr, sy, Math.sin(oa) * sr);
+            shardDummy.rotation.set(clock * 5 + osi, clock * 4, osi);
+            shardDummy.scale.set(sScale, sScale, sScale);
+            shardDummy.updateMatrix();
+            overheatSparksInst.setMatrixAt(osi, shardDummy.matrix);
+          }
+          overheatSparksInst.instanceMatrix.needsUpdate = true;
+        }
+      }
+
+      // Phase 4A.3 Sleek High-Voltage Plasma Pylon spinning coils, crackling plasma arcs & low-HP tilt wobble!
+      if (defId === 'furnace_core') {
+        if (pylonCoilUpper) pylonCoilUpper.rotation.z += dt * 4.8;
+        if (pylonCoilLower) pylonCoilLower.rotation.z -= dt * 5.2;
+        for (var pai = 0; pai < pylonArcs.length; pai++) {
+          var arc = pylonArcs[pai];
+          var aa = clock * 6.5 + pai * 2.094;
+          arc.position.set(Math.cos(aa) * 0.48, 1.54 + Math.sin(clock * 14 + pai) * 0.16, Math.sin(aa) * 0.48);
+          arc.rotation.z = Math.sin(clock * 22 + pai) * 0.45;
+          arc.visible = (Math.sin(clock * 32 + pai * 3.1) > -0.35);
+        }
+        if (pylonHpFrac < 0.65) {
+          var dmgWob = (0.65 - pylonHpFrac) * 0.34;
+          bodyGroup.rotation.z = Math.sin(clock * 24) * dmgWob + 0.08;
+        } else {
+          bodyGroup.rotation.z = 0;
+        }
+      }
+
+      // Phase 4A.2 Mortar Barrel & Colossus Left Pincer Cannon Recoil + Bright Silver Jaw Spread!
+      if (mortarBarrelGrp) {
+        if (defId === 'obsidian_mortar') {
+          mortarBarrelGrp.position.set(0, 1.38 - cannonRecoil * 0.24, -0.06 - cannonRecoil * 0.16);
+          mortarBarrelGrp.rotation.x = 0.52 - cannonRecoil * 0.22;
+        } else if (defId === 'molten_colossus' && bossPhase === 1) {
+          mortarBarrelGrp.position.set(0, -1.34, 0.88 - cannonRecoil * 0.36);
+          var jawSpread = 0.16 + cannonRecoil * 0.40 + (stateName === 'WINDUP' ? 0.24 : 0);
+          if (colJawL) colJawL.rotation.y = jawSpread;
+          if (colJawR) colJawR.rotation.y = -jawSpread;
+        }
+      }
+
+      // Phase 4A.2 Magma Bomber batched jagged obsidian shards split outward during 1.3s detonation windup!
+      if (bomberShardsInst && bomberShards.length > 0) {
+        var splitOut = (stateName === 'WINDUP') ? (0.14 + Math.abs(Math.sin(clock * 18)) * 0.14) : 0;
+        for (var bsi = 0; bsi < bomberShards.length; bsi++) {
+          var ud = bomberShards[bsi];
+          shardDummy.position.set(ud.dirX * (0.34 + splitOut), ud.baseY + ud.dirY * splitOut, ud.dirZ * (0.34 + splitOut));
+          shardDummy.rotation.set(ud.rx, 0, ud.rz);
+          shardDummy.scale.set(1, 1, 1);
+          shardDummy.updateMatrix();
+          bomberShardsInst.setMatrixAt(bsi, shardDummy.matrix);
+        }
+        bomberShardsInst.instanceMatrix.needsUpdate = true;
+      }
 
       var isBomberWindup = arch === 'bomber' && stateName === 'WINDUP';
+      var isPhaseTrans = stateName === 'PHASE_TRANSITION';
       var hitDecay = hitFlash > 0 ? NS.utils.clamp(hitFlash / 0.14, 0, 1) : 0;
       for (var i = 0; i < flashMats.length; i++) {
         var m = flashMats[i];
-        if (hitFlash > 0) {
-          // Phase 2.9b: Localized warm crimson-amber impact tint preserving 3D bark relief & shadows (NO bleached white blowout!)
+        if (isPhaseTrans) {
+          m.emissive.setHex(0xff5500);
+          m.emissiveIntensity = 0.55 + Math.abs(Math.sin(clock * 18)) * 0.65;
+        } else if (hitFlash > 0) {
           if (m === glowMat) {
             m.emissive.setHex(0xffb76b);
             m.emissiveIntensity = 0.85 + hitDecay * 0.35;
@@ -3936,25 +5463,144 @@
       }
 
       if (pulseMesh) {
-        var ps = 1.0 + Math.sin(clock * (isBomberWindup ? 28 : 5.5)) * (isBomberWindup ? 0.22 : 0.08);
+        var ps = 1.0 + Math.sin(clock * (isPhaseTrans ? 24 : (isBomberWindup ? 28 : (stateName === 'CHANNELING' ? 18 : 5.5)))) * (isPhaseTrans ? 0.34 : (isBomberWindup ? 0.26 : (stateName === 'CHANNELING' ? 0.20 : 0.08)));
         pulseMesh.scale.set(ps, ps, ps);
       }
+      if (totemHalo) {
+        totemHalo.rotation.z += dt * 2.4;
+      }
 
-      if (stunned || frozen) {
+      // Reset Boss P2 colossal hammer wrist roll & default pose before branching
+      if (colossusP2Pivot) {
+        colossusP2Pivot.rotation.set(0, 0, 0);
+      }
+      if (colossusP2HeadGrp) {
+        colossusP2HeadGrp.rotation.set(0, 0, 0);
+      }
+      if (overseerP2Group) {
+        overseerP2Group.rotation.z = 0;
+      }
+
+      if (isPhaseTrans && defId === 'molten_colossus') {
+        // Phase 4A.3 Dramatic 2.2s Boss Phase 2 Awakening: chest surges, lifts colossal 2H warhammer skyward!
+        bodyGroup.position.y = 0.12 + Math.abs(Math.sin(clock * 14)) * 0.16;
+        bodyGroup.scale.set(1.08 + Math.sin(clock * 18) * 0.05, 1.04, 1.08 + Math.sin(clock * 18) * 0.05);
+        if (colossusP2Pivot) {
+          colossusP2Pivot.rotation.set(-1.35 + Math.sin(clock * 12) * 0.12, 0, 0);
+        }
+      } else if (defId === 'molten_colossus' && bossPhase === 2 && (stateName === 'P2_WIDE_SWEEP' || stateName === 'P2_JUMP_SLAM' || stateName === 'WINDUP' || stateName === 'CHANNELING')) {
+        if (stateName === 'P2_WIDE_SWEEP') {
+          // Horizontal colossal 2H sweep: roll hammerhead 90° around shaft so -Y red-hot striking face sweeps tangentially!
+          bodyGroup.position.y = -0.10;
+          bodyGroup.scale.set(1.06, 0.96, 1.06);
+          if (colossusP2Pivot) {
+            colossusP2Pivot.rotation.set(-0.26, Math.sin(clock * 7.5) * 1.05, 0);
+          }
+          if (colossusP2HeadGrp) {
+            colossusP2HeadGrp.rotation.z = Math.PI * 0.5;
+          }
+        } else if (stateName === 'P2_JUMP_SLAM') {
+          // Overhead colossal 2H jump-slam: -Y red-hot striking face aligned straight downward to smash flat into floor!
+          bodyGroup.position.y = 0.35 + Math.abs(Math.sin(clock * 7)) * 0.45;
+          bodyGroup.scale.set(1.05, 1.02, 1.05);
+          if (colossusP2Pivot) {
+            colossusP2Pivot.rotation.set(-1.62, 0, 0);
+          }
+        } else if (stateName === 'CHANNELING') {
+          bodyGroup.scale.set(1.06 + Math.sin(clock * 16) * 0.05, 1.03, 1.06 + Math.sin(clock * 16) * 0.05);
+          bodyGroup.position.y = 0.06;
+          if (colossusP2Pivot) colossusP2Pivot.rotation.set(-1.15 + Math.sin(clock * 10) * 0.10, 0, 0);
+        } else {
+          // WINDUP with colossal 2H warhammer raised high overhead
+          bodyGroup.scale.set(1.07 + Math.sin(clock * 24) * 0.05, 0.95, 1.07 + Math.sin(clock * 24) * 0.05);
+          bodyGroup.position.y = 0.02;
+          if (colossusP2Pivot) colossusP2Pivot.rotation.set(-1.28, 0, 0);
+        }
+      } else if (stunned || frozen) {
         if (stunned) stunRing.rotation.y += dt * 4.2;
         bodyGroup.position.y = 0;
+        if (flailTrailMesh) flailTrailMesh.visible = false;
+        if (defId === 'furnace_overseer' && overseerPhase === 1) updateFlailChainGeometry(false);
+      } else if (defId === 'furnace_overseer' && overseerPhase === 2 && (stateName === 'HAMMER_SWEEP' || stateName === 'HAMMER_SLAM' || stateName === 'WINDUP')) {
+        // Phase 2 Two-Handed Massive Molten Warhammer overhead raise + crushing sweep (90° wrist roll) / jump-slam!
+        if (flailTrailMesh) flailTrailMesh.visible = false;
+        var isSlam = (stateName === 'HAMMER_SLAM');
+        var isSweep = (stateName === 'HAMMER_SWEEP');
+        bodyGroup.position.y = isSlam ? (0.35 + Math.abs(Math.sin(clock * 8)) * 0.35) : -0.08;
+        bodyGroup.scale.set(1.06, 0.96, 1.06);
+        if (armR) {
+          armR.rotation.x = isSlam ? -1.72 : -0.45;
+          armR.rotation.y = isSweep ? Math.sin(clock * 9) * 0.95 : 0;
+          armR.rotation.z = 0;
+        }
+        if (overseerP2Group && isSweep) {
+          overseerP2Group.rotation.z = Math.PI * 0.5;
+        }
+        if (armL) {
+          armL.rotation.x = isSlam ? -1.72 : -0.45;
+          armL.rotation.y = isSweep ? Math.sin(clock * 9) * 0.95 : 0;
+        }
+      } else if (defId === 'furnace_overseer' && overseerPhase === 1 && (stateName === 'FLAIL_WHIRL' || stateName === 'WINDUP')) {
+        // Phase 1 Furnace Overseer accelerating spiked molten flail whirl + taut dark-gunmetal chain + crimson circular flame trail!
+        flailSpinSpeed = Math.min(20.0, (flailSpinSpeed || 5.0) + dt * 16.0);
+        bodyGroup.position.y = -0.16;
+        bodyGroup.scale.set(1.06, 0.92, 1.06);
+        if (armR) {
+          armR.rotation.x = -2.18;
+          armR.rotation.z = -0.30;
+        }
+        if (flailPivot) {
+          flailPivot.rotation.y += dt * flailSpinSpeed;
+          flailPivot.rotation.x = 0.25;
+        }
+        updateFlailChainGeometry(true);
+        if (flailTrailMesh && flailTrailMat) {
+          flailTrailMesh.visible = true;
+          flailTrailMesh.rotation.z -= dt * flailSpinSpeed * 0.85;
+          flailTrailMat.opacity = 0.78 + Math.sin(clock * 22) * 0.16;
+        }
+      } else if (stateName === 'CHANNELING') {
+        bodyGroup.scale.set(1.06 + Math.sin(clock * 16) * 0.05, 1.03, 1.06 + Math.sin(clock * 16) * 0.05);
+        bodyGroup.position.y = 0.06;
+        if (armL && armR) {
+          armL.rotation.x = defId === 'molten_colossus' ? -0.35 : (-2.45 + Math.sin(clock * 12) * 0.12);
+          armR.rotation.x = defId === 'molten_colossus' ? -0.42 : (-2.55 - Math.sin(clock * 12) * 0.14);
+        }
       } else if (stateName === 'WINDUP') {
         bodyGroup.scale.set(1.08 + Math.sin(clock * 28) * 0.06, 0.94, 1.08 + Math.sin(clock * 28) * 0.06);
         if (armL && armR) {
-          armL.rotation.x = -1.5;
-          armR.rotation.x = -1.5;
+          if (defId === 'iron_bulwark') {
+            armL.rotation.x = -0.14;
+            armR.rotation.x = -1.32;
+          } else {
+            armL.rotation.x = defId === 'molten_colossus' ? -0.22 : -1.5;
+            armR.rotation.x = defId === 'molten_colossus' ? -1.18 : -1.65;
+          }
         }
+      } else if (arch === 'totem') {
+        bodyGroup.scale.set(1, 1, 1);
+        bodyGroup.position.y = 0;
       } else {
+        flailSpinSpeed = 0;
+        if (flailTrailMesh) flailTrailMesh.visible = false;
+        if (flailPivot) {
+          flailPivot.rotation.y = NS.utils.lerp(flailPivot.rotation.y, 0, Math.min(1, dt * 6));
+          flailPivot.rotation.x = 0.10 + Math.sin(clock * 3.2) * 0.08;
+        }
+        if (defId === 'furnace_overseer' && overseerPhase === 1) updateFlailChainGeometry(false);
         bodyGroup.scale.set(1, 1, 1);
         bodyGroup.position.y = Math.abs(Math.sin(clock * 6.5)) * (arch === 'boss' ? 0.08 : 0.11);
-        if (armL && armR) {
-          armL.rotation.x = Math.sin(clock * 4.5) * 0.36;
-          armR.rotation.x = -Math.sin(clock * 4.5) * 0.36;
+        if (defId === 'molten_colossus' && bossPhase === 2 && colossusP2Pivot) {
+          // Menacing colossal 2H idle/stalking stance: vertical Y-aligned hammer held ready!
+          colossusP2Pivot.rotation.set(-0.22 + Math.sin(clock * 3.8) * 0.10, Math.sin(clock * 2.2) * 0.12, 0);
+        } else if (armL && armR) {
+          if (defId === 'iron_bulwark') {
+            armL.rotation.x = Math.sin(clock * 4.5) * 0.08;
+            armR.rotation.x = -Math.sin(clock * 4.5) * 0.28;
+          } else {
+            armL.rotation.x = Math.sin(clock * 4.5) * 0.36;
+            armR.rotation.x = -Math.sin(clock * 4.5) * 0.36;
+          }
         }
       }
       updateArcaneMarkOrbs(markCtrl, markCount, clock);
@@ -3976,14 +5622,27 @@
       else disposeObject3D(root);
     }
 
+    if (defId === 'furnace_overseer') updateFlailChainGeometry(false);
+
     return {
       group: root,
       height: height,
+      rigMeta: rigMeta,
       triggerHit: triggerHit,
+      triggerRecoil: triggerRecoil,
+      setWeaponPhase: setWeaponPhase,
+      getWeaponPhase: getWeaponPhase,
+      setBossPhase: setBossPhase,
+      getBossPhase: getBossPhase,
+      setOverheat: setOverheat,
+      getHammerStrikeAlignment: getHammerStrikeAlignment,
+      getBulwarkAxeAlignment: getBulwarkAxeAlignment,
+      setHpRatio: setHpRatio,
       setStunned: setStunned,
       setFrozen: setFrozen,
       setArcaneMarks: setArcaneMarks,
       setStatuses: setStatuses,
+      setTetherTarget: setTetherTarget,
       getStatusVisualState: getStatusVisualState,
       update: update,
       getBoundingBox: getBoundingBox,
@@ -3997,40 +5656,40 @@
     var group = new THREE.Group();
     var p = params || {};
     var color = p.color || 0xdc143c;
-    var mat = new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.30, side: THREE.DoubleSide, depthWrite: false, fog: false });
-    var borderMat = new THREE.MeshBasicMaterial({ color: 0xff3b5c, transparent: true, opacity: 0.94, side: THREE.DoubleSide, depthWrite: false, fog: false });
+    var mat = new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.19, side: THREE.DoubleSide, depthWrite: false, fog: false });
+    var borderMat = new THREE.MeshBasicMaterial({ color: 0xff4560, transparent: true, opacity: 0.68, side: THREE.DoubleSide, depthWrite: false, fog: false });
 
     if (type === 'line') {
       var len = p.length || 10;
       var wid = p.width || 2.4;
       var rect = new THREE.Mesh(new THREE.PlaneGeometry(wid, len), mat);
       rect.rotation.x = -Math.PI * 0.5;
-      rect.position.set(0, 0.055, len * 0.5);
-      var edgeL = new THREE.Mesh(new THREE.PlaneGeometry(0.14, len), borderMat);
-      edgeL.rotation.x = -Math.PI * 0.5; edgeL.position.set(-wid * 0.5, 0.065, len * 0.5);
-      var edgeR = new THREE.Mesh(new THREE.PlaneGeometry(0.14, len), borderMat);
-      edgeR.rotation.x = -Math.PI * 0.5; edgeR.position.set(wid * 0.5, 0.065, len * 0.5);
-      var edgeFront = new THREE.Mesh(new THREE.PlaneGeometry(wid + 0.14, 0.18), borderMat);
-      edgeFront.rotation.x = -Math.PI * 0.5; edgeFront.position.set(0, 0.065, len);
+      rect.position.set(0, 0.052, len * 0.5);
+      var edgeL = new THREE.Mesh(new THREE.PlaneGeometry(0.09, len), borderMat);
+      edgeL.rotation.x = -Math.PI * 0.5; edgeL.position.set(-wid * 0.5, 0.060, len * 0.5);
+      var edgeR = new THREE.Mesh(new THREE.PlaneGeometry(0.09, len), borderMat);
+      edgeR.rotation.x = -Math.PI * 0.5; edgeR.position.set(wid * 0.5, 0.060, len * 0.5);
+      var edgeFront = new THREE.Mesh(new THREE.PlaneGeometry(wid + 0.09, 0.11), borderMat);
+      edgeFront.rotation.x = -Math.PI * 0.5; edgeFront.position.set(0, 0.060, len);
       group.add(rect, edgeL, edgeR, edgeFront);
     } else if (type === 'cone') {
       var r = p.range || 4.8;
       var arc = p.arc || 2.0;
       var wedge = new THREE.Mesh(new THREE.CircleGeometry(r, 22, -Math.PI * 0.5 - arc * 0.5, arc), mat);
       wedge.rotation.x = -Math.PI * 0.5;
-      wedge.position.y = 0.055;
-      var rim = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.2, r - 0.16), r + 0.04, 22, 1, -Math.PI * 0.5 - arc * 0.5, arc), borderMat);
+      wedge.position.y = 0.052;
+      var rim = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.2, r - 0.10), r + 0.02, 22, 1, -Math.PI * 0.5 - arc * 0.5, arc), borderMat);
       rim.rotation.x = -Math.PI * 0.5;
-      rim.position.y = 0.065;
+      rim.position.y = 0.060;
       group.add(wedge, rim);
     } else {
       var rad = p.radius || 3.0;
       var disc = new THREE.Mesh(new THREE.CircleGeometry(rad, 28), mat);
       disc.rotation.x = -Math.PI * 0.5;
-      disc.position.y = 0.055;
-      var ring = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.2, rad - 0.18), rad + 0.04, 28), borderMat);
+      disc.position.y = 0.052;
+      var ring = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.2, rad - 0.10), rad + 0.02, 28), borderMat);
       ring.rotation.x = -Math.PI * 0.5;
-      ring.position.y = 0.065;
+      ring.position.y = 0.060;
       group.add(disc, ring);
     }
 
@@ -4109,6 +5768,558 @@
     };
     obstacles.push(obs);
     return obs;
+  }
+
+  // Phase 4A: Outer Molten Forge Horizon (glowing lava moat outside safe guardrails, volcanic basalt chasm, distant cast-iron forge chimneys!)
+  function buildOuterForgeHorizon(THREE, tracker, envGroup, opts) {
+    var o = opts || {};
+    var arenaR = o.arenaR || 12.6;
+    var seed = o.seed || 701;
+
+    // 1. Glowing molten lava moat cleanly OUTSIDE playable safe guardrail
+    var lavaMoatMat = new THREE.MeshBasicMaterial({
+      color: o.lavaColor !== undefined ? o.lavaColor : 0xea580c,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide
+    });
+    var lavaMoat = new THREE.Mesh(new THREE.RingGeometry(arenaR + 0.95, arenaR + 6.8, 48), lavaMoatMat);
+    lavaMoat.rotation.x = -Math.PI * 0.5;
+    lavaMoat.position.y = -0.48;
+    envGroup.add(lavaMoat);
+
+    var lavaGlowInner = new THREE.Mesh(
+      new THREE.RingGeometry(arenaR + 1.4, arenaR + 4.4, 48),
+      new THREE.MeshBasicMaterial({ color: 0xfb923c, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false })
+    );
+    lavaGlowInner.rotation.x = -Math.PI * 0.5;
+    lavaGlowInner.position.y = -0.44;
+    envGroup.add(lavaGlowInner);
+
+    // 2. Massive dark volcanic basalt outer chasm skirt fading smoothly into warm volcanic fog
+    var skirtMat = new THREE.MeshStandardMaterial({
+      color: o.skirtColor !== undefined ? o.skirtColor : 0x160f0f,
+      roughness: 0.95,
+      metalness: 0.08
+    });
+    var skirt = new THREE.Mesh(new THREE.RingGeometry(arenaR + 6.2, 68, 44), skirtMat);
+    skirt.rotation.x = -Math.PI * 0.5;
+    skirt.position.y = -0.46;
+    envGroup.add(skirt);
+
+    // 3. Dark-gold forged iron safety rim curb wrapping the obsidian platform
+    var curbMat = new THREE.MeshStandardMaterial({
+      color: o.curbColor !== undefined ? o.curbColor : 0x3b2d26,
+      roughness: 0.62,
+      metalness: 0.58
+    });
+    var curb = new THREE.Mesh(new THREE.TorusGeometry(arenaR + 1.24, 0.36, 6, 48), curbMat);
+    curb.rotation.x = Math.PI * 0.5;
+    curb.scale.set(1, 1, 0.55);
+    curb.position.y = -0.02;
+    envGroup.add(curb);
+
+    // 4. Perimeter forged safety rail posts (16 instanced posts marking safe boundary)
+    var postGeo = new THREE.CylinderGeometry(0.12, 0.16, 1.15, 6);
+    var postMat = new THREE.MeshStandardMaterial({ color: 0x7c5d2c, roughness: 0.42, metalness: 0.72 });
+    var imPosts = new THREE.InstancedMesh(postGeo, postMat, 16);
+    var dummy = new THREE.Object3D();
+    for (var pi = 0; pi < 16; pi++) {
+      var pa = (pi / 16) * Math.PI * 2 + 0.1;
+      dummy.position.set(Math.cos(pa) * (arenaR + 1.05), 0.55, Math.sin(pa) * (arenaR + 1.05));
+      dummy.rotation.set(0, pa, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      imPosts.setMatrixAt(pi, dummy.matrix);
+    }
+    imPosts.instanceMatrix.needsUpdate = true;
+    envGroup.add(imPosts);
+
+    // 5. Distant industrial forge chimneys & basalt spires (2 InstancedMeshes)
+    var spireCount = 22;
+    var spireGeo = new THREE.CylinderGeometry(0.55, 1.15, 7.5, 6);
+    var spireMat = new THREE.MeshStandardMaterial({ color: 0x22191c, roughness: 0.88, metalness: 0.28 });
+    var imSpires = new THREE.InstancedMesh(spireGeo, spireMat, spireCount);
+    for (var si = 0; si < spireCount; si++) {
+      var h1 = texHash(si, 2, seed + 31);
+      var h2 = texHash(si, 5, seed + 31);
+      var sa = (si / spireCount) * Math.PI * 2 + (h1 - 0.5) * 0.24;
+      var sr = arenaR + 6.8 + h2 * 13.5;
+      var sy = 0.75 + h1 * 1.45;
+      dummy.position.set(Math.cos(sa) * sr, sy * 3.1 - 0.8, Math.sin(sa) * sr);
+      dummy.rotation.set(0, sa, 0);
+      dummy.scale.set(0.85 + h2 * 0.8, sy, 0.85 + h2 * 0.8);
+      dummy.updateMatrix();
+      imSpires.setMatrixAt(si, dummy.matrix);
+    }
+    imSpires.instanceMatrix.needsUpdate = true;
+    envGroup.add(imSpires);
+
+    return {
+      update: function (t) {
+        lavaGlowInner.material.opacity = 0.42 + Math.sin(t * 2.8) * 0.16;
+      }
+    };
+  }
+
+  // Phase 4A.2: 6-Variant Differentiated Ch2 Traps + Natural 3-Layer Forge Fire (Zero White Star-Flare!) + Batched InstancedMesh Grates
+  function createLavaVentVisual(THREE, tracker, x, z, radius, opts) {
+    var o = opts || {};
+    var trapType = o.trapType || 'fissure_vent'; // 'fissure_vent' | 'canal_surge' | 'anvil_shock' | 'steam_jet' | 'radial_channel'
+    var isRect = (trapType === 'steam_jet' || trapType === 'radial_channel');
+    var r = radius || 2.15;
+    var length = o.length || (trapType === 'steam_jet' ? 9.2 : 8.4);
+    var width = o.width || (trapType === 'steam_jet' ? 2.2 : 1.85);
+    var facing = o.facing || 0;
+    var grp = new THREE.Group();
+    grp.name = 'ch2_trap_' + trapType;
+    grp.position.set(x, 0, z);
+    if (isRect) grp.rotation.y = facing;
+
+    function sharedGeo(key, fn) { return tracker ? tracker.getSharedGeo(key, fn) : fn(); }
+    function sharedMat(key, fn) { return tracker ? tracker.getSharedMat(key, fn) : fn(); }
+
+    var ironFrameMat = sharedMat('lv_cast_iron_v2', function () {
+      return new THREE.MeshStandardMaterial({ color: 0x3b4250, roughness: 0.28, metalness: 0.88 });
+    });
+    var ironRimMat = sharedMat('lv_cast_rim_v2', function () {
+      return new THREE.MeshStandardMaterial({ color: 0x8d99ac, roughness: 0.22, metalness: 0.92 });
+    });
+    var brassNozMat = sharedMat('lv_brass_noz', function () {
+      return new THREE.MeshStandardMaterial({ color: 0xd4a448, roughness: 0.24, metalness: 0.88 });
+    });
+    var valveRedMat = sharedMat('lv_valve_red', function () {
+      return new THREE.MeshStandardMaterial({ color: 0xc82333, roughness: 0.34, metalness: 0.65 });
+    });
+
+    var grateGroup = new THREE.Group();
+    grateGroup.name = isRect ? (trapType + '_fixture') : 'cast_iron_grate';
+    var warnOuter = null;
+    var warnOuterMat = null;
+    var warnFill = null;
+    var warnFillMat = null;
+    var eruptGroup = new THREE.Group();
+    eruptGroup.visible = false;
+    var idleCoreMat = null;
+    var shockRingMesh = null;
+    var shockRingMat = null;
+    var flamePlanes = [];
+    var flameMatOuter = null;
+    var flameMatInner = null;
+    var smokePuffs = [];
+    var smokeMat = null;
+    var sparkInst = null;
+    var sparkSeeds = [];
+    var steamPlanes = [];
+    var steamMatA = null;
+    var steamMatB = null;
+    var dummyM = new THREE.Object3D();
+
+    var flameTex = getSoftVfxTexture(THREE, 'vfx_flame_wisp', tracker);
+    var glowTex = getSoftVfxTexture(THREE, 'vfx_soft_glow', tracker);
+    var smokeTex = getSoftVfxTexture(THREE, 'vfx_heat_smoke', tracker);
+
+    if (trapType === 'steam_jet') {
+      // Wall-side brass high-pressure nozzle manifold + red pressure valve (NO circular pit!)
+      var nozBox = new THREE.Mesh(sharedGeo('sj_noz_box', function () { return new THREE.BoxGeometry(0.92, 0.86, 0.56); }), ironFrameMat);
+      nozBox.position.set(0, 0.62, -0.18);
+      var nozTube = new THREE.Mesh(sharedGeo('sj_noz_tube', function () { return new THREE.CylinderGeometry(0.28, 0.34, 0.68, 8); }), brassNozMat);
+      nozTube.rotation.x = Math.PI * 0.5;
+      nozTube.position.set(0, 0.68, 0.24);
+      var nozWheel = new THREE.Mesh(sharedGeo('sj_noz_wh', function () { return new THREE.TorusGeometry(0.28, 0.05, 5, 10); }), valveRedMat);
+      nozWheel.position.set(0, 1.18, -0.12);
+      grateGroup.add(nozBox, nozTube, nozWheel);
+
+      // Rectangular floor hazard strip (STRICTLY hidden in idle!)
+      warnFillMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false });
+      warnFill = new THREE.Mesh(sharedGeo('sj_wfill_' + Math.round(length * 10) + '_' + Math.round(width * 10), function () {
+        var g = new THREE.PlaneGeometry(width, length);
+        g.translate(0, length * 0.5, 0);
+        return g;
+      }), warnFillMat);
+      warnFill.rotation.x = -Math.PI * 0.5;
+      warnFill.position.y = 0.052;
+      warnFill.visible = false;
+
+      warnOuterMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.34, side: THREE.DoubleSide, depthWrite: false });
+      warnOuter = new THREE.Mesh(sharedGeo('sj_bouter_' + Math.round(length * 10), function () {
+        var g = new THREE.PlaneGeometry(width * 1.05, length);
+        g.translate(0, length * 0.5, 0);
+        return g;
+      }), warnOuterMat);
+      warnOuter.rotation.x = -Math.PI * 0.5;
+      warnOuter.position.y = 0.056;
+      warnOuter.visible = false;
+
+      // Volumetric horizontal high-pressure billowing white steam jet (soft top-facing cloud sheet + tumbling translucent steam puff spheres, ZERO spiky X-stars!)
+      steamMatA = new THREE.MeshBasicMaterial({
+        map: glowTex, color: 0xf1f5f9, transparent: true, opacity: 0.78,
+        side: THREE.DoubleSide, depthWrite: false
+      });
+      steamMatB = new THREE.MeshBasicMaterial({
+        color: 0xe2eef8, transparent: true, opacity: 0.62, depthWrite: false
+      });
+      var coreStrip = new THREE.Mesh(sharedGeo('sj_core_' + Math.round(length * 10), function () {
+        var g = new THREE.PlaneGeometry(width * 0.92, length);
+        g.translate(0, length * 0.5, 0);
+        return g;
+      }), steamMatA);
+      coreStrip.rotation.x = -Math.PI * 0.5;
+      coreStrip.position.y = 0.66;
+      eruptGroup.add(coreStrip);
+
+      // 10 Plump volumetric billowing white steam puffs batched into 1 InstancedMesh tumbling down the jet corridor!
+      var puffGeo = sharedGeo('sj_puff_sph', function () { return new THREE.IcosahedronGeometry(0.56, 1); });
+      var puffInst = new THREE.InstancedMesh(puffGeo, steamMatB, 10);
+      for (var sp = 0; sp < 10; sp++) {
+        steamPlanes.push({ frac: sp / 10, lat: ((sp % 3) - 1) * width * 0.24, yOff: 0.68 + (sp % 2) * 0.26 });
+      }
+      puffInst.userData = { isSteamPuffInst: true };
+      eruptGroup.add(puffInst);
+      sparkInst = puffInst;
+    } else if (trapType === 'radial_channel') {
+      // Recessed forged-steel radial molten slag trough (side rails & beds batched into room InstancedMeshes for ultra-low DrawCalls!)
+      idleCoreMat = null;
+
+      warnFillMat = new THREE.MeshBasicMaterial({ color: 0xff5722, transparent: true, opacity: 0.32, side: THREE.DoubleSide, depthWrite: false });
+      warnFill = new THREE.Mesh(sharedGeo('rc_wf_' + Math.round(length * 10), function () {
+        var g = new THREE.PlaneGeometry(width, length);
+        g.translate(0, length * 0.5, 0);
+        return g;
+      }), warnFillMat);
+      warnFill.rotation.x = -Math.PI * 0.5;
+      warnFill.position.y = 0.052;
+      warnFill.visible = false;
+
+      warnOuterMat = warnFillMat;
+      warnOuter = warnFill;
+
+      // Volumetric 3-Layer Natural Molten Wave along radial slag channel (horizontal glowing lava surge + batched tapered flame shrouds, ZERO spiky X-stars!)
+      flameMatOuter = new THREE.MeshBasicMaterial({
+        map: glowTex, color: 0xea580c, transparent: true, opacity: 0.80,
+        side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false
+      });
+      flameMatInner = new THREE.MeshBasicMaterial({
+        map: glowTex, color: 0xf59e0b, transparent: true, opacity: 0.72,
+        side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false
+      });
+      var surgeRibbon = new THREE.Mesh(sharedGeo('rc_surge_rib_' + Math.round(length * 10), function () {
+        var g = new THREE.PlaneGeometry(width * 1.15, length);
+        g.translate(0, length * 0.5, 0);
+        return g;
+      }), flameMatOuter);
+      surgeRibbon.rotation.x = -Math.PI * 0.5;
+      surgeRibbon.position.y = 0.14;
+      eruptGroup.add(surgeRibbon);
+
+      var rConeGeo = sharedGeo('rc_fl_shroud', function () { return new THREE.CylinderGeometry(0.22, 0.72, 1.95, 8, 1, true); });
+      var rShrouds = new THREE.InstancedMesh(rConeGeo, flameMatInner, 4);
+      for (var rf = 0; rf < 4; rf++) {
+        var fz = 1.1 + rf * ((length - 1.8) / 3.2);
+        dummyM.position.set(0, 0.96, fz);
+        dummyM.rotation.set(0, rf * 0.8, 0);
+        dummyM.scale.set(1, 1, 1);
+        dummyM.updateMatrix();
+        rShrouds.setMatrixAt(rf, dummyM.matrix);
+      }
+      rShrouds.instanceMatrix.needsUpdate = true;
+      eruptGroup.add(rShrouds);
+      flamePlanes.push(rShrouds);
+    } else {
+      // Circular traps: 'fissure_vent' | 'canal_surge' | 'anvil_shock'
+      var grateR = r * (trapType === 'canal_surge' ? 0.68 : 0.56);
+      var pitFloor = new THREE.Mesh(
+        sharedGeo('lv_pit_' + Math.round(grateR * 10), function () { return new THREE.CircleGeometry(grateR * 0.96, 8); }),
+        sharedMat('lv_pit_dark', function () { return new THREE.MeshBasicMaterial({ color: 0x160908, side: THREE.DoubleSide }); })
+      );
+      pitFloor.rotation.x = -Math.PI * 0.5;
+      pitFloor.position.y = 0.015;
+
+      idleCoreMat = new THREE.MeshBasicMaterial({
+        color: trapType === 'canal_surge' ? 0xd94e0c : 0xa3320d,
+        transparent: true,
+        opacity: trapType === 'canal_surge' ? 0.42 : 0.28,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      var idleCore = new THREE.Mesh(
+        sharedGeo('lv_ember_' + Math.round(grateR * 10), function () { return new THREE.CircleGeometry(grateR * 0.88, 8); }),
+        idleCoreMat
+      );
+      idleCore.rotation.x = -Math.PI * 0.5;
+      idleCore.position.y = 0.024;
+
+      var collarMesh = new THREE.Mesh(
+        sharedGeo('lv_collar_' + Math.round(grateR * 10), function () { return new THREE.TorusGeometry(grateR, 0.11, 5, 8); }),
+        trapType === 'anvil_shock' ? brassNozMat : ironRimMat
+      );
+      collarMesh.rotation.x = Math.PI * 0.5;
+      collarMesh.scale.set(1, 1, 0.58);
+      collarMesh.position.y = 0.045;
+
+      // Batch all 5 parallel steel grate bars + 1 cross girder into ONE InstancedMesh (1 DrawCall!)
+      var unitBarGeo = sharedGeo('lv_unit_bar', function () { return new THREE.BoxGeometry(1.0, 0.06, 0.11); });
+      var barsInst = new THREE.InstancedMesh(unitBarGeo, ironFrameMat, 6);
+      for (var bi = -2; bi <= 2; bi++) {
+        var off = bi * (grateR * 0.34);
+        var chordScale = Math.max(0.45, Math.sqrt(Math.max(0.1, 1 - (off / grateR) * (off / grateR)))) * grateR * 1.72;
+        dummyM.position.set(0, 0.054, off);
+        dummyM.rotation.set(0, 0, 0);
+        dummyM.scale.set(chordScale, 1, 1);
+        dummyM.updateMatrix();
+        barsInst.setMatrixAt(bi + 2, dummyM.matrix);
+      }
+      dummyM.position.set(0, 0.060, 0);
+      dummyM.rotation.set(0, Math.PI * 0.5, 0);
+      dummyM.scale.set(grateR * 1.78, 1.08, 1.08);
+      dummyM.updateMatrix();
+      barsInst.setMatrixAt(5, dummyM.matrix);
+      barsInst.instanceMatrix.needsUpdate = true;
+      grateGroup.add(idleCore, collarMesh, barsInst);
+
+      // Thin-rimmed warning telegraph (STRICTLY hidden in idle!)
+      warnOuterMat = new THREE.MeshBasicMaterial({
+        color: trapType === 'anvil_shock' ? 0xf59e0b : 0xff5722,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      warnOuter = new THREE.Mesh(
+        sharedGeo('lv_wout_thin_' + Math.round(r * 10), function () { return new THREE.RingGeometry(r * 0.94, r * 1.00, 32); }),
+        warnOuterMat
+      );
+      warnOuter.rotation.x = -Math.PI * 0.5;
+      warnOuter.position.y = 0.062;
+      warnOuter.visible = false;
+
+      warnFillMat = new THREE.MeshBasicMaterial({
+        color: trapType === 'anvil_shock' ? 0xf97316 : 0xff5722,
+        transparent: true,
+        opacity: 0.18,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      warnFill = new THREE.Mesh(
+        sharedGeo('lv_wfill_' + Math.round(r * 10), function () { return new THREE.CircleGeometry(r * 0.94, 28); }),
+        warnFillMat
+      );
+      warnFill.rotation.x = -Math.PI * 0.5;
+      warnFill.position.y = 0.056;
+      warnFill.visible = false;
+
+      // === NATURAL 3-LAYER FORGE FIRE (NO HARSH WHITE STAR-FLARE, NO BLOWN-OUT WHITE BASE!) ===
+      // Layer 1: Deep warm orange-gold molten ember core glowing from grate slits
+      var emberCore = new THREE.Mesh(
+        sharedGeo('lv_core3_' + Math.round(r * 10), function () { return new THREE.CircleGeometry(r * 0.78, 20); }),
+        new THREE.MeshBasicMaterial({
+          map: glowTex,
+          color: 0xd9480f,
+          transparent: true,
+          opacity: 0.64,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        })
+      );
+      emberCore.rotation.x = -Math.PI * 0.5;
+      emberCore.position.y = 0.068;
+      eruptGroup.add(emberCore);
+
+      // Layer 2: 2 Concentric Volumetric Tapered Flame Shrouds (lush roaring orange-red outer + warm amber inner; reads cleanly from 55-deg top-down with ZERO spiky star-artifacts!)
+      flameMatOuter = new THREE.MeshBasicMaterial({
+        map: glowTex,
+        color: 0xea580c,
+        transparent: true,
+        opacity: 0.74,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      flameMatInner = new THREE.MeshBasicMaterial({
+        map: glowTex,
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.68,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      var outerShroud = new THREE.Mesh(
+        sharedGeo('lv_shroud_out_' + Math.round(r * 10), function () { return new THREE.CylinderGeometry(r * 0.26, r * 0.78, 3.15, 12, 1, true); }),
+        flameMatOuter
+      );
+      outerShroud.position.y = 1.56;
+      outerShroud.userData = { baseY: 1.56, baseSx: 1, baseSy: 1, phase: 0 };
+      var innerShroud = new THREE.Mesh(
+        sharedGeo('lv_shroud_in_' + Math.round(r * 10), function () { return new THREE.CylinderGeometry(r * 0.14, r * 0.48, 2.25, 10, 1, true); }),
+        flameMatInner
+      );
+      innerShroud.position.y = 1.12;
+      innerShroud.userData = { baseY: 1.12, baseSx: 1, baseSy: 1, phase: 1.8 };
+      eruptGroup.add(outerShroud, innerShroud);
+      flamePlanes.push(outerShroud, innerShroud);
+
+      // Layer 3: Soft warm dark heat-smoke cloud + 1 InstancedMesh of 7 rising glowing ember sparks!
+      smokeMat = new THREE.MeshBasicMaterial({
+        map: glowTex,
+        color: 0x2c1b18,
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      var smp = new THREE.Mesh(sharedGeo('lv_smoke_disc_' + Math.round(r * 10), function () { return new THREE.CircleGeometry(r * 0.92, 14); }), smokeMat);
+      smp.rotation.x = -Math.PI * 0.5;
+      smp.position.y = 2.65;
+      smp.userData = { baseY: 2.65, phase: 0.5 };
+      eruptGroup.add(smp);
+      smokePuffs.push(smp);
+
+      var spkGeo = sharedGeo('lv_ember_spk', function () { return new THREE.OctahedronGeometry(0.085, 0); });
+      var spkMat = sharedMat('lv_ember_spk_mat', function () { return new THREE.MeshBasicMaterial({ color: 0xffab40 }); });
+      sparkInst = new THREE.InstancedMesh(spkGeo, spkMat, 7);
+      for (var sk = 0; sk < 7; sk++) {
+        var ska = (sk / 7) * Math.PI * 2;
+        sparkSeeds.push({ ang: ska, rad: r * (0.22 + (sk % 3) * 0.24), phase: sk * 0.143 });
+      }
+      eruptGroup.add(sparkInst);
+
+      if (trapType === 'anvil_shock') {
+        shockRingMat = new THREE.MeshBasicMaterial({
+          color: 0xff8c1a,
+          transparent: true,
+          opacity: 0.84,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        });
+        shockRingMesh = new THREE.Mesh(
+          sharedGeo('lv_shock_ring', function () { return new THREE.RingGeometry(0.76, 1.00, 32); }),
+          shockRingMat
+        );
+        shockRingMesh.rotation.x = -Math.PI * 0.5;
+        shockRingMesh.position.y = 0.08;
+        eruptGroup.add(shockRingMesh);
+      }
+    }
+
+    grp.add(grateGroup, warnFill, eruptGroup);
+    if (warnOuter && warnOuter !== warnFill) grp.add(warnOuter);
+    if (tracker) tracker.track(grp);
+
+    var clock = 0;
+    function setPhase(phase, progress) {
+      clock += 0.016;
+      var pr = NS.utils.clamp(progress || 0, 0, 1);
+      if (phase === 'warn') {
+        if (idleCoreMat) {
+          idleCoreMat.color.setHex(0xea580c);
+          idleCoreMat.opacity = 0.65 + Math.sin(clock * 14) * 0.18;
+        }
+        warnOuter.visible = true;
+        warnFill.visible = true;
+        eruptGroup.visible = false;
+        if (isRect) {
+          warnFill.scale.set(1, 0.15 + pr * 0.85, 1);
+        } else {
+          var sc = 0.18 + pr * 0.82;
+          warnFill.scale.set(sc, sc, 1);
+        }
+        warnFillMat.opacity = 0.14 + pr * 0.20;
+        warnOuterMat.opacity = 0.56 + Math.sin(clock * 16) * 0.18;
+      } else if (phase === 'erupt') {
+        if (idleCoreMat) {
+          idleCoreMat.color.setHex(0xff7a1a);
+          idleCoreMat.opacity = 0.86;
+        }
+        warnOuter.visible = true;
+        warnFill.visible = false;
+        eruptGroup.visible = true;
+        var rise = pr < 0.16 ? (pr / 0.16) : 1.0;
+        var fade = pr > 0.78 ? Math.max(0.12, (1 - pr) / 0.22) : 1.0;
+        var envA = rise * fade;
+
+        if (trapType === 'steam_jet') {
+          if (steamMatA) steamMatA.opacity = 0.76 * envA;
+          if (steamMatB) steamMatB.opacity = 0.58 * envA;
+          if (sparkInst) {
+            for (var spi = 0; spi < steamPlanes.length; spi++) {
+              var sdP = steamPlanes[spi];
+              var flow = ((clock * 1.85 + sdP.frac) % 1.0);
+              var scP = (0.55 + flow * 1.15) * envA;
+              dummyM.position.set(sdP.lat * (0.5 + flow * 0.8), sdP.yOff + flow * 0.35, 0.35 + flow * (length - 0.5));
+              dummyM.rotation.set(flow * 4.2, flow * 3.1, spi);
+              dummyM.scale.set(scP * 1.25, scP * 0.82, scP * 1.35);
+              dummyM.updateMatrix();
+              sparkInst.setMatrixAt(spi, dummyM.matrix);
+            }
+            sparkInst.instanceMatrix.needsUpdate = true;
+          }
+        } else {
+          if (flameMatOuter) flameMatOuter.opacity = 0.78 * envA;
+          if (flameMatInner) flameMatInner.opacity = 0.68 * envA;
+          if (smokeMat) smokeMat.opacity = 0.24 * envA;
+          for (var fi = 0; fi < flamePlanes.length; fi++) {
+            var fm = flamePlanes[fi];
+            var ud = fm.userData || {};
+            if (ud.baseSy) {
+              var wave = 0.86 + Math.sin(clock * 19 + (ud.phase || 0)) * 0.16;
+              fm.scale.set(ud.baseSx * (0.94 + Math.cos(clock * 14 + fi) * 0.08), ud.baseSy * wave * envA, 1);
+              fm.position.y = ud.baseY * (0.7 + 0.3 * envA) + Math.sin(clock * 11 + fi) * 0.14;
+              fm.rotation.y += (fi % 2 === 0 ? 0.032 : -0.028);
+            }
+          }
+          for (var smi = 0; smi < smokePuffs.length; smi++) {
+            var smO = smokePuffs[smi];
+            if (smO.userData && smO.userData.baseY) {
+              var smCyc = (clock * 0.85 + smO.userData.phase) % 1.0;
+              smO.position.y = 2.0 + smCyc * 1.85;
+              smO.rotation.y += 0.015;
+            }
+          }
+          if (sparkInst) {
+            for (var ski = 0; ski < sparkSeeds.length; ski++) {
+              var sd = sparkSeeds[ski];
+              var scyc = (clock * 1.65 + sd.phase) % 1.0;
+              var ang = sd.ang + scyc * 1.4;
+              var sr = sd.rad * (0.75 + scyc * 0.55);
+              var ss = Math.sin(scyc * Math.PI) * 1.25 * envA;
+              dummyM.position.set(Math.cos(ang) * sr, 0.35 + scyc * 3.4, Math.sin(ang) * sr);
+              dummyM.rotation.set(scyc * 5, ang, 0);
+              dummyM.scale.set(ss, ss, ss);
+              dummyM.updateMatrix();
+              sparkInst.setMatrixAt(ski, dummyM.matrix);
+            }
+            sparkInst.instanceMatrix.needsUpdate = true;
+          }
+          if (shockRingMesh && shockRingMat) {
+            var shScale = Math.max(0.25, pr * r * 1.12);
+            shockRingMesh.scale.set(shScale, shScale, 1);
+            shockRingMat.opacity = (1 - pr) * 0.85;
+          }
+        }
+      } else {
+        if (idleCoreMat) {
+          idleCoreMat.color.setHex(trapType === 'canal_surge' ? 0xd94e0c : 0x9a2c12);
+          idleCoreMat.opacity = (trapType === 'canal_surge' ? 0.36 : 0.22) + Math.sin(clock * 3.0) * 0.06;
+        }
+        warnOuter.visible = false;
+        warnFill.visible = false;
+        eruptGroup.visible = false;
+      }
+    }
+
+    return {
+      group: grp,
+      trapType: trapType,
+      shape: isRect ? 'rect' : 'circle',
+      hasCastIronGrate: true,
+      hasNatural3LayerFire: true,
+      isWarnRingVisible: function () { return !!warnOuter.visible; },
+      isGrateVisible: function () { return !!grateGroup.visible; },
+      setPhase: setPhase
+    };
   }
 
   // Endless outer forest terrain + multi-tier instanced pine woodland + distant boulder/ruin silhouettes dissolving cleanly into FogExp2!
@@ -4500,26 +6711,28 @@
     // Deep twilight dark-fantasy sky & matched outer forest fog (smooth horizon fade!)
     scene.background = new THREE.Color(0x0d1322);
     scene.fog = new THREE.FogExp2(0x0d1322, 0.028);
+    applyChapterEnvironment(scene, false);
 
-    // Direction A High-Contrast Nocturnal Lighting: low cool blue-violet ambient + moonlight key + dramatic Campfire PointLight!
-    var hemi = new THREE.HemisphereLight(0x5b6fa6, 0x0d1322, 0.38);
+    // Phase 4A.4 High-Contrast Nocturnal Campfire Lobby: crisp oblique moonlight key shadow + warm Campfire PointLight + Contact AO!
+    var hemi = new THREE.HemisphereLight(0x5b6fa6, 0x0d1322, 0.30);
     envGroup.add(hemi);
 
-    var moonKey = new THREE.DirectionalLight(0x8cb4eb, 0.74);
-    moonKey.position.set(11, 18, 8);
+    var moonKey = new THREE.DirectionalLight(0xa4c8f8, 1.18);
+    moonKey.position.set(11, 14, 7);
     moonKey.castShadow = true;
     moonKey.shadow.mapSize.width = 1024;
     moonKey.shadow.mapSize.height = 1024;
-    moonKey.shadow.bias = -0.0005;
+    moonKey.shadow.bias = -0.0004;
+    if ('normalBias' in moonKey.shadow) moonKey.shadow.normalBias = 0.036;
     moonKey.shadow.camera.near = 2;
-    moonKey.shadow.camera.far = 42;
-    moonKey.shadow.camera.left = -14;
-    moonKey.shadow.camera.right = 14;
-    moonKey.shadow.camera.top = 14;
-    moonKey.shadow.camera.bottom = -14;
+    moonKey.shadow.camera.far = 38;
+    moonKey.shadow.camera.left = -13.5;
+    moonKey.shadow.camera.right = 13.5;
+    moonKey.shadow.camera.top = 13.5;
+    moonKey.shadow.camera.bottom = -13.5;
     envGroup.add(moonKey);
 
-    var rimLight = new THREE.DirectionalLight(0x60a5fa, 0.34);
+    var rimLight = new THREE.DirectionalLight(0x60a5fa, 0.30);
     rimLight.position.set(-10, 10, -12);
     envGroup.add(rimLight);
 
@@ -4582,7 +6795,7 @@
     });
 
     // Dramatic Primary Campfire Hub (1 PointLight total for entire lobby environment!)
-    var fireUnit = createSculptedCampfireUnit(THREE, tracker, { scale: 1.04, lightIntensity: 5.2, lightDist: 23, emberCount: 18 });
+    var fireUnit = createSculptedCampfireUnit(THREE, tracker, { scale: 1.04, lightIntensity: 5.6, lightDist: 23, emberCount: 18 });
     fireUnit.group.position.set(-2.6, 0, -2.0);
     envGroup.add(fireUnit.group);
     // 1:1 Low solid collider for campfire stone pit (blocks walking into fire, lets arrows fly over!)
@@ -4611,57 +6824,135 @@
     });
     var ironBandMat = new THREE.MeshStandardMaterial({ color: 0x2a313d, roughness: 0.42, metalness: 0.72 });
 
+    // Batched 3 Sculpted Timber Benches + 8 Weathered Stone Perimeter Pillars & 4 Low Walls (4 InstancedMeshes instead of 35 individual meshes — saves ~45 DrawCalls!)
+    var lbDummy = new THREE.Object3D();
     var benchAngles = [0.65, 2.35, 4.15];
+    var benchSeatsInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.22, 1.58, 8), benchWoodMat, 3);
+    benchSeatsInst.castShadow = true; benchSeatsInst.receiveShadow = true;
+    var benchBandsInst = new THREE.InstancedMesh(new THREE.TorusGeometry(0.225, 0.024, 5, 10), ironBandMat, 6);
+    var stoneBoxBatch = [];
+    var mossCapBatch = [];
     for (var bi = 0; bi < benchAngles.length; bi++) {
       var ba = benchAngles[bi];
-      var bench = new THREE.Group();
-      var seat = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 1.58, 8), benchWoodMat);
-      seat.rotation.z = Math.PI * 0.5;
-      seat.position.y = 0.35;
-      seat.castShadow = true;
-      seat.receiveShadow = true;
-      var bandL = new THREE.Mesh(new THREE.TorusGeometry(0.225, 0.024, 5, 10), ironBandMat);
-      bandL.position.set(-0.56, 0.35, 0); bandL.rotation.y = Math.PI * 0.5;
-      var bandR = new THREE.Mesh(new THREE.TorusGeometry(0.225, 0.024, 5, 10), ironBandMat);
-      bandR.position.set(0.56, 0.35, 0); bandR.rotation.y = Math.PI * 0.5;
-      var supL = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.34, 0.34), pillarStoneMat);
-      supL.position.set(-0.56, 0.17, 0);
-      var supR = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.34, 0.34), pillarStoneMat);
-      supR.position.set(0.56, 0.17, 0);
-      bench.add(seat, bandL, bandR, supL, supR);
-      bench.position.set(-2.6 + Math.cos(ba) * 2.75, 0, -2.0 + Math.sin(ba) * 2.75);
-      bench.rotation.y = -ba + Math.PI * 0.5;
-      envGroup.add(bench);
-      registerBoxObstacle(THREE, envGroup, obstacles, bench, 'lobby_bench_' + bi, 'low', 0.02);
+      var bxL = -2.6 + Math.cos(ba) * 2.75;
+      var bzL = -2.0 + Math.sin(ba) * 2.75;
+      var bry = -ba + Math.PI * 0.5;
+      var cB = Math.cos(bry), sB = Math.sin(bry);
+      lbDummy.position.set(bxL, 0.35, bzL);
+      lbDummy.rotation.set(0, bry, Math.PI * 0.5);
+      lbDummy.scale.set(1, 1, 1);
+      lbDummy.updateMatrix();
+      benchSeatsInst.setMatrixAt(bi, lbDummy.matrix);
+      for (var bs = 0; bs < 2; bs++) {
+        var offX = (bs === 0 ? -0.56 : 0.56);
+        var wxB = bxL + cB * offX;
+        var wzB = bzL - sB * offX;
+        lbDummy.position.set(wxB, 0.35, wzB);
+        lbDummy.rotation.set(0, bry + Math.PI * 0.5, 0);
+        lbDummy.scale.set(1, 1, 1);
+        lbDummy.updateMatrix();
+        benchBandsInst.setMatrixAt(bi * 2 + bs, lbDummy.matrix);
+        stoneBoxBatch.push([wxB, 0.17, wzB, 0, bry, 0, 0.20, 0.34, 0.34]);
+      }
+      var bHx = Math.abs(cB) * 0.80 + Math.abs(sB) * 0.24;
+      var bHz = Math.abs(sB) * 0.80 + Math.abs(cB) * 0.24;
+      obstacles.push({
+        id: 'lobby_bench_' + bi, shape: 'box', cover: 'low',
+        minX: bxL - bHx, maxX: bxL + bHx, minY: 0, maxY: 0.72, minZ: bzL - bHz, maxZ: bzL + bHz,
+        cx: bxL, cz: bzL, halfX: bHx, halfZ: bHz
+      });
     }
+    benchSeatsInst.instanceMatrix.needsUpdate = true;
+    benchBandsInst.instanceMatrix.needsUpdate = true;
+    envGroup.add(benchSeatsInst, benchBandsInst);
 
-    // Weathered Stone Perimeter Pillars & Low Broken Wall Segments (all registered 1:1!)
     var mossCapMat = new THREE.MeshStandardMaterial({ color: 0x26523b, roughness: 0.88 });
     for (var p = 0; p < 8; p++) {
       var pa = (p / 8) * Math.PI * 2 + 0.25;
       var px = Math.cos(pa) * 11.4;
       var pz = Math.sin(pa) * 11.4;
       var h = 2.4 + (p % 3) * 1.15;
-      var pillar = new THREE.Mesh(new THREE.BoxGeometry(1.12, h, 1.12), pillarStoneMat);
-      pillar.position.set(px, h * 0.5, pz);
-      pillar.rotation.y = pa;
-      pillar.castShadow = true;
-      pillar.receiveShadow = true;
-      var cap = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.24, 1.22), mossCapMat);
-      cap.position.set(px, h + 0.05, pz);
-      cap.rotation.y = pa;
-      envGroup.add(pillar, cap);
-      registerBoxObstacle(THREE, envGroup, obstacles, pillar, 'lobby_pillar_' + p, 'tall', 0);
+      stoneBoxBatch.push([px, h * 0.5, pz, 0, pa, 0, 1.12, h, 1.12]);
+      mossCapBatch.push([px, h + 0.05, pz, 0, pa, 0, 1.22, 0.24, 1.22]);
+      var pHalf = 0.62;
+      obstacles.push({
+        id: 'lobby_pillar_' + p, shape: 'box', cover: 'tall',
+        minX: px - pHalf, maxX: px + pHalf, minY: 0, maxY: h, minZ: pz - pHalf, maxZ: pz + pHalf,
+        cx: px, cz: pz, halfX: pHalf, halfZ: pHalf
+      });
       if (p % 2 === 0) {
         var wa = pa + 0.39;
-        var lowWall = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.95, 0.55), pillarStoneMat);
-        lowWall.position.set(Math.cos(wa) * 11.6, 0.47, Math.sin(wa) * 11.6);
-        lowWall.rotation.y = -wa + Math.PI * 0.5;
-        lowWall.castShadow = true;
-        envGroup.add(lowWall);
-        registerBoxObstacle(THREE, envGroup, obstacles, lowWall, 'lobby_wall_' + p, 'low', 0);
+        var wlx = Math.cos(wa) * 11.6, wlz = Math.sin(wa) * 11.6;
+        var wry = -wa + Math.PI * 0.5;
+        stoneBoxBatch.push([wlx, 0.47, wlz, 0, wry, 0, 2.5, 0.95, 0.55]);
+        var wHx = Math.abs(Math.cos(wry)) * 1.25 + Math.abs(Math.sin(wry)) * 0.28;
+        var wHz = Math.abs(Math.sin(wry)) * 1.25 + Math.abs(Math.cos(wry)) * 0.28;
+        obstacles.push({
+          id: 'lobby_wall_' + p, shape: 'box', cover: 'low',
+          minX: wlx - wHx, maxX: wlx + wHx, minY: 0, maxY: 0.95, minZ: wlz - wHz, maxZ: wlz + wHz,
+          cx: wlx, cz: wlz, halfX: wHx, halfZ: wHz
+        });
       }
     }
+    var lobbyStoneInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), pillarStoneMat, stoneBoxBatch.length);
+    lobbyStoneInst.castShadow = true; lobbyStoneInst.receiveShadow = true;
+    for (var sbi = 0; sbi < stoneBoxBatch.length; sbi++) {
+      var sb = stoneBoxBatch[sbi];
+      lbDummy.position.set(sb[0], sb[1], sb[2]);
+      lbDummy.rotation.set(sb[3], sb[4], sb[5]);
+      lbDummy.scale.set(sb[6], sb[7], sb[8]);
+      lbDummy.updateMatrix();
+      lobbyStoneInst.setMatrixAt(sbi, lbDummy.matrix);
+    }
+    lobbyStoneInst.instanceMatrix.needsUpdate = true;
+    var lobbyMossInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mossCapMat, mossCapBatch.length);
+    for (var mbi = 0; mbi < mossCapBatch.length; mbi++) {
+      var mbC = mossCapBatch[mbi];
+      lbDummy.position.set(mbC[0], mbC[1], mbC[2]);
+      lbDummy.rotation.set(mbC[3], mbC[4], mbC[5]);
+      lbDummy.scale.set(mbC[6], mbC[7], mbC[8]);
+      lbDummy.updateMatrix();
+      lobbyMossInst.setMatrixAt(mbi, lbDummy.matrix);
+    }
+    lobbyMossInst.instanceMatrix.needsUpdate = true;
+    envGroup.add(lobbyStoneInst, lobbyMossInst);
+
+    // Phase 4A.4 Batched Lobby Contact AO (1 InstancedMesh grounding campfire, benches, perimeter pillars & walls!)
+    var lobAoSpecs = [[-2.6, -2.0, 2.35], [3.8, -1.2, 1.55]];
+    for (var lbi = 0; lbi < obstacles.length; lbi++) {
+      var lo = obstacles[lbi];
+      if (!lo || lo.id === 'lobby_campfire_pit') continue;
+      var lrad = lo.r ? (lo.r * 1.65) : (Math.max(lo.halfX || 0.7, lo.halfZ || 0.7) * 2.15);
+      lobAoSpecs.push([lo.cx, lo.cz, Math.min(2.6, Math.max(1.15, lrad))]);
+    }
+    var lobAoGeo = new THREE.PlaneGeometry(2.0, 2.0);
+    lobAoGeo.rotateX(-Math.PI * 0.5);
+    var lobAoMat = new THREE.MeshBasicMaterial({
+      map: getSoftVfxTexture(THREE, 'vfx_soft_glow', tracker),
+      color: 0x03050a,
+      transparent: true,
+      opacity: 0.54,
+      depthWrite: false
+    });
+    var imLobAo = new THREE.InstancedMesh(lobAoGeo, lobAoMat, lobAoSpecs.length);
+    var lobDummy = new THREE.Object3D();
+    for (var lai = 0; lai < lobAoSpecs.length; lai++) {
+      lobDummy.position.set(lobAoSpecs[lai][0], 0.017, lobAoSpecs[lai][1]);
+      lobDummy.rotation.set(0, 0, 0);
+      lobDummy.scale.set(lobAoSpecs[lai][2], 1, lobAoSpecs[lai][2]);
+      lobDummy.updateMatrix();
+      imLobAo.setMatrixAt(lai, lobDummy.matrix);
+    }
+    imLobAo.instanceMatrix.needsUpdate = true;
+    envGroup.add(imLobAo);
+
+    var lobbyFeatureTags = {
+      floorTexKey: 'floor_lobby_flagstone',
+      hasSoftDirShadow: true,
+      hasContactAO: true,
+      isLobby: true
+    };
+    envGroup.userData.sceneFeatureTags = lobbyFeatureTags;
 
     scene.add(envGroup);
     if (tracker) tracker.track(envGroup);
@@ -4679,6 +6970,8 @@
       group: envGroup,
       sceneVariant: 'lobby_campfire',
       sceneName: '契印營火營地',
+      floorTexKey: 'floor_lobby_flagstone',
+      sceneFeatureTags: lobbyFeatureTags,
       campfirePos: { x: -2.6, z: -2.0 },
       dummyPos: { x: 3.8, z: -1.2 },
       obstacles: obstacles,
@@ -4698,13 +6991,23 @@
 
     var variant = sceneVariantOpt;
     if (!variant) {
-      if (roomType === 'elite') variant = 'ch1_spirit_altar';
-      else if (roomType === 'event') variant = 'ch1_ancient_spring';
-      else if (roomType === 'shop') variant = 'ch1_merchant_camp';
-      else if (roomType === 'camp') variant = 'ch1_shelter_fire';
-      else if (roomType === 'boss') variant = 'ch1_treant_sanctum';
-      else variant = 'ch1_moss_courtyard';
+      if (chapterId === 'ch2_forge') {
+        if (roomType === 'elite') variant = 'ch2_steam_gallery';
+        else if (roomType === 'event') variant = 'ch2_forge_event';
+        else if (roomType === 'shop') variant = 'ch2_forge_merchant';
+        else if (roomType === 'camp') variant = 'ch2_ember_camp';
+        else if (roomType === 'boss') variant = 'ch2_boss_arena';
+        else variant = 'ch2_obsidian_hall';
+      } else {
+        if (roomType === 'elite') variant = 'ch1_spirit_altar';
+        else if (roomType === 'event') variant = 'ch1_ancient_spring';
+        else if (roomType === 'shop') variant = 'ch1_merchant_camp';
+        else if (roomType === 'camp') variant = 'ch1_shelter_fire';
+        else if (roomType === 'boss') variant = 'ch1_treant_sanctum';
+        else variant = 'ch1_moss_courtyard';
+      }
     }
+    var isCh2 = variant.indexOf('ch2_') === 0 || chapterId === 'ch2_forge';
     var meta = (NS.data.chapters && NS.data.chapters.getSceneVariantMeta)
       ? NS.data.chapters.getSceneVariantMeta(variant)
       : { id: variant, name: '苔石前庭', roomType: roomType };
@@ -4712,76 +7015,159 @@
     var envGroup = new THREE.Group();
     envGroup.name = 'chapterRoom_' + variant;
 
-    // Each of the 7 Ch1 rooms has its OWN bespoke ground PBR texture, outer forest horizon, lighting & cover layout!
+    // Each of the 7 Ch1 rooms keeps its OWN serene cool/morning ruin palette upgraded with crisp oblique directional shadows!
     var presets = {
       ch1_moss_courtyard: {
         bg: 0x101c17, fog: 0x101c17, fogDens: 0.025,
-        hemiSky: 0x7cb89a, hemiGnd: 0x142016, hemiInt: 0.42,
-        keyCol: 0xffe0ad, keyInt: 1.44, keyPos: [12, 19, 10],
-        rimCol: 0x5ea3d6, rimInt: 0.36,
+        hemiSky: 0x7cb89a, hemiGnd: 0x142016, hemiInt: 0.34,
+        keyCol: 0xeaf4e6, keyInt: 1.56, keyPos: [10, 14, 7],
+        rimCol: 0x5ea3d6, rimInt: 0.34,
         floorTex: 'floor_moss_courtyard', bumpScale: 0.036,
         skirtCol: 0x152216, curbCol: 0x263424, leafTreeCol: 0x183a22,
         borderCol: 0x4ade80, leafCol: 0x6c7a2e, pebbleCol: 0x4c5854, puddleCount: 3, pools: 0, seed: 11
       },
       ch1_shadow_path: {
         bg: 0x091617, fog: 0x091617, fogDens: 0.029,
-        hemiSky: 0x4d9e8e, hemiGnd: 0x0c1415, hemiInt: 0.36,
-        keyCol: 0xb8e2d8, keyInt: 1.18, keyPos: [9, 17, 11],
-        rimCol: 0x38bdf8, rimInt: 0.44,
+        hemiSky: 0x4d9e8e, hemiGnd: 0x0c1415, hemiInt: 0.28,
+        keyCol: 0xc2ece2, keyInt: 1.38, keyPos: [10, 14, 8],
+        rimCol: 0x38bdf8, rimInt: 0.40,
         floorTex: 'floor_shadow_path', bumpScale: 0.042,
         skirtCol: 0x0d1a19, curbCol: 0x1f2e2c, leafTreeCol: 0x0f2d26,
         borderCol: 0x2dd4bf, leafCol: 0x265943, pebbleCol: 0x344646, puddleCount: 4, pools: 2, seed: 22
       },
       ch1_spirit_altar: {
         bg: 0x0a101e, fog: 0x0a101e, fogDens: 0.026,
-        hemiSky: 0x5b82b8, hemiGnd: 0x0f1222, hemiInt: 0.36,
-        keyCol: 0xcfe8ff, keyInt: 1.22, keyPos: [10, 21, 8],
-        rimCol: 0x38d9ff, rimInt: 0.48,
+        hemiSky: 0x5b82b8, hemiGnd: 0x0f1222, hemiInt: 0.28,
+        keyCol: 0xd2ecff, keyInt: 1.40, keyPos: [10, 14, 7],
+        rimCol: 0x38d9ff, rimInt: 0.44,
         floorTex: 'floor_spirit_altar', bumpScale: 0.038,
         skirtCol: 0x101726, curbCol: 0x253046, leafTreeCol: 0x122634,
         borderCol: 0x38d9ff, leafCol: 0x2c4b5c, pebbleCol: 0x3e4759, puddleCount: 2, pools: 2, seed: 33
       },
       ch1_ancient_spring: {
         bg: 0x091722, fog: 0x091722, fogDens: 0.026,
-        hemiSky: 0x62b4d8, hemiGnd: 0x0d1724, hemiInt: 0.40,
-        keyCol: 0xd0f0ff, keyInt: 1.16, keyPos: [9, 20, 10],
-        rimCol: 0x7dd3fc, rimInt: 0.44,
+        hemiSky: 0x62b4d8, hemiGnd: 0x0d1724, hemiInt: 0.32,
+        keyCol: 0xd4f2ff, keyInt: 1.36, keyPos: [10, 14, 8],
+        rimCol: 0x7dd3fc, rimInt: 0.40,
         floorTex: 'floor_ancient_spring', bumpScale: 0.036,
         skirtCol: 0x0f2026, curbCol: 0x21363c, leafTreeCol: 0x13352e,
         borderCol: 0x38bdf8, leafCol: 0x2c6b58, pebbleCol: 0x3d515c, puddleCount: 3, pools: 0, seed: 44
       },
       ch1_merchant_camp: {
         bg: 0x141118, fog: 0x141118, fogDens: 0.026,
-        hemiSky: 0x8b7e96, hemiGnd: 0x1a1412, hemiInt: 0.40,
-        keyCol: 0xffd296, keyInt: 0.90, keyPos: [11, 18, 9],
-        rimCol: 0x94a3b8, rimInt: 0.32,
+        hemiSky: 0x8b7e96, hemiGnd: 0x1a1412, hemiInt: 0.32,
+        keyCol: 0xffe4bc, keyInt: 1.18, keyPos: [11, 14, 7],
+        rimCol: 0x94a3b8, rimInt: 0.30,
         floorTex: 'floor_merchant_camp', bumpScale: 0.040,
         skirtCol: 0x1d1a16, curbCol: 0x3a2e22, leafTreeCol: 0x1a3020,
         borderCol: 0xf5c542, leafCol: 0x78552b, pebbleCol: 0x524b44, puddleCount: 1, pools: 0, seed: 55
       },
       ch1_shelter_fire: {
         bg: 0x0d121d, fog: 0x0d121d, fogDens: 0.027,
-        hemiSky: 0x64749c, hemiGnd: 0x12141c, hemiInt: 0.36,
-        keyCol: 0x93b4e0, keyInt: 0.72, keyPos: [10, 18, 8],
-        rimCol: 0x60a5fa, rimInt: 0.34,
+        hemiSky: 0x64749c, hemiGnd: 0x12141c, hemiInt: 0.28,
+        keyCol: 0xa6c8f2, keyInt: 1.06, keyPos: [10, 14, 7],
+        rimCol: 0x60a5fa, rimInt: 0.32,
         floorTex: 'floor_shelter_fire', bumpScale: 0.038,
         skirtCol: 0x14191e, curbCol: 0x2c2824, leafTreeCol: 0x142b20,
         borderCol: 0xf59e0b, leafCol: 0x5e4a2b, pebbleCol: 0x454e59, puddleCount: 1, pools: 0, seed: 66
       },
       ch1_treant_sanctum: {
         bg: 0x08150f, fog: 0x08150f, fogDens: 0.027,
-        hemiSky: 0x388255, hemiGnd: 0x0c130d, hemiInt: 0.34,
-        keyCol: 0xc2f5ce, keyInt: 1.14, keyPos: [4, 24, 6],
-        rimCol: 0x22c55e, rimInt: 0.48,
+        hemiSky: 0x388255, hemiGnd: 0x0c130d, hemiInt: 0.28,
+        keyCol: 0xc8f8d6, keyInt: 1.38, keyPos: [9, 15, 7],
+        rimCol: 0x22c55e, rimInt: 0.44,
         floorTex: 'floor_treant_sanctum', bumpScale: 0.048,
         skirtCol: 0x0e1a12, curbCol: 0x292219, leafTreeCol: 0x10301e,
         borderCol: 0x22c55e, leafCol: 0x1f5c3a, pebbleCol: 0x33443c, puddleCount: 3, pools: 3, seed: 77
+      },
+      // ==================== CHAPTER 2 "MOLTEN FORGE": 9 DISTINCT PBR BIOME PRESETS (Oblique Warm-Gold Key Shadow + Low Moody Hemi + Subtle Lava Under-Bounce!) ====================
+      ch2_obsidian_hall: {
+        bg: 0x120908, fog: 0x120908, fogDens: 0.025,
+        hemiSky: 0x5c7291, hemiGnd: 0x1a0c08, hemiInt: 0.25,
+        keyCol: 0xffd092, keyInt: 1.78, keyPos: [11, 14, 7],
+        rimCol: 0xc2410c, rimInt: 0.36,
+        floorTex: 'floor_ch2_obsidian', bumpScale: 0.046,
+        skirtCol: 0x120a09, curbCol: 0x322520, borderCol: 0xf97316,
+        pebbleCol: 0x3b2d2b, leafCol: 0x6b2f16, puddleCount: 0, pools: 0, seed: 201
+      },
+      ch2_magma_canal: {
+        bg: 0x140806, fog: 0x140806, fogDens: 0.025,
+        hemiSky: 0x5a6e8a, hemiGnd: 0x1e0b07, hemiInt: 0.26,
+        keyCol: 0xffc680, keyInt: 1.72, keyPos: [11, 14, 8],
+        rimCol: 0xc2410c, rimInt: 0.40,
+        floorTex: 'floor_ch2_magma_canal', bumpScale: 0.044,
+        skirtCol: 0x140a08, curbCol: 0x3b261d, borderCol: 0xff6b1a,
+        pebbleCol: 0x3e2a24, leafCol: 0x7c2d12, puddleCount: 0, pools: 0, seed: 212
+      },
+      ch2_anvil_yard: {
+        bg: 0x100b0c, fog: 0x100b0c, fogDens: 0.024,
+        hemiSky: 0x5b6f8c, hemiGnd: 0x180e0c, hemiInt: 0.25,
+        keyCol: 0xffd699, keyInt: 1.80, keyPos: [11, 14, 7],
+        rimCol: 0xb45309, rimInt: 0.36,
+        floorTex: 'floor_ch2_anvil', bumpScale: 0.048,
+        skirtCol: 0x100b0c, curbCol: 0x362a24, borderCol: 0xf59e0b,
+        pebbleCol: 0x403532, leafCol: 0x5c341d, puddleCount: 0, pools: 0, seed: 223
+      },
+      ch2_steam_gallery: {
+        bg: 0x0c1118, fog: 0x0c1118, fogDens: 0.024,
+        hemiSky: 0x647d9e, hemiGnd: 0x121820, hemiInt: 0.27,
+        keyCol: 0xffe4bc, keyInt: 1.72, keyPos: [11, 14, 7],
+        rimCol: 0xb45309, rimInt: 0.34,
+        floorTex: 'floor_ch2_steam', bumpScale: 0.046,
+        skirtCol: 0x0d1218, curbCol: 0x323b48, borderCol: 0xf59e0b,
+        pebbleCol: 0x454f5e, leafCol: 0x64748b, puddleCount: 0, pools: 0, seed: 234
+      },
+      ch2_foundry_core: {
+        bg: 0x140806, fog: 0x140806, fogDens: 0.025,
+        hemiSky: 0x5d6e8c, hemiGnd: 0x200c08, hemiInt: 0.25,
+        keyCol: 0xffc682, keyInt: 1.76, keyPos: [10, 15, 7],
+        rimCol: 0xc2410c, rimInt: 0.42,
+        floorTex: 'floor_ch2_foundry', bumpScale: 0.048,
+        skirtCol: 0x140806, curbCol: 0x3e221a, borderCol: 0xff5722,
+        pebbleCol: 0x3d2824, leafCol: 0x9a3412, puddleCount: 0, pools: 0, seed: 245
+      },
+      ch2_forge_merchant: {
+        bg: 0x150e0c, fog: 0x150e0c, fogDens: 0.025,
+        hemiSky: 0x6e7b8f, hemiGnd: 0x1d120d, hemiInt: 0.28,
+        keyCol: 0xffd599, keyInt: 1.48, keyPos: [11, 14, 7],
+        rimCol: 0xb45309, rimInt: 0.34,
+        floorTex: 'floor_ch2_merchant', bumpScale: 0.042,
+        skirtCol: 0x160e0c, curbCol: 0x422f22, borderCol: 0xf5c542,
+        pebbleCol: 0x4a3b34, leafCol: 0x854d0e, puddleCount: 0, pools: 0, seed: 256
+      },
+      ch2_ember_camp: {
+        bg: 0x0a131c, fog: 0x0a131c, fogDens: 0.024,
+        hemiSky: 0x5da4cc, hemiGnd: 0x0f1822, hemiInt: 0.32,
+        keyCol: 0xdbeafe, keyInt: 1.42, keyPos: [10, 15, 7],
+        rimCol: 0x0284c7, rimInt: 0.42,
+        floorTex: 'floor_ch2_camp', bumpScale: 0.042,
+        skirtCol: 0x0c1520, curbCol: 0x263544, borderCol: 0x38bdf8,
+        pebbleCol: 0x384b5c, leafCol: 0x0ea5e9, puddleCount: 0, pools: 0, seed: 267
+      },
+      ch2_forge_event: {
+        bg: 0x140a0e, fog: 0x140a0e, fogDens: 0.025,
+        hemiSky: 0x627391, hemiGnd: 0x1c0d0e, hemiInt: 0.26,
+        keyCol: 0xffcb92, keyInt: 1.58, keyPos: [10, 14, 8],
+        rimCol: 0xc2410c, rimInt: 0.38,
+        floorTex: 'floor_ch2_event', bumpScale: 0.044,
+        skirtCol: 0x140a0e, curbCol: 0x3e2626, borderCol: 0xfb923c,
+        pebbleCol: 0x463333, leafCol: 0x9a3412, puddleCount: 0, pools: 0, seed: 278
+      },
+      ch2_boss_arena: {
+        bg: 0x130706, fog: 0x130706, fogDens: 0.024,
+        hemiSky: 0x576b8a, hemiGnd: 0x1f0b07, hemiInt: 0.24,
+        keyCol: 0xffc885, keyInt: 1.85, keyPos: [11, 14, 7],
+        rimCol: 0xc2410c, rimInt: 0.40,
+        floorTex: 'floor_ch2_boss', bumpScale: 0.050,
+        skirtCol: 0x110706, curbCol: 0x42261a, borderCol: 0xff5722,
+        pebbleCol: 0x3b2622, leafCol: 0x9a3412, puddleCount: 0, pools: 0, seed: 289
       }
     };
     var cfg = presets[variant] || presets.ch1_moss_courtyard;
 
     scene.background = new THREE.Color(cfg.bg);
     scene.fog = new THREE.FogExp2(cfg.fog, cfg.fogDens);
+    applyChapterEnvironment(scene, isCh2);
 
     var hemi = new THREE.HemisphereLight(cfg.hemiSky, cfg.hemiGnd, cfg.hemiInt);
     envGroup.add(hemi);
@@ -4791,29 +7177,33 @@
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.width = 1024;
     dirLight.shadow.mapSize.height = 1024;
-    dirLight.shadow.bias = -0.0005;
+    dirLight.shadow.bias = -0.0004;
+    if ('normalBias' in dirLight.shadow) dirLight.shadow.normalBias = 0.036;
     dirLight.shadow.camera.near = 2;
-    dirLight.shadow.camera.far = 45;
-    dirLight.shadow.camera.left = -15;
-    dirLight.shadow.camera.right = 15;
-    dirLight.shadow.camera.top = 15;
-    dirLight.shadow.camera.bottom = -15;
+    dirLight.shadow.camera.far = 38;
+    var sBound = isCh2 ? 13.8 : 14.2;
+    dirLight.shadow.camera.left = -sBound;
+    dirLight.shadow.camera.right = sBound;
+    dirLight.shadow.camera.top = sBound;
+    dirLight.shadow.camera.bottom = -sBound;
     envGroup.add(dirLight);
 
     var rimLight = new THREE.DirectionalLight(cfg.rimCol, cfg.rimInt);
-    rimLight.position.set(-11, 11, -12);
+    rimLight.position.set(isCh2 ? -10 : -11, isCh2 ? 4 : 11, isCh2 ? -10 : -12);
     envGroup.add(rimLight);
 
-    // 3-Map Linked PBR Biome Floor (CircleGeometry flush at y=0 for exact radial/organic UV mapping!)
+    // 3-Map Linked PBR Biome Floor (Strong metallic PBR reflections for Chapter 2 forged steel decks!)
     var arenaR = NS.config.DUNGEON_ARENA_RADIUS || 12.6;
     var floorPbr = getProceduralPBRSet(THREE, cfg.floorTex, tracker);
+    var isMetalDeckCh2 = (variant === 'ch2_magma_canal' || variant === 'ch2_steam_gallery' || variant === 'ch2_anvil_yard' || variant === 'ch2_foundry_core' || variant === 'ch2_boss_arena');
     var floorMat = new THREE.MeshStandardMaterial({
       map: floorPbr.map,
       bumpMap: floorPbr.bumpMap,
       bumpScale: cfg.bumpScale || 0.036,
       roughnessMap: floorPbr.roughnessMap,
-      roughness: 0.92,
-      metalness: 0.07
+      roughness: isMetalDeckCh2 ? 0.36 : (isCh2 ? 0.52 : 0.92),
+      metalness: isMetalDeckCh2 ? 0.78 : (isCh2 ? 0.48 : 0.07),
+      envMapIntensity: isCh2 ? 1.35 : 1.0
     });
     var floor = new THREE.Mesh(new THREE.CircleGeometry(arenaR + 1.35, 48), floorMat);
     floor.rotation.x = -Math.PI * 0.5;
@@ -4821,16 +7211,28 @@
     floor.receiveShadow = true;
     envGroup.add(floor);
 
-    // Seamless outer forest horizon + fog blend (eliminates black floating disk look!)
-    buildOuterForestHorizon(THREE, tracker, envGroup, {
-      arenaR: arenaR,
-      skirtColor: cfg.skirtCol,
-      curbColor: cfg.curbCol,
-      trunkColor: 0x25180f,
-      leafColor: cfg.leafTreeCol,
-      rockColor: cfg.curbCol,
-      seed: cfg.seed + 200
-    });
+    var variantUpdaters = [];
+    // Seamless outer horizon: Molten Forge lava moat for Ch2 vs Endless Pine Woodland for Ch1!
+    if (isCh2) {
+      var forgeHorizon = buildOuterForgeHorizon(THREE, tracker, envGroup, {
+        arenaR: arenaR,
+        skirtColor: cfg.skirtCol,
+        curbColor: cfg.curbCol,
+        lavaColor: variant === 'ch2_boss_arena' ? 0xff4500 : 0xea580c,
+        seed: cfg.seed + 300
+      });
+      variantUpdaters.push(function (t) { forgeHorizon.update(t); });
+    } else {
+      buildOuterForestHorizon(THREE, tracker, envGroup, {
+        arenaR: arenaR,
+        skirtColor: cfg.skirtCol,
+        curbColor: cfg.curbCol,
+        trunkColor: 0x25180f,
+        leafColor: cfg.leafTreeCol,
+        rockColor: cfg.curbCol,
+        seed: cfg.seed + 200
+      });
+    }
 
     var borderRing = new THREE.Mesh(
       new THREE.RingGeometry(arenaR - 0.22, arenaR + 0.06, 48),
@@ -4875,10 +7277,10 @@
       puddleColor: 0x13242b
     });
 
-    var variantUpdaters = [];
     var ambushReactive = null;
     var interactTarget = null;
     var interactRingGroup = null;
+    var lavaVentSlots = [];
 
     function addProximityInteractRing(x, z, colorHex, ringRad) {
       var grp = new THREE.Group();
@@ -4944,20 +7346,31 @@
         registerBoxObstacle(THREE, envGroup, obstacles, cpg, 'mc_pillar_' + cp, 'tall', 0);
       }
 
-      // Perimeter ruined low walls
+      // Perimeter ruined low walls (batched into 2 InstancedMeshes — saves 16 DrawCalls!)
+      var mcD = new THREE.Object3D();
+      var mcWallsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), stoneMat, 6);
+      mcWallsInst.castShadow = true; mcWallsInst.receiveShadow = true;
+      var mcCapsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mossMat, 6);
       for (var w1 = 0; w1 < 6; w1++) {
         var wa1 = (w1 / 6) * Math.PI * 2 + 0.42;
         var wh = 1.25 + (w1 % 2) * 0.75;
-        var wall = new THREE.Mesh(new THREE.BoxGeometry(3.1, wh, 0.65), stoneMat);
-        wall.position.set(Math.cos(wa1) * (arenaR - 0.1), wh * 0.5, Math.sin(wa1) * (arenaR - 0.1));
-        wall.rotation.y = -wa1 + Math.PI * 0.5;
-        wall.castShadow = true;
-        var mCap = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.20, 0.72), mossMat);
-        mCap.position.set(wall.position.x, wh + 0.05, wall.position.z);
-        mCap.rotation.y = wall.rotation.y;
-        envGroup.add(wall, mCap);
-        registerBoxObstacle(THREE, envGroup, obstacles, wall, 'mc_wall_' + w1, wh >= 1.6 ? 'tall' : 'low', 0);
+        var wx1 = Math.cos(wa1) * (arenaR - 0.1), wz1 = Math.sin(wa1) * (arenaR - 0.1);
+        var wry1 = -wa1 + Math.PI * 0.5;
+        mcD.position.set(wx1, wh * 0.5, wz1); mcD.rotation.set(0, wry1, 0); mcD.scale.set(3.1, wh, 0.65); mcD.updateMatrix();
+        mcWallsInst.setMatrixAt(w1, mcD.matrix);
+        mcD.position.set(wx1, wh + 0.05, wz1); mcD.scale.set(3.2, 0.20, 0.72); mcD.updateMatrix();
+        mcCapsInst.setMatrixAt(w1, mcD.matrix);
+        var w1Hx = Math.abs(Math.cos(wry1)) * 1.55 + Math.abs(Math.sin(wry1)) * 0.34;
+        var w1Hz = Math.abs(Math.sin(wry1)) * 1.55 + Math.abs(Math.cos(wry1)) * 0.34;
+        obstacles.push({
+          id: 'mc_wall_' + w1, shape: 'box', cover: wh >= 1.6 ? 'tall' : 'low',
+          minX: wx1 - w1Hx, maxX: wx1 + w1Hx, minY: 0, maxY: wh, minZ: wz1 - w1Hz, maxZ: wz1 + w1Hz,
+          cx: wx1, cz: wz1, halfX: w1Hx, halfZ: w1Hz
+        });
       }
+      mcWallsInst.instanceMatrix.needsUpdate = true;
+      mcCapsInst.instanceMatrix.needsUpdate = true;
+      envGroup.add(mcWallsInst, mcCapsInst);
       // Low mossy boulders
       var bCoords = [[3.8, -4.6], [-5.2, 4.4]];
       for (var mb = 0; mb < bCoords.length; mb++) {
@@ -4985,25 +7398,40 @@
         registerCylinderObstacle(THREE, envGroup, obstacles, colIn, 'sp_inner_col_' + si2, 'tall', 0.72, spIn[si2][2]);
       }
 
+      var spD = new THREE.Object3D();
+      var spColsInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.54, 0.68, 1.0, 8), stoneMat, 8);
+      spColsInst.castShadow = true; spColsInst.receiveShadow = true;
+      var spStelesInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.60, 2.05, 0.42), stoneMat, 4);
+      spStelesInst.castShadow = true;
+      var spRunesInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 1.35, 0.46), steleRuneMat, 4);
+      var stIdx = 0;
       for (var sp = 0; sp < 8; sp++) {
         var spa = (sp / 8) * Math.PI * 2 + 0.2;
         var sx = Math.cos(spa) * (arenaR + 0.45);
         var sz = Math.sin(spa) * (arenaR + 0.45);
-        var col = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.68, 3.2 + (sp % 3) * 0.9, 8), stoneMat);
-        col.position.set(sx, 1.6, sz);
-        if (sp === 1 || sp === 5) { col.rotation.z = 0.45; col.position.y = 1.1; }
-        col.castShadow = true;
-        envGroup.add(col);
+        var colH = 3.2 + (sp % 3) * 0.9;
+        spD.position.set(sx, (sp === 1 || sp === 5) ? 1.1 : 1.6, sz);
+        spD.rotation.set(0, 0, (sp === 1 || sp === 5) ? 0.45 : 0);
+        spD.scale.set(1, colH, 1);
+        spD.updateMatrix();
+        spColsInst.setMatrixAt(sp, spD.matrix);
         if (sp % 2 === 0) {
-          var stele = new THREE.Mesh(new THREE.BoxGeometry(0.60, 2.05, 0.42), stoneMat);
-          stele.position.set(Math.cos(spa) * (arenaR - 1.1), 1.02, Math.sin(spa) * (arenaR - 1.1));
-          stele.rotation.y = -spa; stele.castShadow = true;
-          var rStrip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.35, 0.46), steleRuneMat);
-          rStrip.position.copy(stele.position); rStrip.rotation.y = stele.rotation.y;
-          envGroup.add(stele, rStrip);
-          registerBoxObstacle(THREE, envGroup, obstacles, stele, 'sp_stele_' + sp, 'tall', 0);
+          var stx = Math.cos(spa) * (arenaR - 1.1), stz = Math.sin(spa) * (arenaR - 1.1);
+          spD.position.set(stx, 1.02, stz); spD.rotation.set(0, -spa, 0); spD.scale.set(1, 1, 1); spD.updateMatrix();
+          spStelesInst.setMatrixAt(stIdx, spD.matrix);
+          spRunesInst.setMatrixAt(stIdx, spD.matrix);
+          stIdx += 1;
+          obstacles.push({
+            id: 'sp_stele_' + sp, shape: 'box', cover: 'tall',
+            minX: stx - 0.36, maxX: stx + 0.36, minY: 0, maxY: 2.05, minZ: stz - 0.36, maxZ: stz + 0.36,
+            cx: stx, cz: stz, halfX: 0.36, halfZ: 0.36
+          });
         }
       }
+      spColsInst.instanceMatrix.needsUpdate = true;
+      spStelesInst.instanceMatrix.needsUpdate = true;
+      spRunesInst.instanceMatrix.needsUpdate = true;
+      envGroup.add(spColsInst, spStelesInst, spRunesInst);
       var archGeo = new THREE.TorusGeometry(2.8, 0.26, 6, 14, Math.PI);
       for (var av = 0; av < 2; av++) {
         var ax = av === 0 ? -9.6 : 9.6;
@@ -5032,58 +7460,66 @@
       envGroup.add(outerAltarRing, innerAltarRing);
       addGroundDecal(THREE, tracker, envGroup, 0, 0, 4.6, 'soft_halo', 0x0ea5e9, 0.24, 0.018);
 
-      // 4 Tall Solid Corner Spirit-Fire Brazier Pillars (block both movement & horizontal arrows!)
+      // 4 Tall Solid Corner Spirit-Fire Brazier Pillars (batched stands/bowls/halos into 3 InstancedMeshes — saves 15 DrawCalls!)
       var brazierFlames = [];
       var cyanFlameMat = new THREE.MeshBasicMaterial({ color: 0x38d9ff, transparent: true, opacity: 0.92 });
       var cyanCoreMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
       var haloTex = getRadialGlowTex(THREE, 'soft_halo', tracker);
+      var bzBowlMat = new THREE.MeshStandardMaterial({ color: 0x2b3342, metalness: 0.7, roughness: 0.38 });
+      var bzHaloMat = new THREE.MeshBasicMaterial({ map: haloTex, color: 0x38d9ff, transparent: true, opacity: 0.42, depthWrite: false });
+      var bzStandInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.66, 0.82, 1.55, 8), stoneMat, 4);
+      bzStandInst.castShadow = true; bzStandInst.receiveShadow = true;
+      var bzBowlInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.78, 0.44, 0.36, 8), bzBowlMat, 4);
+      var bzHaloInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(3.2, 3.2), bzHaloMat, 4);
+      var bzD = new THREE.Object3D();
       var brazierCoords = [[-6.4, -5.0], [6.4, -5.0], [-6.4, 5.0], [6.4, 5.0]];
       for (var bz = 0; bz < brazierCoords.length; bz++) {
         var bx = brazierCoords[bz][0];
         var bzPos = brazierCoords[bz][1];
-        var bGroup = new THREE.Group();
-        bGroup.position.set(bx, 0, bzPos);
-        var stand = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.82, 1.55, 8), stoneMat);
-        stand.position.y = 0.77; stand.castShadow = true;
-        var bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.44, 0.36, 8), new THREE.MeshStandardMaterial({ color: 0x2b3342, metalness: 0.7, roughness: 0.38 }));
-        bowl.position.y = 1.65;
+        bzD.position.set(bx, 0.77, bzPos); bzD.rotation.set(0, 0, 0); bzD.scale.set(1, 1, 1); bzD.updateMatrix(); bzStandInst.setMatrixAt(bz, bzD.matrix);
+        bzD.position.set(bx, 1.65, bzPos); bzD.updateMatrix(); bzBowlInst.setMatrixAt(bz, bzD.matrix);
+        bzD.position.set(bx, 0.03, bzPos); bzD.rotation.set(-Math.PI * 0.5, 0, 0); bzD.updateMatrix(); bzHaloInst.setMatrixAt(bz, bzD.matrix);
         var flOut = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.25, 6), cyanFlameMat);
-        flOut.position.y = 2.32;
+        flOut.position.set(bx, 2.32, bzPos);
         var flIn = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.78, 5), cyanCoreMat);
-        flIn.position.y = 2.18;
-        bGroup.add(stand, bowl, flOut, flIn);
-        envGroup.add(bGroup);
-        registerCylinderObstacle(THREE, envGroup, obstacles, stand, 'sa_brazier_' + bz, 'tall', 0.84, 2.6);
-
-        var halo = new THREE.Mesh(
-          new THREE.PlaneGeometry(3.2, 3.2),
-          new THREE.MeshBasicMaterial({ map: haloTex, color: 0x38d9ff, transparent: true, opacity: 0.42, depthWrite: false })
-        );
-        halo.rotation.x = -Math.PI * 0.5;
-        halo.position.set(bx, 0.03, bzPos);
-        envGroup.add(halo);
+        flIn.position.set(bx, 2.18, bzPos);
+        envGroup.add(flOut, flIn);
+        obstacles.push({ id: 'sa_brazier_' + bz, shape: 'circle', cover: 'tall', cx: bx, cz: bzPos, r: 0.84, maxY: 2.6 });
         brazierFlames.push({ out: flOut, inn: flIn, phase: bz * 1.4 });
       }
+      bzStandInst.instanceMatrix.needsUpdate = true;
+      bzBowlInst.instanceMatrix.needsUpdate = true;
+      bzHaloInst.instanceMatrix.needsUpdate = true;
+      envGroup.add(bzStandInst, bzBowlInst, bzHaloInst);
 
       var rustMat = new THREE.MeshStandardMaterial({ color: 0x5c473e, metalness: 0.62, roughness: 0.58 });
+      var saD = new THREE.Object3D();
+      var oldArmorInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), rustMat, 10);
       for (var ar = 0; ar < 5; ar++) {
         var ara = ar * 1.25 + 0.5;
         var ax2 = Math.cos(ara) * 8.6, az2 = Math.sin(ara) * 8.6;
-        var oldShield = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.10, 0.88), rustMat);
-        oldShield.position.set(ax2, 0.06, az2); oldShield.rotation.set(0.12, ara, 0.08);
-        var oldSword = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.15, 0.05), rustMat);
-        oldSword.position.set(ax2 + 0.4, 0.45, az2 - 0.3); oldSword.rotation.set(0.25, ara, -0.35);
-        envGroup.add(oldShield, oldSword);
+        saD.position.set(ax2, 0.06, az2); saD.rotation.set(0.12, ara, 0.08); saD.scale.set(0.72, 0.10, 0.88); saD.updateMatrix();
+        oldArmorInst.setMatrixAt(ar * 2, saD.matrix);
+        saD.position.set(ax2 + 0.4, 0.45, az2 - 0.3); saD.rotation.set(0.25, ara, -0.35); saD.scale.set(0.12, 1.15, 0.05); saD.updateMatrix();
+        oldArmorInst.setMatrixAt(ar * 2 + 1, saD.matrix);
       }
-
+      oldArmorInst.instanceMatrix.needsUpdate = true;
+      var saOuterColsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.0, 3.8, 1.0), stoneMat, 8);
+      saOuterColsInst.castShadow = true; saOuterColsInst.receiveShadow = true;
       for (var ap = 0; ap < 8; ap++) {
         var apa = (ap / 8) * Math.PI * 2 + 0.39;
-        var apCol = new THREE.Mesh(new THREE.BoxGeometry(1.0, 3.8, 1.0), stoneMat);
-        apCol.position.set(Math.cos(apa) * (arenaR + 0.45), 1.9, Math.sin(apa) * (arenaR + 0.45));
-        apCol.rotation.y = apa; apCol.castShadow = true;
-        envGroup.add(apCol);
-        registerBoxObstacle(THREE, envGroup, obstacles, apCol, 'sa_outer_col_' + ap, 'tall', 0);
+        var apx = Math.cos(apa) * (arenaR + 0.45), apz = Math.sin(apa) * (arenaR + 0.45);
+        saD.position.set(apx, 1.9, apz);
+        saD.rotation.set(0, apa, 0); saD.scale.set(1, 1, 1); saD.updateMatrix();
+        saOuterColsInst.setMatrixAt(ap, saD.matrix);
+        obstacles.push({
+          id: 'sa_outer_col_' + ap, shape: 'box', cover: 'tall',
+          minX: apx - 0.58, maxX: apx + 0.58, minY: 0, maxY: 3.8, minZ: apz - 0.58, maxZ: apz + 0.58,
+          cx: apx, cz: apz, halfX: 0.58, halfZ: 0.58
+        });
       }
+      saOuterColsInst.instanceMatrix.needsUpdate = true;
+      envGroup.add(oldArmorInst, saOuterColsInst);
 
       variantUpdaters.push(function (t) {
         outerAltarRing.rotation.z = t * 0.35;
@@ -5305,6 +7741,819 @@
         registerBoxObstacle(THREE, envGroup, obstacles, shelterWall, 'camp_windbreak_' + (sw + 1), 'tall', 0);
       }
       variantUpdaters.push(function (t, stepDt) { campFire.update(stepDt); });
+    } else if (isCh2) {
+      // ==================== PHASE 4A.2 CHAPTER 2 "MOLTEN FORGE" STRONG METALLIC PBR, BATCHED IRONWORK & 6 DIFFERENTIATED TRAPS ====================
+      var forgeIronMat = new THREE.MeshStandardMaterial({ color: 0x343a48, roughness: 0.28, metalness: 0.88, envMapIntensity: 1.35 });
+      var forgeSteelMat = new THREE.MeshStandardMaterial({ color: 0x9aa6ba, roughness: 0.22, metalness: 0.92, envMapIntensity: 1.45 });
+      var forgeChainMat = new THREE.MeshStandardMaterial({ color: 0x2d333d, roughness: 0.28, metalness: 0.90, envMapIntensity: 1.25 });
+      var forgeCageMat = new THREE.MeshStandardMaterial({ color: 0x4c5668, roughness: 0.25, metalness: 0.90, envMapIntensity: 1.35 });
+      var forgeGoldMat2 = new THREE.MeshStandardMaterial({ color: 0xd4a448, roughness: 0.24, metalness: 0.88, envMapIntensity: 1.35 });
+      var forgeMagmaMat = new THREE.MeshBasicMaterial({ color: 0xff6b1a });
+      var forgeEmberGlowMat = new THREE.MeshBasicMaterial({ color: 0xffb74d });
+      var sceneFeatureTags = {
+        floorTexKey: cfg.floorTex,
+        hasStrongMetallicPbr: true,
+        hasCh2Shadows: true,
+        hasContactAO: true,
+        hasDarkGunmetalChains: true,
+        chainsClearCenter: true
+      };
+
+      // InstancedMesh batching queues (keeps real-combat Ch2 DrawCalls <= 230 & Boss <= 260 EVEN with real shadows on!)
+      var _batchDummy = new THREE.Object3D();
+      var _chainUp = new THREE.Vector3(0, 1, 0);
+      var _chainTan = new THREE.Vector3();
+      var _chainQBase = new THREE.Quaternion();
+      var _chainQRoll = new THREE.Quaternion();
+      var _pillarSpecs = [];
+      var _anvilSpecs = [];
+      var _ironBarXforms = [];
+      var _steelChainMatrices = [];
+      var _anchorRingXforms = [];
+      var _contactAoSpecs = [];
+      var _rivetXforms = [];
+      var _brassPipeXforms = [];
+
+      function pushXform(arr, x, y, z, rx, ry, rz, sx, sy, sz) {
+        arr.push([x, y, z, rx || 0, ry || 0, rz || 0, sx === undefined ? 1 : sx, sy === undefined ? 1 : sy, sz === undefined ? 1 : sz]);
+      }
+      function addContactAO(x, z, r) {
+        _contactAoSpecs.push([x, z, r || 1.35]);
+      }
+      function buildInstancedFromXforms(geo, mat, arr, castShad) {
+        if (!arr || !arr.length) return null;
+        var im = new THREE.InstancedMesh(geo, mat, arr.length);
+        im.castShadow = !!castShad;
+        im.receiveShadow = true;
+        for (var ii = 0; ii < arr.length; ii++) {
+          var t = arr[ii];
+          _batchDummy.position.set(t[0], t[1], t[2]);
+          _batchDummy.rotation.set(t[3], t[4], t[5]);
+          _batchDummy.scale.set(t[6], t[7], t[8]);
+          _batchDummy.updateMatrix();
+          im.setMatrixAt(ii, _batchDummy.matrix);
+        }
+        im.instanceMatrix.needsUpdate = true;
+        envGroup.add(im);
+        return im;
+      }
+      // Phase 4A.3: Dark-Gunmetal Slender Oval 90-deg Interlocking Catenary Chain w/ Forged End Anchor Rings!
+      function addChainSegment(x1, y1, z1, x2, y2, z2) {
+        var dxC = x2 - x1, dyC = y2 - y1, dzC = z2 - z1;
+        var dist3 = Math.sqrt(dxC * dxC + dyC * dyC + dzC * dzC);
+        if (dist3 < 0.3) return;
+        var sagAmp = Math.min(0.68, dist3 * 0.11);
+        var n = Math.max(6, Math.min(44, Math.round(dist3 / 0.175)));
+        pushXform(_anchorRingXforms, x1, y1, z1, 0, Math.atan2(dxC, dzC), 0, 1, 1, 1);
+        pushXform(_anchorRingXforms, x2, y2, z2, 0, Math.atan2(dxC, dzC), 0, 1, 1, 1);
+        for (var ci = 0; ci < n; ci++) {
+          var f = (ci + 0.5) / n;
+          var df = 0.5 / n;
+          var f0 = Math.max(0, f - df);
+          var f1 = Math.min(1, f + df);
+          var cx = x1 + dxC * f;
+          var cy = y1 + dyC * f - Math.sin(f * Math.PI) * sagAmp;
+          var cz = z1 + dzC * f;
+          var y0 = y1 + dyC * f0 - Math.sin(f0 * Math.PI) * sagAmp;
+          var y1p = y1 + dyC * f1 - Math.sin(f1 * Math.PI) * sagAmp;
+          _chainTan.set(dxC * (f1 - f0), y1p - y0, dzC * (f1 - f0)).normalize();
+          _chainQBase.setFromUnitVectors(_chainUp, _chainTan);
+          _chainQRoll.setFromAxisAngle(_chainUp, (ci % 2 === 0) ? 0 : (Math.PI * 0.5));
+          _chainQBase.multiply(_chainQRoll);
+          var m4 = new THREE.Matrix4();
+          m4.compose(new THREE.Vector3(cx, cy, cz), _chainQBase, new THREE.Vector3(0.62, 1.38, 0.72));
+          _steelChainMatrices.push(m4);
+        }
+      }
+
+      function addGiantAnvil(ax, az, rotY, idTag, withHotIngot) {
+        _anvilSpecs.push({ x: ax, z: az, rotY: rotY || 0, withHotIngot: !!withHotIngot });
+        addContactAO(ax, az, 1.55);
+        var halfW = 1.15;
+        var halfD = 0.55;
+        obstacles.push({
+          id: idTag,
+          kind: 'box',
+          heightClass: 'low',
+          cx: ax,
+          cz: az,
+          hx: halfW,
+          hz: halfD,
+          rotY: rotY || 0,
+          cos: Math.cos(-(rotY || 0)),
+          sin: Math.sin(-(rotY || 0)),
+          topY: 1.05
+        });
+        return null;
+      }
+
+      function addCastIronPillar(px, pz, h, idTag) {
+        _pillarSpecs.push({ x: px, z: pz, h: h || 3.4 });
+        addContactAO(px, pz, 1.65);
+        obstacles.push({
+          id: idTag,
+          kind: 'box',
+          heightClass: 'tall',
+          cx: px,
+          cz: pz,
+          hx: 0.72,
+          hz: 0.72,
+          rotY: 0,
+          cos: 1,
+          sin: 0,
+          topY: (h || 3.4) + 0.35
+        });
+        return null;
+      }
+
+      if (variant === 'ch2_obsidian_hall') {
+        // Ch2-1 黑曜鑄廳: Open central arena + outer perimeter & 4 corner cast-iron flame fissure traps!
+        sceneFeatureTags.roomTrapType = 'fissure_vent';
+        var hallLight = new THREE.PointLight(0xff8c3a, 2.9, 22, 1.45);
+        hallLight.position.set(0, 4.2, -1.5);
+        envGroup.add(hallLight);
+        addCastIronPillar(-5.0, -2.0, 3.3, 'ch2_oh_pil_0');
+        addCastIronPillar(5.0, 1.6, 3.3, 'ch2_oh_pil_1');
+        addGiantAnvil(4.2, -4.2, -0.35, 'ch2_oh_anvil_0', true);
+        addGiantAnvil(-4.6, 3.6, 0.42, 'ch2_oh_anvil_1', true);
+        addChainSegment(-5.0, 3.2, -2.0, -8.8, 2.4, -5.6, 6);
+        addChainSegment(5.0, 3.2, 1.6, 8.8, 2.4, 4.8, 6);
+        var hbCoords = [[-8.6, -5.8], [8.6, -5.8], [-8.6, 4.8], [8.6, 4.8]];
+        for (var hb = 0; hb < hbCoords.length; hb++) {
+          pushXform(_brassPipeXforms, hbCoords[hb][0], 1.1, hbCoords[hb][1], 0, 0, 0, 1.0, 0.62, 1.0);
+          pushXform(_rivetXforms, hbCoords[hb][0], 2.25, hbCoords[hb][1], 0, 0, 0, 2.6, 1.6, 2.6);
+        }
+        // Traps STRICTLY along outer perimeter & 4 corners (central combat arena wide open!)
+        lavaVentSlots.push(
+          { x: -6.4, z: -4.4, r: 2.2, trapType: 'fissure_vent' },
+          { x: 6.4, z: -4.4, r: 2.2, trapType: 'fissure_vent' },
+          { x: -6.4, z: 4.2, r: 2.2, trapType: 'fissure_vent' },
+          { x: 6.4, z: 4.2, r: 2.2, trapType: 'fissure_vent' }
+        );
+      } else if (variant === 'ch2_magma_canal') {
+        // Ch2-2 熔流運河: Strong Cold-Steel Riveted Bridge + 3D Interlaced Iron Cage Grates & Hanging Chains over Left/Right Magma Canals + Side-Canal Surges (Center Bridge SAFE!)
+        sceneFeatureTags.hasMagmaCanalGrate = true;
+        sceneFeatureTags.hasHeavyIronwork = true;
+        sceneFeatureTags.roomTrapType = 'canal_surge';
+        var canalLight = new THREE.PointLight(0xff6b1a, 3.3, 24, 1.38);
+        canalLight.position.set(0, 3.8, 0);
+        envGroup.add(canalLight);
+        var riverXs = [-6.8, 6.8];
+        var riverGlowMats = [];
+        for (var rvC = 0; rvC < riverXs.length; rvC++) {
+          var rxC = riverXs[rvC];
+          var glowStripMat = new THREE.MeshBasicMaterial({ color: 0xff6b1a, transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false });
+          var glowStrip = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 21.0), glowStripMat);
+          glowStrip.rotation.x = -Math.PI * 0.5;
+          glowStrip.position.set(rxC, 0.014, 0);
+          envGroup.add(glowStrip);
+          riverGlowMats.push(glowStripMat);
+          // 3D Heavy Steel Curb Girders & Longitudinal Iron Cage Bars (all batched!)
+          pushXform(_ironBarXforms, rxC - 2.25, 0.10, 0, 0, 0, 0, 0.34, 0.20, 20.4);
+          pushXform(_ironBarXforms, rxC + 2.25, 0.10, 0, 0, 0, 0, 0.34, 0.20, 20.4);
+          for (var lb = -1; lb <= 1; lb++) {
+            pushXform(_ironBarXforms, rxC + lb * 1.12, 0.045, 0, 0, 0, 0, 0.11, 0.08, 19.6);
+          }
+          // Transverse 3D forged iron cage crossbars + giant rivets along bridge edges!
+          for (var tb = -8; tb <= 8; tb += 2) {
+            pushXform(_ironBarXforms, rxC, 0.055, tb * 1.15, 0, 0, 0, 4.45, 0.08, 0.13);
+            pushXform(_rivetXforms, rxC < 0 ? -4.45 : 4.45, 0.20, tb * 1.15, 0, 0, 0, 1.35, 1.0, 1.35);
+          }
+          // Outer perimeter iron-cage stanchion posts & dark-gunmetal catenary guard chains (NEVER crowding central bridge!)
+          var outerEdge = rxC < 0 ? -9.15 : 9.15;
+          for (var cpz = -6; cpz <= 6; cpz += 4) {
+            pushXform(_ironBarXforms, outerEdge, 0.72, cpz, 0, 0, 0, 0.20, 1.44, 0.20);
+          }
+          addChainSegment(outerEdge, 1.24, -6, outerEdge, 1.24, -2);
+          addChainSegment(outerEdge, 1.24, -2, outerEdge, 1.24, 2);
+          addChainSegment(outerEdge, 1.24, 2, outerEdge, 1.24, 6);
+        }
+        // Center bridge heavy steel cross-ribs
+        for (var brZ = -7; brZ <= 7; brZ += 3.5) {
+          pushXform(_ironBarXforms, 0, 0.032, brZ, 0, 0, 0, 8.6, 0.05, 0.18);
+        }
+        addCastIronPillar(-6.2, -4.8, 3.4, 'ch2_mc_pil_0');
+        addCastIronPillar(6.2, -4.8, 3.4, 'ch2_mc_pil_1');
+        addCastIronPillar(-6.2, 4.4, 3.1, 'ch2_mc_pil_2');
+        addGiantAnvil(0, -2.0, 0, 'ch2_mc_anvil_0', true);
+        // Side-canal magma surges ONLY on left/right iron-cage rivers (central steel bridge stays safe!)
+        lavaVentSlots.push(
+          { x: -6.4, z: -2.4, r: 2.35, trapType: 'canal_surge' },
+          { x: 6.4, z: -2.4, r: 2.35, trapType: 'canal_surge' },
+          { x: -6.4, z: 2.6, r: 2.35, trapType: 'canal_surge' },
+          { x: 6.4, z: 2.6, r: 2.35, trapType: 'canal_surge' }
+        );
+        variantUpdaters.push(function (t) {
+          for (var riG = 0; riG < riverGlowMats.length; riG++) {
+            riverGlowMats[riG].opacity = 0.40 + Math.sin(t * 3.4 + riG) * 0.14;
+          }
+        });
+      } else if (variant === 'ch2_anvil_yard') {
+        // Ch2-3 巨砧試煉場: 4 Forged Anvils + Anvil-Side Forging Shockwave Relief Vents!
+        sceneFeatureTags.roomTrapType = 'anvil_shock';
+        var yardLight = new THREE.PointLight(0xffa726, 2.9, 22, 1.45);
+        yardLight.position.set(1.0, 4.4, -1.0);
+        envGroup.add(yardLight);
+        addGiantAnvil(-4.6, -3.4, 0.25, 'ch2_ay_anvil_0', true);
+        addGiantAnvil(4.6, -3.4, -0.25, 'ch2_ay_anvil_1', true);
+        addGiantAnvil(-4.6, 2.6, -0.3, 'ch2_ay_anvil_2', true);
+        addGiantAnvil(4.6, 2.6, 0.3, 'ch2_ay_anvil_3', true);
+        addCastIronPillar(0, -5.2, 3.5, 'ch2_ay_pil_0');
+        addChainSegment(0, 3.5, -5.2, -6.2, 2.2, -9.2);
+        addChainSegment(0, 3.5, -5.2, 6.2, 2.2, -9.2);
+        // Shockwave relief traps beside the giant anvils!
+        lavaVentSlots.push(
+          { x: -4.6, z: -1.2, r: 2.55, trapType: 'anvil_shock' },
+          { x: 4.6, z: -1.2, r: 2.55, trapType: 'anvil_shock' },
+          { x: -4.6, z: 4.6, r: 2.55, trapType: 'anvil_shock' },
+          { x: 4.6, z: 4.6, r: 2.55, trapType: 'anvil_shock' }
+        );
+      } else if (variant === 'ch2_steam_gallery') {
+        // Ch2-4 蒸氣管廊: Cold Riveted Steel Deck + Thick Brass Pipelines + Steel Cage Guards + Linear High-Pressure White Steam Jet Traps!
+        sceneFeatureTags.hasSteamPipes = true;
+        sceneFeatureTags.hasLinearSteamTrap = true;
+        sceneFeatureTags.roomTrapType = 'steam_jet';
+        var steamLight = new THREE.PointLight(0x93c5fd, 2.8, 22, 1.38);
+        steamLight.position.set(0, 4.4, -0.6);
+        envGroup.add(steamLight);
+        var sgCols = [[-6.2, -4.6], [6.2, -4.6], [-6.2, 4.0], [6.2, 4.0]];
+        for (var sgi = 0; sgi < sgCols.length; sgi++) {
+          addCastIronPillar(sgCols[sgi][0], sgCols[sgi][1], 3.6, 'ch2_sg_pil_' + sgi);
+          var pipeX = sgCols[sgi][0] + (sgCols[sgi][0] < 0 ? 0.78 : -0.78);
+          pushXform(_brassPipeXforms, pipeX, 1.9, sgCols[sgi][1], 0, 0, 0, 1.0, 1.0, 1.0);
+        }
+        pushXform(_brassPipeXforms, -7.2, 3.15, -0.3, Math.PI * 0.5, 0, 0, 1.12, 2.35, 1.12);
+        pushXform(_brassPipeXforms, 7.2, 3.15, -0.3, Math.PI * 0.5, 0, 0, 1.12, 2.35, 1.12);
+        for (var sgR = -5; sgR <= 5; sgR += 2.5) {
+          pushXform(_ironBarXforms, -7.45, 0.95, sgR, 0, 0, 0, 0.16, 1.9, 0.16);
+          pushXform(_ironBarXforms, 7.45, 0.95, sgR, 0, 0, 0, 0.16, 1.9, 0.16);
+          pushXform(_rivetXforms, -5.2, 0.05, sgR, 0, 0, 0, 1.4, 0.8, 1.4);
+          pushXform(_rivetXforms, 5.2, 0.05, sgR, 0, 0, 0, 1.4, 0.8, 1.4);
+        }
+        addChainSegment(-6.2, 3.2, -4.6, 6.2, 3.2, -4.6, 10);
+
+        var steamTex = getSoftVfxTexture(THREE, 'vfx_heat_smoke', tracker);
+        var steamWisps = [];
+        var steamOrigins = [[-7.0, -1.6], [7.0, 1.2], [-6.8, 3.8]];
+        for (var swi = 0; swi < steamOrigins.length; swi++) {
+          var sMat = new THREE.SpriteMaterial({ map: steamTex, color: 0xe2e8f0, transparent: true, opacity: 0.30, depthWrite: false });
+          var sSpr = new THREE.Sprite(sMat);
+          sSpr.position.set(steamOrigins[swi][0], 1.8, steamOrigins[swi][1]);
+          sSpr.scale.set(2.0, 2.0, 1);
+          sSpr.userData = { phase: swi * 0.33 };
+          envGroup.add(sSpr);
+          steamWisps.push(sSpr);
+        }
+        variantUpdaters.push(function (t) {
+          for (var wi = 0; wi < steamWisps.length; wi++) {
+            var sp = steamWisps[wi];
+            var pcyc = (t * 0.42 + sp.userData.phase) % 1.0;
+            sp.position.y = 1.4 + pcyc * 2.4;
+            sp.scale.set(1.5 + pcyc * 1.2, 1.5 + pcyc * 1.2, 1);
+            sp.material.opacity = Math.sin(pcyc * Math.PI) * 0.32;
+          }
+        });
+        addGiantAnvil(0, -1.2, 0, 'ch2_sg_anvil_0', false);
+        // 4 Wall-mounted LINEAR RECTANGULAR HIGH-PRESSURE WHITE STEAM JETS firing horizontally across the gallery!
+        lavaVentSlots.push(
+          { x: -7.5, z: -3.2, trapType: 'steam_jet', shape: 'rect', length: 9.6, width: 2.2, facing: Math.PI * 0.5, syncGroup: 0 },
+          { x: 7.5, z: -0.4, trapType: 'steam_jet', shape: 'rect', length: 9.6, width: 2.2, facing: -Math.PI * 0.5, syncGroup: 1 },
+          { x: -7.5, z: 2.4, trapType: 'steam_jet', shape: 'rect', length: 9.6, width: 2.2, facing: Math.PI * 0.5, syncGroup: 0 },
+          { x: 7.5, z: 5.0, trapType: 'steam_jet', shape: 'rect', length: 9.6, width: 2.2, facing: -Math.PI * 0.5, syncGroup: 1 }
+        );
+      } else if (variant === 'ch2_foundry_core') {
+        // Ch2-5 爐心精煉台: Giant Central Industrial Steel-Cage Blast Smelter + Counter-Rotating Cooling Gear Rings + Alternating '+' / '×' Radial Molten Channels!
+        sceneFeatureTags.centralCoreModelKey = 'ch2_industrial_steel_cage_smelter';
+        sceneFeatureTags.hasRadialChannelTrap = true;
+        sceneFeatureTags.roomTrapType = 'radial_channel';
+        var coreLight = new THREE.PointLight(0xff5722, 3.6, 25, 1.35);
+        coreLight.position.set(0, 3.8, 0);
+        envGroup.add(coreLight);
+
+        // === CENTRAL INDUSTRIAL STEEL-CAGE BLAST SMELTER (1:1 circular tall collider r=2.60!) ===
+        var smelterGrp = new THREE.Group();
+        smelterGrp.name = 'ch2_industrial_steel_cage_smelter';
+        var hearthBase = new THREE.Mesh(new THREE.CylinderGeometry(2.38, 2.62, 0.62, 8), forgeIronMat);
+        hearthBase.position.y = 0.31; hearthBase.castShadow = true; hearthBase.receiveShadow = true;
+        var hearthRim = new THREE.Mesh(new THREE.TorusGeometry(2.42, 0.14, 6, 8), forgeSteelMat);
+        hearthRim.rotation.x = Math.PI * 0.5; hearthRim.position.y = 0.62;
+        var sunkenPool = new THREE.Mesh(
+          new THREE.CircleGeometry(2.10, 16),
+          new THREE.MeshBasicMaterial({ color: 0xff5722, side: THREE.DoubleSide })
+        );
+        sunkenPool.rotation.x = -Math.PI * 0.5; sunkenPool.position.y = 0.64;
+        var furnaceOrbMat = new THREE.MeshStandardMaterial({
+          color: 0xff9800, emissive: 0xff4500, emissiveIntensity: 1.65, roughness: 0.18, metalness: 0.25
+        });
+        var furnaceOrb = new THREE.Mesh(new THREE.IcosahedronGeometry(1.08, 1), furnaceOrbMat);
+        furnaceOrb.position.y = 2.15;
+        // 8 Thick curved dark-steel containment cage ribs batched into 1 InstancedMesh!
+        var ribGeo = new THREE.BoxGeometry(0.24, 3.15, 0.34);
+        var cageRibs = new THREE.InstancedMesh(ribGeo, forgeCageMat, 8);
+        cageRibs.castShadow = true;
+        for (var cri = 0; cri < 8; cri++) {
+          var cra = (cri / 8) * Math.PI * 2;
+          _batchDummy.position.set(Math.cos(cra) * 2.12, 2.08, Math.sin(cra) * 2.12);
+          _batchDummy.rotation.set(0, -cra, 0);
+          _batchDummy.scale.set(1, 1, 1);
+          _batchDummy.updateMatrix();
+          cageRibs.setMatrixAt(cri, _batchDummy.matrix);
+        }
+        cageRibs.instanceMatrix.needsUpdate = true;
+        var topHoop = new THREE.Mesh(new THREE.TorusGeometry(2.05, 0.18, 6, 16), forgeSteelMat);
+        topHoop.rotation.x = Math.PI * 0.5; topHoop.position.y = 3.58;
+        var midHoop = new THREE.Mesh(new THREE.TorusGeometry(2.18, 0.13, 6, 16), forgeGoldMat2);
+        midHoop.rotation.x = Math.PI * 0.5; midHoop.position.y = 2.05;
+        smelterGrp.add(hearthBase, hearthRim, sunkenPool, furnaceOrb, cageRibs, topHoop, midHoop);
+
+        // Dual Counter-Rotating Heavy Cold-Steel Cooling Gear Rings (each ring + 12 teeth batched into 1 InstancedMesh!)
+        var gearRingUpper = new THREE.Group();
+        gearRingUpper.position.y = 2.88;
+        var gRimU = new THREE.Mesh(new THREE.TorusGeometry(2.48, 0.11, 6, 20), forgeSteelMat);
+        gRimU.rotation.x = Math.PI * 0.5;
+        var gToothGeo = new THREE.BoxGeometry(0.32, 0.20, 0.42);
+        var gTeethU = new THREE.InstancedMesh(gToothGeo, forgeSteelMat, 12);
+        for (var gt = 0; gt < 12; gt++) {
+          var gta = (gt / 12) * Math.PI * 2;
+          _batchDummy.position.set(Math.cos(gta) * 2.66, 0, Math.sin(gta) * 2.66);
+          _batchDummy.rotation.set(0, -gta, 0);
+          _batchDummy.scale.set(1, 1, 1);
+          _batchDummy.updateMatrix();
+          gTeethU.setMatrixAt(gt, _batchDummy.matrix);
+        }
+        gTeethU.instanceMatrix.needsUpdate = true;
+        gearRingUpper.add(gRimU, gTeethU);
+
+        var gearRingLower = new THREE.Group();
+        gearRingLower.position.y = 1.24;
+        var gRimL = new THREE.Mesh(new THREE.TorusGeometry(2.54, 0.12, 6, 20), forgeGoldMat2);
+        gRimL.rotation.x = Math.PI * 0.5;
+        var gTeethL = new THREE.InstancedMesh(gToothGeo, forgeCageMat, 12);
+        for (var gt2 = 0; gt2 < 12; gt2++) {
+          var gta2 = (gt2 / 12) * Math.PI * 2 + 0.13;
+          _batchDummy.position.set(Math.cos(gta2) * 2.72, 0, Math.sin(gta2) * 2.72);
+          _batchDummy.rotation.set(0, -gta2, 0);
+          _batchDummy.scale.set(1, 1, 1);
+          _batchDummy.updateMatrix();
+          gTeethL.setMatrixAt(gt2, _batchDummy.matrix);
+        }
+        gTeethL.instanceMatrix.needsUpdate = true;
+        gearRingLower.add(gRimL, gTeethL);
+        smelterGrp.add(gearRingUpper, gearRingLower);
+        envGroup.add(smelterGrp);
+
+        addCastIronPillar(-7.2, -5.2, 3.8, 'ch2_fc_pil_0');
+        addCastIronPillar(7.2, -5.2, 3.8, 'ch2_fc_pil_1');
+        addCastIronPillar(-7.2, 5.2, 3.8, 'ch2_fc_pil_2');
+        addCastIronPillar(7.2, 5.2, 3.8, 'ch2_fc_pil_3');
+        addContactAO(0, 0, 3.4);
+        addChainSegment(-1.9, 3.65, -1.9, -7.0, 4.05, -5.0);
+        addChainSegment(1.9, 3.65, -1.9, 7.0, 4.05, -5.0);
+        addChainSegment(-1.9, 3.65, 1.9, -7.0, 4.05, 5.0);
+        addChainSegment(1.9, 3.65, 1.9, 7.0, 4.05, 5.0);
+
+        obstacles.push({
+          id: 'ch2_fc_central_smelter',
+          kind: 'cylinder',
+          heightClass: 'tall',
+          cx: 0,
+          cz: 0,
+          r: 2.60,
+          topY: 4.0
+        });
+
+        // 8 Alternating Radial Molten Slag Pulse Channels: Group 0 = '+' cardinal, Group 1 = '×' diagonal!
+        // Batch all 16 recessed steel rails & 8 glowing slag trough beds into 2 InstancedMeshes (saves 16 DrawCalls!)
+        var rcBedMat = new THREE.MeshBasicMaterial({ color: 0x9a2c12, transparent: true, opacity: 0.34, side: THREE.DoubleSide, depthWrite: false });
+        var rcBedInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.62, 8.4), rcBedMat, 8);
+        for (var rci = 0; rci < 8; rci++) {
+          var rcAng = (rci / 8) * Math.PI * 2;
+          var isDiag = (rci % 2 === 1);
+          var rcSin = Math.sin(rcAng), rcCos = Math.cos(rcAng);
+          var rcMidD = 2.55 + 4.2;
+          pushXform(_ironBarXforms, rcSin * rcMidD + rcCos * 0.92, 0.04, rcCos * rcMidD - rcSin * 0.92, 0, rcAng, 0, 0.14, 0.08, 8.4);
+          pushXform(_ironBarXforms, rcSin * rcMidD - rcCos * 0.92, 0.04, rcCos * rcMidD + rcSin * 0.92, 0, rcAng, 0, 0.14, 0.08, 8.4);
+          _batchDummy.position.set(rcSin * rcMidD, 0.026, rcCos * rcMidD);
+          _batchDummy.rotation.set(-Math.PI * 0.5, 0, -rcAng);
+          _batchDummy.scale.set(1, 1, 1);
+          _batchDummy.updateMatrix();
+          rcBedInst.setMatrixAt(rci, _batchDummy.matrix);
+          lavaVentSlots.push({
+            x: rcSin * 2.55,
+            z: rcCos * 2.55,
+            trapType: 'radial_channel',
+            shape: 'rect',
+            length: 8.4,
+            width: 1.85,
+            facing: rcAng,
+            syncGroup: isDiag ? 1 : 0
+          });
+        }
+        rcBedInst.instanceMatrix.needsUpdate = true;
+        envGroup.add(rcBedInst);
+        variantUpdaters.push(function (t) {
+          gearRingUpper.rotation.y = t * 0.55;
+          gearRingLower.rotation.y = -t * 0.42;
+          furnaceOrb.rotation.y = t * 0.7;
+          furnaceOrb.position.y = 2.15 + Math.sin(t * 3.0) * 0.14;
+          var pSc = 0.96 + Math.sin(t * 4.2) * 0.06;
+          furnaceOrb.scale.set(pSc, pSc, pSc);
+        });
+      } else if (variant === 'ch2_forge_merchant') {
+        // 1. 鍛造行商營位: Armored Forge Merchant Wagon Stall (sloped corrugated iron awning w/ brass rivets & warm hanging lanterns, miniature weapons rack, glowing bellows forge, crimson-gold mat!)
+        sceneFeatureTags.hasArmoredWagonRoof = true;
+        var fShopLight = new THREE.PointLight(0xffb74d, 4.4, 22, 1.35);
+        fShopLight.position.set(0, 3.2, -1.8);
+        envGroup.add(fShopLight);
+        addGroundDecal(THREE, tracker, envGroup, 0, -1.8, 5.4, 'soft_halo', 0xff9800, 0.28, 0.018);
+
+        // Deep crimson-gold forged floor mat (replacing pink flat slab!)
+        var matTrim = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.03, 2.25), forgeGoldMat2);
+        matTrim.position.set(0, 0.022, -0.75); matTrim.receiveShadow = true;
+        var matCenter = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.04, 1.98), new THREE.MeshStandardMaterial({ color: 0x5c1116, roughness: 0.90 }));
+        matCenter.position.set(0, 0.028, -0.75); matCenter.receiveShadow = true;
+        envGroup.add(matTrim, matCenter);
+
+        var cartGrp = new THREE.Group();
+        cartGrp.name = 'armored_merchant_wagon';
+        cartGrp.position.set(0, 0, -3.5);
+        var chassis = new THREE.Mesh(new THREE.BoxGeometry(4.8, 1.15, 1.85), forgeIronMat);
+        chassis.position.set(0, 0.78, 0.25); chassis.castShadow = true;
+        var counterTop = new THREE.Mesh(new THREE.BoxGeometry(4.95, 0.16, 1.05), forgeGoldMat2);
+        counterTop.position.set(0, 1.36, 0.95); counterTop.castShadow = true;
+        var backArmor = new THREE.Mesh(new THREE.BoxGeometry(4.7, 2.25, 0.28), forgeSteelMat);
+        backArmor.position.set(0, 1.85, -0.58); backArmor.castShadow = true;
+        // 4 Riveted corner canopy support posts
+        var wPostGeo = new THREE.CylinderGeometry(0.09, 0.11, 2.95, 6);
+        var wPostPts = [[-2.25, -0.55], [2.25, -0.55], [-2.25, 1.15], [2.25, 1.15]];
+        for (var wp = 0; wp < wPostPts.length; wp++) {
+          var wP = new THREE.Mesh(wPostGeo, forgeSteelMat);
+          wP.position.set(wPostPts[wp][0], 1.65, wPostPts[wp][1]);
+          cartGrp.add(wP);
+        }
+        // Sloped corrugated armored iron awning roof w/ brass rivets!
+        var roofRibMatA = new THREE.MeshStandardMaterial({ color: 0x3b414c, roughness: 0.48, metalness: 0.74 });
+        var roofRibMatB = new THREE.MeshStandardMaterial({ color: 0x2a2e36, roughness: 0.56, metalness: 0.68 });
+        for (var rrM = 0; rrM < 7; rrM++) {
+          var ribM = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.14, 2.55), rrM % 2 === 0 ? roofRibMatA : roofRibMatB);
+          ribM.position.set(-2.28 + rrM * 0.76, 3.16, 0.35);
+          ribM.rotation.x = 0.26; ribM.castShadow = true;
+          cartGrp.add(ribM);
+        }
+        var roofFrontTrim = new THREE.Mesh(new THREE.BoxGeometry(5.38, 0.18, 0.18), forgeGoldMat2);
+        roofFrontTrim.position.set(0, 2.86, 1.56);
+        cartGrp.add(roofFrontTrim);
+        // Dangling warm glowing lanterns under front eaves
+        var lantGlowMat = new THREE.MeshBasicMaterial({ color: 0xffe082 });
+        var lXs = [-1.8, 0, 1.8];
+        for (var li = 0; li < lXs.length; li++) {
+          var lChain = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.42, 5), forgeIronMat);
+          lChain.position.set(lXs[li], 2.62, 1.48);
+          var lBulb = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), lantGlowMat);
+          lBulb.position.set(lXs[li], 2.34, 1.48);
+          cartGrp.add(lChain, lBulb);
+        }
+        // Heavy iron-spoked armored wheels on left & right sides
+        var wWheelL = new THREE.Mesh(new THREE.TorusGeometry(0.76, 0.12, 6, 12), forgeSteelMat);
+        wWheelL.position.set(-2.55, 0.76, 0.20); wWheelL.rotation.y = Math.PI * 0.5;
+        var wWheelR = new THREE.Mesh(new THREE.TorusGeometry(0.76, 0.12, 6, 12), forgeSteelMat);
+        wWheelR.position.set(2.55, 0.76, 0.20); wWheelR.rotation.y = Math.PI * 0.5;
+        cartGrp.add(chassis, counterTop, backArmor, wWheelL, wWheelR);
+        envGroup.add(cartGrp);
+        registerBoxObstacle(THREE, envGroup, obstacles, cartGrp, 'ch2_shop_cart', 'tall', 0.04);
+
+        // Right-side Miniature Weapons Display Rack (Sword + Shield + Axe silhouettes!)
+        var fRack = new THREE.Group();
+        fRack.position.set(4.5, 0, -1.6); fRack.rotation.y = -0.48;
+        var frLegL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.75, 0.46), forgeIronMat); frLegL.position.set(-1.05, 0.88, 0);
+        var frLegR = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.75, 0.46), forgeIronMat); frLegR.position.set(1.05, 0.88, 0);
+        var frBar = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.14, 0.16), forgeGoldMat2); frBar.position.y = 1.48;
+        var miniSword = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.38, 0.05), forgeSteelMat); miniSword.position.set(-0.62, 1.05, 0.10);
+        var miniShield = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.78, 0.10), forgeIronMat); miniShield.position.set(0.0, 1.02, 0.12);
+        var miniShieldTrim = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.12, 0.12), forgeGoldMat2); miniShieldTrim.position.set(0.0, 1.02, 0.12);
+        var miniAxeH = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.28, 6), forgeIronMat); miniAxeH.position.set(0.64, 1.02, 0.10);
+        var miniAxeB = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.34, 0.06), forgeSteelMat); miniAxeB.position.set(0.76, 1.42, 0.10);
+        fRack.add(frLegL, frLegR, frBar, miniSword, miniShield, miniShieldTrim, miniAxeH, miniAxeB);
+        envGroup.add(fRack);
+        registerBoxObstacle(THREE, envGroup, obstacles, fRack, 'ch2_shop_rack', 'low', 0.04);
+
+        // Left-side Glowing Red-Coal Bellows Forge Stove!
+        var coalForge = new THREE.Group();
+        coalForge.position.set(-4.4, 0, -2.0); coalForge.rotation.y = 0.42;
+        var cfBase = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.94, 0.95, 8), forgeIronMat); cfBase.position.y = 0.48; cfBase.castShadow = true;
+        var cfCoal = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.64, 0.14, 8), forgeMagmaMat); cfCoal.position.y = 0.98;
+        var cfHood = new THREE.Mesh(new THREE.ConeGeometry(0.82, 1.15, 6), forgeSteelMat); cfHood.position.y = 2.05;
+        coalForge.add(cfBase, cfCoal, cfHood);
+        envGroup.add(coalForge);
+        registerCylinderObstacle(THREE, envGroup, obstacles, coalForge, 'ch2_shop_coalforge', 'low', 0.96, 1.2);
+
+        interactTarget = { kind: 'shop', x: 0, z: -0.65, radius: (NS.config && NS.config.INTERACT_SHOP_RANGE) || 2.8, label: '🛒 逛商店 [F]' };
+        addProximityInteractRing(0, -0.65, 0xffd54f, 1.22);
+      } else if (variant === 'ch2_ember_camp') {
+        // 2. 淬火冷泉站 (Option A Cool-vs-Hot Contrast): ZERO wooden campfire! Octagonal forged-iron basin filled w/ shimmering cerulean quenching cold spring water + cool rising mist + side mini warm forge + weapon cooling rack!
+        sceneFeatureTags.hasColdSpringPool = true;
+        var springCoolLight = new THREE.PointLight(0x38bdf8, 4.4, 22, 1.32);
+        springCoolLight.position.set(0, 2.8, -1.6);
+        envGroup.add(springCoolLight);
+
+        var basinGrp = new THREE.Group();
+        basinGrp.name = 'quenching_cold_spring';
+        basinGrp.position.set(0, 0, -1.6);
+        var octWall = new THREE.Mesh(new THREE.TorusGeometry(1.95, 0.34, 6, 8), forgeIronMat);
+        octWall.rotation.x = Math.PI * 0.5; octWall.position.y = 0.28; octWall.castShadow = true;
+        var octTrim = new THREE.Mesh(new THREE.TorusGeometry(1.95, 0.10, 6, 8), forgeGoldMat2);
+        octTrim.rotation.x = Math.PI * 0.5; octTrim.position.y = 0.56;
+        var coldWaterMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.82, side: THREE.DoubleSide });
+        var coldWater = new THREE.Mesh(new THREE.CircleGeometry(1.86, 8), coldWaterMat);
+        coldWater.rotation.x = -Math.PI * 0.5; coldWater.position.y = 0.32;
+        var rippleA = new THREE.Mesh(
+          new THREE.RingGeometry(0.65, 0.78, 24),
+          new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false })
+        );
+        rippleA.rotation.x = -Math.PI * 0.5; rippleA.position.y = 0.35;
+        var rippleB = new THREE.Mesh(
+          new THREE.RingGeometry(1.18, 1.28, 24),
+          new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.58, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false })
+        );
+        rippleB.rotation.x = -Math.PI * 0.5; rippleB.position.y = 0.36;
+        // Central quenching spout pillar pouring cool water into the basin
+        var spoutBase = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.38, 1.35, 8), forgeSteelMat);
+        spoutBase.position.y = 0.72;
+        var spoutGlow = new THREE.Mesh(new THREE.OctahedronGeometry(0.26, 0), new THREE.MeshBasicMaterial({ color: 0xbae6fd }));
+        spoutGlow.position.y = 1.56;
+        basinGrp.add(octWall, octTrim, coldWater, rippleA, rippleB, spoutBase, spoutGlow);
+        envGroup.add(basinGrp);
+        addGroundDecal(THREE, tracker, envGroup, 0, -1.6, 4.8, 'soft_halo', 0x38bdf8, 0.34, 0.02);
+        registerCylinderObstacle(THREE, envGroup, obstacles, basinGrp, 'ch2_cold_spring_basin', 'low', 2.28, 0.78);
+
+        // Cool white water mist sprites drifting gently upward from cold spring!
+        var mistTex = getSoftVfxTexture(THREE, 'vfx_heat_smoke', tracker);
+        var coolMists = [];
+        for (var cm = 0; cm < 5; cm++) {
+          var mSpr = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: mistTex, color: 0xe0f2fe, transparent: true, opacity: 0.36, blending: THREE.AdditiveBlending, depthWrite: false
+          }));
+          var cma = (cm / 5) * Math.PI * 2;
+          mSpr.position.set(Math.cos(cma) * 0.85, 0.7 + cm * 0.25, -1.6 + Math.sin(cma) * 0.85);
+          mSpr.scale.set(1.5, 1.5, 1);
+          mSpr.userData = { bx: mSpr.position.x, bz: mSpr.position.z, phase: cm * 0.21 };
+          envGroup.add(mSpr);
+          coolMists.push(mSpr);
+        }
+
+        // Flanking compact warm forge stove (left) & weapon cooling rack (right)
+        var miniStove = new THREE.Group();
+        miniStove.position.set(-4.2, 0, -2.6);
+        var msPot = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.70, 0.82, 8), forgeIronMat); msPot.position.y = 0.41;
+        var msCoal = new THREE.Mesh(new THREE.CircleGeometry(0.50, 8), forgeMagmaMat); msCoal.rotation.x = -Math.PI * 0.5; msCoal.position.y = 0.84;
+        miniStove.add(msPot, msCoal);
+        envGroup.add(miniStove);
+        registerCylinderObstacle(THREE, envGroup, obstacles, miniStove, 'ch2_camp_ministove', 'low', 0.74, 0.90);
+
+        var coolRack = new THREE.Group();
+        coolRack.position.set(4.2, 0, -2.5); coolRack.rotation.y = -0.38;
+        var crBar = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.12, 0.14), forgeSteelMat); crBar.position.y = 1.25;
+        var crL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.45, 0.38), forgeIronMat); crL.position.set(-0.9, 0.72, 0);
+        var crR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.45, 0.38), forgeIronMat); crR.position.set(0.9, 0.72, 0);
+        var crB1 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.25, 0.05), forgeSteelMat); crB1.position.set(-0.4, 0.95, 0.08);
+        var crB2 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.25, 0.05), forgeSteelMat); crB2.position.set(0.4, 0.95, 0.08);
+        coolRack.add(crBar, crL, crR, crB1, crB2);
+        envGroup.add(coolRack);
+        registerBoxObstacle(THREE, envGroup, obstacles, coolRack, 'ch2_camp_coolrack', 'low', 0.04);
+
+        addCastIronPillar(-5.4, -5.6, 2.8, 'ch2_camp_wall_l');
+        addCastIronPillar(5.4, -5.6, 2.8, 'ch2_camp_wall_r');
+
+        interactTarget = { kind: 'camp', x: 0, z: 1.35, radius: (NS.config && NS.config.INTERACT_CAMP_RANGE) || 2.8, label: '💧 冷泉休整 [F]' };
+        addProximityInteractRing(0, 1.35, 0x38bdf8, 1.18);
+        variantUpdaters.push(function (t) {
+          var rp1 = 0.82 + ((t * 0.65) % 1.0) * 0.65;
+          rippleA.scale.set(rp1, rp1, 1);
+          rippleA.material.opacity = (1 - ((t * 0.65) % 1.0)) * 0.72;
+          var rp2 = 0.68 + (((t * 0.65 + 0.5) % 1.0)) * 0.65;
+          rippleB.scale.set(rp2, rp2, 1);
+          rippleB.material.opacity = (1 - (((t * 0.65 + 0.5) % 1.0))) * 0.65;
+          spoutGlow.rotation.y = t * 1.8;
+          for (var mi2 = 0; mi2 < coolMists.length; mi2++) {
+            var ms = coolMists[mi2];
+            var mc = (t * 0.36 + ms.userData.phase) % 1.0;
+            ms.position.y = 0.55 + mc * 1.85;
+            ms.material.opacity = Math.sin(mc * Math.PI) * 0.34;
+          }
+        });
+      } else if (variant === 'ch2_forge_event') {
+        // 3. 鍛造秘碑: 3-Tier Carved Obsidian Forge God Altar + Molten-Gold Crack Monolith + Spinning Levitating Forged-Iron Rune Halo + Twin Tall Torches!
+        sceneFeatureTags.hasLevitatingRuneHalo = true;
+        var steleLight = new THREE.PointLight(0xff8c1a, 3.6, 22, 1.35);
+        steleLight.position.set(0, 3.4, -1.6);
+        envGroup.add(steleLight);
+
+        var altarGrp = new THREE.Group();
+        altarGrp.name = 'three_tier_forge_altar';
+        altarGrp.position.set(0, 0, -1.6);
+        // 3 Stepped carved obsidian stone tiers w/ gold trim
+        var stepSizes = [[4.8, 0.26], [3.6, 0.28], [2.4, 0.30]];
+        var curStepY = 0;
+        for (var stI = 0; stI < stepSizes.length; stI++) {
+          var sRad = stepSizes[stI][0] * 0.5;
+          var sH = stepSizes[stI][1];
+          var tierMesh = new THREE.Mesh(new THREE.CylinderGeometry(sRad * 0.96, sRad, sH, 8), forgeIronMat);
+          tierMesh.position.y = curStepY + sH * 0.5; tierMesh.castShadow = true; tierMesh.receiveShadow = true;
+          var tierRim = new THREE.Mesh(new THREE.TorusGeometry(sRad * 0.97, 0.045, 5, 8), forgeGoldMat2);
+          tierRim.rotation.x = Math.PI * 0.5; tierRim.position.y = curStepY + sH;
+          altarGrp.add(tierMesh, tierRim);
+          curStepY += sH;
+        }
+        // Beveled obsidian monolith stele with glowing molten-gold rune cracks
+        var fStele = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.88, 3.4, 6), forgeIronMat);
+        fStele.position.y = curStepY + 1.65; fStele.castShadow = true;
+        var fRuneMat = new THREE.MeshBasicMaterial({ color: 0xffb74d });
+        var fRuneV = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.35, 1.48), fRuneMat);
+        fRuneV.position.y = curStepY + 1.65;
+        var fRuneH = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.18, 1.36), fRuneMat);
+        fRuneH.position.y = curStepY + 2.15;
+        // Slowly rotating Levitating Forged-Iron Rune Halo Ring crowning the stele!
+        var runeHaloGrp = new THREE.Group();
+        runeHaloGrp.name = 'levitating_rune_halo';
+        runeHaloGrp.position.y = curStepY + 4.05;
+        var haloOuter = new THREE.Mesh(new THREE.TorusGeometry(0.92, 0.085, 6, 16), forgeGoldMat2);
+        var haloInner = new THREE.Mesh(new THREE.TorusGeometry(0.66, 0.045, 6, 16), fRuneMat);
+        haloInner.rotation.x = Math.PI * 0.35;
+        var haloGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), fRuneMat);
+        runeHaloGrp.add(haloOuter, haloInner, haloGem);
+        altarGrp.add(fStele, fRuneV, fRuneH, runeHaloGrp);
+        envGroup.add(altarGrp);
+
+        // Twin symmetric tall wrought-iron braziers/torches flanking the altar
+        var torchXs = [-3.6, 3.6];
+        var torchFlames = [];
+        for (var ti2 = 0; ti2 < torchXs.length; ti2++) {
+          var tPole = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.16, 2.9, 6), forgeIronMat);
+          tPole.position.set(torchXs[ti2], 1.45, -1.6); tPole.castShadow = true;
+          var tCup = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.18, 0.36, 8), forgeGoldMat2);
+          tCup.position.set(torchXs[ti2], 2.95, -1.6);
+          var tFl = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: getSoftVfxTexture(THREE, 'vfx_flame_wisp', tracker), color: 0xff8c1a, transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false
+          }));
+          tFl.position.set(torchXs[ti2], 3.45, -1.6); tFl.scale.set(1.15, 1.55, 1);
+          envGroup.add(tPole, tCup, tFl);
+          torchFlames.push(tFl);
+        }
+
+        registerCylinderObstacle(THREE, envGroup, obstacles, altarGrp, 'ch2_ev_altar_base', 'low', 2.45, 0.85);
+        registerBoxObstacle(THREE, envGroup, obstacles, fStele, 'ch2_ev_stele', 'tall', 0.04);
+
+        interactTarget = { kind: 'event', x: 0, z: 2.15, radius: (NS.config && NS.config.INTERACT_EVENT_RANGE) || 3.0, label: '🗿 調查古碑 [F]' };
+        addProximityInteractRing(0, 2.15, 0xffab40, 1.18);
+
+        ambushReactive = {
+          active: false,
+          apply: function (isAmbush) {
+            this.active = !!isAmbush;
+            var hex = isAmbush ? 0xff1744 : 0xff8c1a;
+            steleLight.color.setHex(hex);
+            steleLight.intensity = isAmbush ? 4.6 : 3.6;
+            fRuneMat.color.setHex(isAmbush ? 0xff5252 : 0xffb74d);
+            borderRing.material.color.setHex(hex);
+          }
+        };
+        variantUpdaters.push(function (t) {
+          runeHaloGrp.rotation.y = t * (ambushReactive.active ? 3.8 : 1.15);
+          haloInner.rotation.z = -t * 1.7;
+          runeHaloGrp.position.y = curStepY + 4.05 + Math.sin(t * 2.4) * 0.14;
+          for (var fi2 = 0; fi2 < torchFlames.length; fi2++) {
+            var scF = 1.0 + Math.sin(t * 12 + fi2 * 1.9) * 0.12;
+            torchFlames[fi2].scale.set(1.15 * scF, 1.55 * scF, 1);
+          }
+        });
+      } else {
+        // ch2_boss_arena: 熔核鍛造大殿 (Wide Octagonal Bronze-Inlaid Obsidian Hall, 4 Reinforced Forge Pillars, 2 Sculpted Core Pedestals, 4 Cast-Iron Lava Vents!)
+        var bossLight2 = new THREE.PointLight(0xff5722, 3.8, 25, 1.32);
+        bossLight2.position.set(0, 4.8, -3.2);
+        envGroup.add(bossLight2);
+
+        addCastIronPillar(-7.2, -5.2, 3.8, 'ch2_boss_pil_0');
+        addCastIronPillar(7.2, -5.2, 3.8, 'ch2_boss_pil_1');
+        addCastIronPillar(-7.2, 4.8, 3.6, 'ch2_boss_pil_2');
+        addCastIronPillar(7.2, 4.8, 3.6, 'ch2_boss_pil_3');
+
+        // 2 Sculpted High-Pressure Furnace Core Pedestals at x=+-7.8, z=-1.2
+        var pedXs = [-7.8, 7.8];
+        for (var pd = 0; pd < pedXs.length; pd++) {
+          var pedBase = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.42, 0.28, 8), forgeIronMat);
+          pedBase.position.set(pedXs[pd], 0.14, -1.2);
+          var pedCollar = new THREE.Mesh(new THREE.TorusGeometry(1.14, 0.08, 6, 8), forgeGoldMat2);
+          pedCollar.rotation.x = Math.PI * 0.5; pedCollar.position.set(pedXs[pd], 0.28, -1.2);
+          var pedCoreGlow = new THREE.Mesh(
+            new THREE.CircleGeometry(0.86, 8),
+            new THREE.MeshBasicMaterial({ color: 0xff5722, transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthWrite: false })
+          );
+          pedCoreGlow.rotation.x = -Math.PI * 0.5; pedCoreGlow.position.set(pedXs[pd], 0.29, -1.2);
+          envGroup.add(pedBase, pedCollar, pedCoreGlow);
+        }
+
+        addGroundDecal(THREE, tracker, envGroup, 0, -4.4, 5.2, 'soft_halo', 0xff5722, 0.26, 0.022);
+        sceneFeatureTags.hasBronzeGearFloor = true;
+        sceneFeatureTags.roomTrapType = 'boss_flank_vent';
+        addContactAO(-7.8, -1.2, 1.75);
+        addContactAO(7.8, -1.2, 1.75);
+        // Perimeter-anchored dark-gunmetal catenary chains ONLY along outer walls (NEVER crossing left/right Plasma Pylon walkways!)
+        addChainSegment(-7.2, 3.65, -5.2, -10.8, 2.35, -7.4);
+        addChainSegment(7.2, 3.65, -5.2, 10.8, 2.35, -7.4);
+        addChainSegment(-7.2, 3.45, 4.8, -10.6, 2.25, 7.2);
+        addChainSegment(7.2, 3.45, 4.8, 10.6, 2.25, 7.2);
+
+        // Exhaust vents positioned on outer front/rear flanks (leaving dead center AND left/right plasma pylon pedestals completely clear!)
+        lavaVentSlots.push(
+          { x: -4.8, z: -4.4, r: 2.10, trapType: 'fissure_vent' },
+          { x: 4.8, z: -4.4, r: 2.10, trapType: 'fissure_vent' },
+          { x: -4.8, z: 5.0, r: 2.10, trapType: 'fissure_vent' },
+          { x: 4.8, z: 5.0, r: 2.10, trapType: 'fissure_vent' }
+        );
+        variantUpdaters.push(function (t) {
+          bossLight2.intensity = 3.5 + Math.sin(t * 4.5) * 0.6;
+        });
+      }
+
+      // === FLUSH ALL CH2 BATCHED INSTANCED MESHES (Keeps EVERY Ch2 room + Boss <= 220 DrawCalls!) ===
+      if (_pillarSpecs.length > 0) {
+        var plX = [], shX = [], bdX = [], slX = [], cpX = [];
+        for (var piF = 0; piF < _pillarSpecs.length; piF++) {
+          var ps = _pillarSpecs[piF];
+          pushXform(plX, ps.x, 0.20, ps.z, 0, 0, 0, 1, 1, 1);
+          pushXform(shX, ps.x, ps.h * 0.5 + 0.18, ps.z, 0, 0, 0, 1, ps.h, 1);
+          pushXform(bdX, ps.x, 1.15, ps.z, Math.PI * 0.5, 0, 0, 1, 1, 1);
+          pushXform(bdX, ps.x, ps.h - 0.35, ps.z, Math.PI * 0.5, 0, 0, 1, 1, 1);
+          pushXform(slX, ps.x, ps.h * 0.54, ps.z, 0, 0, 0, 1, 1, 1);
+          pushXform(cpX, ps.x, ps.h + 0.24, ps.z, 0, 0, 0, 1, 1, 1);
+        }
+        buildInstancedFromXforms(new THREE.BoxGeometry(1.42, 0.40, 1.42), forgeIronMat, plX, false);
+        buildInstancedFromXforms(new THREE.CylinderGeometry(0.56, 0.64, 1.0, 8), forgeIronMat, shX, true);
+        buildInstancedFromXforms(new THREE.TorusGeometry(0.62, 0.08, 5, 10), forgeGoldMat2, bdX, false);
+        buildInstancedFromXforms(new THREE.BoxGeometry(0.18, 0.95, 1.18), forgeMagmaMat, slX, false);
+        buildInstancedFromXforms(new THREE.BoxGeometry(1.38, 0.28, 1.38), forgeGoldMat2, cpX, false);
+      }
+      if (_anvilSpecs.length > 0) {
+        var abX = [], atX = [], ahX = [], trX = [], igX = [];
+        for (var aiF = 0; aiF < _anvilSpecs.length; aiF++) {
+          var av = _anvilSpecs[aiF];
+          var csA = Math.cos(av.rotY), snA = Math.sin(av.rotY);
+          pushXform(abX, av.x, 0.28, av.z, 0, av.rotY, 0, 1, 1, 1);
+          pushXform(atX, av.x, 0.84, av.z, 0, av.rotY, 0, 1, 1, 1);
+          pushXform(ahX, av.x + csA * 1.16, 0.84, av.z - snA * 1.16, 0, av.rotY, -Math.PI * 0.5, 1, 1, 1);
+          pushXform(trX, av.x, 0.68, av.z, 0, av.rotY, 0, 1, 1, 1);
+          if (av.withHotIngot) pushXform(igX, av.x, 1.07, av.z, 0, av.rotY + 0.22, 0, 1, 1, 1);
+        }
+        buildInstancedFromXforms(new THREE.BoxGeometry(1.52, 0.56, 0.94), forgeIronMat, abX, false);
+        buildInstancedFromXforms(new THREE.BoxGeometry(1.76, 0.34, 0.92), forgeSteelMat, atX, true);
+        buildInstancedFromXforms(new THREE.ConeGeometry(0.32, 0.82, 6), forgeSteelMat, ahX, false);
+        buildInstancedFromXforms(new THREE.BoxGeometry(1.80, 0.08, 0.96), forgeGoldMat2, trX, false);
+        if (igX.length > 0) buildInstancedFromXforms(new THREE.BoxGeometry(0.58, 0.14, 0.26), forgeMagmaMat, igX, false);
+      }
+      if (_ironBarXforms.length > 0) {
+        buildInstancedFromXforms(new THREE.BoxGeometry(1, 1, 1), forgeCageMat, _ironBarXforms, false);
+      }
+      if (_steelChainMatrices.length > 0) {
+        var ovalLinkGeo = new THREE.TorusGeometry(0.115, 0.032, 5, 10);
+        var imChain = new THREE.InstancedMesh(ovalLinkGeo, forgeChainMat, _steelChainMatrices.length);
+        for (var ciM = 0; ciM < _steelChainMatrices.length; ciM++) {
+          imChain.setMatrixAt(ciM, _steelChainMatrices[ciM]);
+        }
+        imChain.instanceMatrix.needsUpdate = true;
+        envGroup.add(imChain);
+      }
+      if (_anchorRingXforms.length > 0) {
+        buildInstancedFromXforms(new THREE.TorusGeometry(0.18, 0.055, 5, 8), forgeIronMat, _anchorRingXforms, false);
+      }
+      if (_contactAoSpecs.length > 0) {
+        var aoGeo = new THREE.CircleGeometry(1.0, 16);
+        aoGeo.rotateX(-Math.PI * 0.5);
+        var aoMat = new THREE.MeshBasicMaterial({
+          map: getSoftVfxTexture(THREE, 'vfx_soft_glow', tracker),
+          color: 0x050608,
+          transparent: true,
+          opacity: 0.56,
+          depthWrite: false
+        });
+        var imAo = new THREE.InstancedMesh(aoGeo, aoMat, _contactAoSpecs.length);
+        for (var aoi = 0; aoi < _contactAoSpecs.length; aoi++) {
+          var as = _contactAoSpecs[aoi];
+          _batchDummy.position.set(as[0], 0.017, as[1]);
+          _batchDummy.rotation.set(0, 0, 0);
+          _batchDummy.scale.set(as[2], 1, as[2]);
+          _batchDummy.updateMatrix();
+          imAo.setMatrixAt(aoi, _batchDummy.matrix);
+        }
+        imAo.instanceMatrix.needsUpdate = true;
+        envGroup.add(imAo);
+      }
+      if (_rivetXforms.length > 0) {
+        buildInstancedFromXforms(new THREE.CylinderGeometry(0.11, 0.13, 0.10, 6), forgeSteelMat, _rivetXforms, false);
+      }
+      if (_brassPipeXforms.length > 0) {
+        buildInstancedFromXforms(new THREE.CylinderGeometry(0.20, 0.20, 3.8, 8), forgeGoldMat2, _brassPipeXforms, false);
+      }
+      envGroup.userData.sceneFeatureTags = sceneFeatureTags;
     } else {
       // 7. 古樹聖心圓壇 (Boss Sanctum): Earth dais w/ giant radiating 3D roots & emerald energy veins + perimeter gnarled root pillars!
       var sanctumLight = new THREE.PointLight(0x34f57a, 3.4, 23, 1.35);
@@ -5334,36 +8583,46 @@
         registerCylinderObstacle(THREE, envGroup, obstacles, rootTrunk, 'boss_root_wall_' + tr, 'tall', 1.15, 4.5);
       }
 
-      // 4 Tactical interior ancient gnarled root buttress pillars framing the outer boss sanctum
+      // 4 Tactical interior ancient gnarled root buttress pillars + 8 outer root knuckles & glowing veins (batched into 3 InstancedMeshes — saves 25 DrawCalls!)
+      var tsD = new THREE.Object3D();
       var buttressPos = [[-7.4, -4.8], [7.4, -4.8], [-7.4, 4.6], [7.4, 4.6]];
+      var buttressInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.55, 0.85, 3.2, 7), giantBarkMat, 4);
+      buttressInst.castShadow = true; buttressInst.receiveShadow = true;
       for (var bp = 0; bp < buttressPos.length; bp++) {
-        var bt = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.85, 3.2, 7), giantBarkMat);
-        bt.position.set(buttressPos[bp][0], 1.6, buttressPos[bp][1]);
-        bt.castShadow = true;
-        envGroup.add(bt);
-        registerCylinderObstacle(THREE, envGroup, obstacles, bt, 'boss_buttress_' + bp, 'tall', 0.82, 3.2);
+        tsD.position.set(buttressPos[bp][0], 1.6, buttressPos[bp][1]);
+        tsD.rotation.set(0, 0, 0); tsD.scale.set(1, 1, 1); tsD.updateMatrix();
+        buttressInst.setMatrixAt(bp, tsD.matrix);
+        obstacles.push({ id: 'boss_buttress_' + bp, shape: 'circle', cover: 'tall', cx: buttressPos[bp][0], cz: buttressPos[bp][1], r: 0.82, maxY: 3.2 });
       }
+      buttressInst.instanceMatrix.needsUpdate = true;
+      envGroup.add(buttressInst);
 
-      // Organic sculpted 3D outer root knuckles tapering cleanly into the sinuous 12-root PBR floor!
       var veinMat = new THREE.MeshBasicMaterial({ color: 0x34f57a, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false, fog: false });
+      var outerRootGeo = new THREE.ConeGeometry(0.46, 3.8, 6);
+      outerRootGeo.rotateX(-Math.PI * 0.44);
+      var outerRootsInst = new THREE.InstancedMesh(outerRootGeo, giantBarkMat, 8);
+      outerRootsInst.castShadow = true;
+      var veinDotGeo = new THREE.RingGeometry(0.32, 0.46, 12);
+      veinDotGeo.rotateX(-Math.PI * 0.5);
+      var veinDotsInst = new THREE.InstancedMesh(veinDotGeo, veinMat, 8);
       for (var rv = 0; rv < 8; rv++) {
         var rva = (rv / 8) * Math.PI * 2 + 0.19;
-        var spokeGrp = new THREE.Group();
-        spokeGrp.rotation.y = NS.utils.dirToYaw(Math.cos(rva), Math.sin(rva));
-
-        var outerRoot = new THREE.Mesh(new THREE.ConeGeometry(0.46, 3.8, 6), giantBarkMat);
-        outerRoot.rotation.x = -Math.PI * 0.44;
-        outerRoot.scale.set(1.15, 1.0, 0.48);
-        outerRoot.position.set(0, 0.24, arenaR - 1.3);
-        outerRoot.castShadow = true;
-
-        var veinDot = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.46, 12), veinMat);
-        veinDot.rotation.x = -Math.PI * 0.5;
-        veinDot.position.set(0, 0.036, arenaR - 3.6);
-
-        spokeGrp.add(outerRoot, veinDot);
-        envGroup.add(spokeGrp);
+        var rCos = Math.cos(rva), rSin = Math.sin(rva);
+        var rySpoke = NS.utils.dirToYaw(rCos, rSin);
+        tsD.position.set(rCos * (arenaR - 1.3), 0.24, rSin * (arenaR - 1.3));
+        tsD.rotation.set(0, rySpoke, 0);
+        tsD.scale.set(1.15, 1.0, 0.48);
+        tsD.updateMatrix();
+        outerRootsInst.setMatrixAt(rv, tsD.matrix);
+        tsD.position.set(rCos * (arenaR - 3.6), 0.036, rSin * (arenaR - 3.6));
+        tsD.rotation.set(0, rySpoke, 0);
+        tsD.scale.set(1, 1, 1);
+        tsD.updateMatrix();
+        veinDotsInst.setMatrixAt(rv, tsD.matrix);
       }
+      outerRootsInst.instanceMatrix.needsUpdate = true;
+      veinDotsInst.instanceMatrix.needsUpdate = true;
+      envGroup.add(outerRootsInst, veinDotsInst);
       var bossCircle = new THREE.Mesh(new THREE.RingGeometry(2.8, 3.15, 36), veinMat);
       bossCircle.rotation.x = -Math.PI * 0.5;
       bossCircle.position.set(0, 0.032, -4.2);
@@ -5376,9 +8635,10 @@
       });
     }
 
-    // High-Contrast Unlit Bright-Rimmed Bubbling Toxic Pools
+    // High-Contrast Unlit Bright-Rimmed Bubbling Toxic Pools (bubbles batched into 1 InstancedMesh!)
     var hazards = [];
     var poolBubbles = [];
+    var poolBubbleInst = null;
     if (cfg.pools > 0) {
       var poolPositions = [
         { x: -4.8, z: -2.2, r: 2.1 },
@@ -5405,65 +8665,290 @@
         poolRim.position.set(hp.x, 0.035, hp.z);
         envGroup.add(poolMesh, poolRim);
         for (var bk = 0; bk < 3; bk++) {
-          var bub = new THREE.Mesh(bubGeo, bubMat);
           var ba2 = bk * 2.1 + hIdx;
-          bub.position.set(hp.x + Math.cos(ba2) * (hp.r * 0.45), 0.08, hp.z + Math.sin(ba2) * (hp.r * 0.45));
-          bub.userData = { phase: bk * 1.4 + hIdx * 0.9 };
-          envGroup.add(bub);
-          poolBubbles.push(bub);
+          poolBubbles.push({
+            x: hp.x + Math.cos(ba2) * (hp.r * 0.45),
+            z: hp.z + Math.sin(ba2) * (hp.r * 0.45),
+            phase: bk * 1.4 + hIdx * 0.9
+          });
         }
         hazards.push({ type: 'slow_poison', x: hp.x, z: hp.z, radius: hp.r, slowFactor: 0.65, dps: 4 });
       }
+      if (poolBubbles.length > 0) {
+        poolBubbleInst = new THREE.InstancedMesh(bubGeo, bubMat, poolBubbles.length);
+        envGroup.add(poolBubbleInst);
+      }
     }
 
-    // Floating firefly / spirit dust motes
+    // Floating firefly / spirit dust motes (batched into 1 InstancedMesh to slash DrawCalls!)
     var motes = [];
     var moteGeo = tracker
       ? tracker.getSharedGeo('forestMote', function () { return new THREE.OctahedronGeometry(0.068, 0); })
       : new THREE.OctahedronGeometry(0.068, 0);
-    var moteCol = variant === 'ch1_spirit_altar' ? 0x38d9ff : (variant === 'ch1_ancient_spring' ? 0x7dd3fc : (variant === 'ch1_merchant_camp' || variant === 'ch1_shelter_fire' ? 0xffd54f : 0xd9f99d));
+    var moteCol = isCh2 ? 0xff8c3a : (variant === 'ch1_spirit_altar' ? 0x38d9ff : (variant === 'ch1_ancient_spring' ? 0x7dd3fc : (variant === 'ch1_merchant_camp' || variant === 'ch1_shelter_fire' ? 0xffd54f : 0xd9f99d)));
     var moteMat = new THREE.MeshBasicMaterial({ color: moteCol, transparent: true, opacity: 0.80 });
+    var moteInst = new THREE.InstancedMesh(moteGeo, moteMat, 14);
+    var moteDummy = new THREE.Object3D();
     for (var fm = 0; fm < 14; fm++) {
-      var mote = new THREE.Mesh(moteGeo, moteMat);
       var ma = (fm / 14) * Math.PI * 2;
       var mr = 3.5 + (fm % 4) * 2.2;
-      mote.position.set(Math.cos(ma) * mr, 1.2 + (fm % 3) * 0.9, Math.sin(ma) * mr);
-      mote.userData = { baseY: mote.position.y, phase: fm * 0.85 };
-      envGroup.add(mote);
-      motes.push(mote);
+      var mxM = Math.cos(ma) * mr;
+      var myM = 1.2 + (fm % 3) * 0.9;
+      var mzM = Math.sin(ma) * mr;
+      motes.push({ x: mxM, baseY: myM, z: mzM, phase: fm * 0.85 });
+      moteDummy.position.set(mxM, myM, mzM);
+      moteDummy.rotation.set(0, 0, 0);
+      moteDummy.scale.set(1, 1, 1);
+      moteDummy.updateMatrix();
+      moteInst.setMatrixAt(fm, moteDummy.matrix);
     }
+    moteInst.instanceMatrix.needsUpdate = true;
+    envGroup.add(moteInst);
 
-    // Dual-ring spinning archway portal (side pillars registered as tall obstacles; center archway open to walk into!)
+    // ==================== CHAPTER-SPECIFIC EXIT GATE BUILDER (Ch1 Mossy Arch / Ch2 Industrial Iron Portcullis / Ch3 Slot) ====================
+    var chapterIndex = isCh2 ? 1 : (chapterId === 'ch3_abyss' ? 2 : 0);
     var portalGroup = new THREE.Group();
     portalGroup.position.set(0, 0, -10.2);
-    var archL = new THREE.Mesh(new THREE.BoxGeometry(0.48, 3.3, 0.52), stoneMat);
-    archL.position.set(-1.38, 1.65, 0);
-    var archR = new THREE.Mesh(new THREE.BoxGeometry(0.48, 3.3, 0.52), stoneMat);
-    archR.position.set(1.38, 1.65, 0);
-    var lintel = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.48, 0.58), stoneMat);
-    lintel.position.set(0, 3.25, 0);
+    var portalType = isCh2 ? 'ch2_iron_portcullis' : 'ch1_moss_gate';
     var portalCore = new THREE.Group();
-    portalCore.position.set(0, 1.55, 0);
-    var pDisc = new THREE.Mesh(
-      new THREE.CircleGeometry(1.12, 24),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.78, side: THREE.DoubleSide })
-    );
-    var pRingOuter = new THREE.Mesh(
-      new THREE.RingGeometry(1.02, 1.24, 20),
-      new THREE.MeshBasicMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.94, side: THREE.DoubleSide })
-    );
-    portalCore.add(pDisc, pRingOuter);
-    portalCore.visible = false;
-    portalGroup.add(archL, archR, lintel, portalCore);
+    var pRingOuter = null;
+    var portcullisGrate = null;
+    var portcullisCurtainMatA = null;
+    var portcullisCurtainMatB = null;
+    var portcullisBrazierGlows = [];
+    var portalIsOpen = false;
+    var portalGateLift = 0; // 0 = locked flush down, 1 = fully lifted into lintel!
+    var archL = null;
+    var archR = null;
+
+    if (chapterIndex === 1) {
+      // Chapter 2 (Molten Forge): Industrial Heavy Forged-Iron Portcullis (Scheme A)
+      // Riveted dark-steel square pillars + trapezoidal chamfered lintel w/ brass gear relief + twin ember braziers + lifting iron grate + warm-gold molten portal curtain!
+      var pgSteelMat = new THREE.MeshStandardMaterial({ color: 0x262c36, roughness: 0.24, metalness: 0.90, envMapIntensity: 1.55 });
+      var pgDarkIronMat = new THREE.MeshStandardMaterial({ color: 0x1e232c, roughness: 0.28, metalness: 0.88, envMapIntensity: 1.40 });
+      var pgTrimSilverMat = new THREE.MeshStandardMaterial({ color: 0x9aa6ba, roughness: 0.20, metalness: 0.92, envMapIntensity: 1.65 });
+      var pgBrassMat = new THREE.MeshStandardMaterial({ color: 0xdca94a, roughness: 0.22, metalness: 0.88, envMapIntensity: 1.50 });
+      var pgEmberMat = new THREE.MeshStandardMaterial({ color: 0xff7022, emissive: 0xff4500, emissiveIntensity: 1.65, roughness: 0.18 });
+      var pgDummy = new THREE.Object3D();
+
+      // Batched Ch2 Industrial Iron Portcullis frame + stepped foot plinths, sill & crown hood (1 InstancedMesh — saves 12 DrawCalls per Ch2 room!)
+      var pgSteelFrameInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), pgSteelMat, 7);
+      pgSteelFrameInst.castShadow = true; pgSteelFrameInst.receiveShadow = true;
+      pgDummy.position.set(-1.48, 1.825, 0); pgDummy.rotation.set(0, 0, 0); pgDummy.scale.set(0.66, 3.65, 0.70); pgDummy.updateMatrix(); pgSteelFrameInst.setMatrixAt(0, pgDummy.matrix);
+      pgDummy.position.set(1.48, 1.825, 0); pgDummy.updateMatrix(); pgSteelFrameInst.setMatrixAt(1, pgDummy.matrix);
+      pgDummy.position.set(0, 3.55, 0); pgDummy.scale.set(4.06, 0.68, 0.78); pgDummy.updateMatrix(); pgSteelFrameInst.setMatrixAt(2, pgDummy.matrix);
+      pgDummy.position.set(-1.48, 0.17, 0); pgDummy.scale.set(0.92, 0.34, 0.92); pgDummy.updateMatrix(); pgSteelFrameInst.setMatrixAt(3, pgDummy.matrix);
+      pgDummy.position.set(1.48, 0.17, 0); pgDummy.updateMatrix(); pgSteelFrameInst.setMatrixAt(4, pgDummy.matrix);
+      pgDummy.position.set(0, 0.04, 0); pgDummy.scale.set(2.60, 0.08, 0.50); pgDummy.updateMatrix(); pgSteelFrameInst.setMatrixAt(5, pgDummy.matrix);
+      pgDummy.position.set(0, 4.02, 0); pgDummy.scale.set(3.32, 0.28, 0.66); pgDummy.updateMatrix(); pgSteelFrameInst.setMatrixAt(6, pgDummy.matrix);
+      pgSteelFrameInst.instanceMatrix.needsUpdate = true;
+      archL = new THREE.Object3D(); archL.position.set(-1.48, 1.825, 0);
+      archR = new THREE.Object3D(); archR.position.set(1.48, 1.825, 0);
+
+      // Central embedded bright-brass gear relief + 8 teeth + 12 structural rivets (batched into gearRim + 1 brass InstancedMesh!)
+      var gearRim = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.062, 6, 12), pgBrassMat);
+      gearRim.position.set(0, 3.55, 0.42);
+      var pgRivetCoords = [
+        [-1.48, 0.95, 0.37], [-1.48, 1.85, 0.37], [-1.48, 2.75, 0.37],
+        [1.48, 0.95, 0.37], [1.48, 1.85, 0.37], [1.48, 2.75, 0.37],
+        [-1.48, 3.55, 0.41], [-0.95, 3.55, 0.41], [0.95, 3.55, 0.41], [1.48, 3.55, 0.41],
+        [-1.12, 3.98, 0.35], [1.12, 3.98, 0.35]
+      ];
+      var gearTeethInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), pgBrassMat, 8 + pgRivetCoords.length);
+      for (var gti = 0; gti < 8; gti++) {
+        var gtaP = (gti / 8) * Math.PI * 2;
+        pgDummy.position.set(Math.cos(gtaP) * 0.36, 3.55 + Math.sin(gtaP) * 0.36, 0.42);
+        pgDummy.rotation.set(0, 0, gtaP);
+        pgDummy.scale.set(0.10, 0.15, 0.08);
+        pgDummy.updateMatrix();
+        gearTeethInst.setMatrixAt(gti, pgDummy.matrix);
+      }
+      for (var pgi = 0; pgi < pgRivetCoords.length; pgi++) {
+        pgDummy.position.set(pgRivetCoords[pgi][0], pgRivetCoords[pgi][1], pgRivetCoords[pgi][2]);
+        pgDummy.rotation.set(0, 0, Math.PI * 0.25);
+        pgDummy.scale.set(0.10, 0.10, 0.06);
+        pgDummy.updateMatrix();
+        gearTeethInst.setMatrixAt(8 + pgi, pgDummy.matrix);
+      }
+      gearTeethInst.instanceMatrix.needsUpdate = true;
+
+      // Twin flanking forged-iron ember braziers (batched pedestals, coal cores & warm glow halos = 3 InstancedMeshes!)
+      var brPedInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.32, 0.34, 0.96, 8), pgDarkIronMat, 2);
+      var brCoalInst = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.24, 0), pgEmberMat, 3);
+      var brGlowTex = getSoftVfxTexture(THREE, 'vfx_soft_glow', tracker);
+      var brHaloMat = new THREE.MeshBasicMaterial({
+        map: brGlowTex, color: 0xff8c24, transparent: true, opacity: 0.72, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
+      });
+      var brHaloInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.25, 1.25), brHaloMat, 2);
+      var brXs = [-2.26, 2.26];
+      for (var bri = 0; bri < 2; bri++) {
+        var bxP = brXs[bri];
+        pgDummy.position.set(bxP, 0.48, 0.42); pgDummy.rotation.set(0, 0, 0); pgDummy.scale.set(1, 1, 1); pgDummy.updateMatrix(); brPedInst.setMatrixAt(bri, pgDummy.matrix);
+        pgDummy.position.set(bxP, 0.98, 0.42); pgDummy.scale.set(1.15, 0.65, 1.15); pgDummy.updateMatrix(); brCoalInst.setMatrixAt(bri, pgDummy.matrix);
+        pgDummy.position.set(bxP, 1.16, 0.46); pgDummy.rotation.set(-0.45, 0, 0); pgDummy.scale.set(1, 1, 1); pgDummy.updateMatrix(); brHaloInst.setMatrixAt(bri, pgDummy.matrix);
+      }
+      pgDummy.position.set(0, 3.55, 0.44); pgDummy.rotation.set(0, 0, 0); pgDummy.scale.set(0.45, 0.45, 0.45); pgDummy.updateMatrix(); brCoalInst.setMatrixAt(2, pgDummy.matrix);
+      brPedInst.instanceMatrix.needsUpdate = true;
+      brCoalInst.instanceMatrix.needsUpdate = true;
+      brHaloInst.instanceMatrix.needsUpdate = true;
+      portcullisBrazierGlows.push(brHaloMat);
+
+      // Crisscrossed Heavy Dark-Steel Portcullis Iron Grate (5 vertical + 4 horizontal bars in 1 InstancedMesh!)
+      portcullisGrate = new THREE.Group();
+      portcullisGrate.name = 'ch2_portcullis_grate';
+      var grateBarInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), pgDarkIronMat, 9);
+      var vBarXs = [-0.96, -0.48, 0.0, 0.48, 0.96];
+      for (var vbi = 0; vbi < 5; vbi++) {
+        pgDummy.position.set(vBarXs[vbi], 1.62, 0);
+        pgDummy.rotation.set(0, 0, 0);
+        pgDummy.scale.set(0.11, 3.16, 0.11);
+        pgDummy.updateMatrix();
+        grateBarInst.setMatrixAt(vbi, pgDummy.matrix);
+      }
+      var hBarYs = [0.22, 1.05, 1.88, 2.72];
+      for (var hbi = 0; hbi < 4; hbi++) {
+        pgDummy.position.set(0, hBarYs[hbi], 0);
+        pgDummy.rotation.set(0, 0, 0);
+        pgDummy.scale.set(2.36, 0.12, 0.14);
+        pgDummy.updateMatrix();
+        grateBarInst.setMatrixAt(5 + hbi, pgDummy.matrix);
+      }
+      grateBarInst.instanceMatrix.needsUpdate = true;
+      portcullisGrate.add(grateBarInst);
+
+      // Warm-Gold Flowing Molten Portal Curtain (shown when room cleared / portcullis lifted!)
+      portalCore.name = 'ch2_molten_portal_curtain';
+      portalCore.position.set(0, 1.60, -0.04);
+      portcullisCurtainMatA = new THREE.MeshBasicMaterial({
+        map: getSoftVfxTexture(THREE, 'vfx_trail_grad', tracker),
+        color: 0xffa726,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false
+      });
+      portcullisCurtainMatB = new THREE.MeshBasicMaterial({
+        map: brGlowTex,
+        color: 0xffe49c,
+        transparent: true,
+        opacity: 0.84,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false
+      });
+      var curtainOuter = new THREE.Mesh(new THREE.PlaneGeometry(2.34, 3.14), portcullisCurtainMatA);
+      var curtainInner = new THREE.Mesh(new THREE.PlaneGeometry(1.96, 2.86), portcullisCurtainMatB);
+      curtainInner.position.z = 0.03;
+      var floorSpill = new THREE.Mesh(new THREE.PlaneGeometry(2.85, 2.10), portcullisCurtainMatB);
+      floorSpill.rotation.x = -Math.PI * 0.5;
+      floorSpill.position.set(0, -1.55, 0.92);
+      portalCore.add(curtainOuter, curtainInner, floorSpill);
+      portalCore.visible = false;
+
+      portalGroup.add(pgSteelFrameInst, gearRim, gearTeethInst, brPedInst, brCoalInst, brHaloInst, portcullisGrate, portalCore);
+    } else {
+      // Chapter 1 (Mist Ruins) — Ancient Mossy Stone Archway (also default fallback / Ch3 expansion slot)
+      archL = new THREE.Mesh(new THREE.BoxGeometry(0.48, 3.3, 0.52), stoneMat);
+      archL.position.set(-1.38, 1.65, 0); archL.castShadow = true; archL.receiveShadow = true;
+      archR = new THREE.Mesh(new THREE.BoxGeometry(0.48, 3.3, 0.52), stoneMat);
+      archR.position.set(1.38, 1.65, 0); archR.castShadow = true; archR.receiveShadow = true;
+      var lintel = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.48, 0.58), stoneMat);
+      lintel.position.set(0, 3.25, 0); lintel.castShadow = true; lintel.receiveShadow = true;
+      portalCore.position.set(0, 1.55, 0);
+      var pDisc = new THREE.Mesh(
+        new THREE.CircleGeometry(1.12, 24),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.78, side: THREE.DoubleSide })
+      );
+      pRingOuter = new THREE.Mesh(
+        new THREE.RingGeometry(1.02, 1.24, 20),
+        new THREE.MeshBasicMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.94, side: THREE.DoubleSide })
+      );
+      portalCore.add(pDisc, pRingOuter);
+      portalCore.visible = false;
+      portalGroup.add(archL, archR, lintel, portalCore);
+    }
+
     envGroup.add(portalGroup);
-    registerBoxObstacle(THREE, envGroup, obstacles, archL, 'portal_arch_L', 'tall', 0);
-    registerBoxObstacle(THREE, envGroup, obstacles, archR, 'portal_arch_R', 'tall', 0);
+    if (chapterIndex === 1) {
+      obstacles.push({
+        id: 'portal_arch_L', shape: 'box', cover: 'tall',
+        minX: -1.84, maxX: -1.12, minY: 0, maxY: 3.65, minZ: -10.58, maxZ: -9.82,
+        cx: -1.48, cz: -10.2, halfX: 0.36, halfZ: 0.38
+      });
+      obstacles.push({
+        id: 'portal_arch_R', shape: 'box', cover: 'tall',
+        minX: 1.12, maxX: 1.84, minY: 0, maxY: 3.65, minZ: -10.58, maxZ: -9.82,
+        cx: 1.48, cz: -10.2, halfX: 0.36, halfZ: 0.38
+      });
+    } else {
+      registerBoxObstacle(THREE, envGroup, obstacles, archL, 'portal_arch_L', 'tall', 0);
+      registerBoxObstacle(THREE, envGroup, obstacles, archR, 'portal_arch_R', 'tall', 0);
+    }
+
+    // Phase 4A.4 Batched Contact AO for Chapter 1 static ruins, trees, campfires, wagons, monoliths & portal pillars (1 InstancedMesh DrawCall!)
+    if (!isCh2 && obstacles.length > 0) {
+      var ch1AoGeo = new THREE.PlaneGeometry(2.0, 2.0);
+      ch1AoGeo.rotateX(-Math.PI * 0.5);
+      var ch1AoMat = new THREE.MeshBasicMaterial({
+        map: getSoftVfxTexture(THREE, 'vfx_soft_glow', tracker),
+        color: 0x040708,
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false
+      });
+      var imCh1Ao = new THREE.InstancedMesh(ch1AoGeo, ch1AoMat, obstacles.length);
+      var ch1AoDummy = new THREE.Object3D();
+      for (var c1i = 0; c1i < obstacles.length; c1i++) {
+        var o1 = obstacles[c1i];
+        var r1 = o1.r ? (o1.r * 1.65) : (Math.max(o1.halfX || 0.7, o1.halfZ || 0.7) * 2.10);
+        var clR1 = Math.min(3.2, Math.max(1.05, r1));
+        ch1AoDummy.position.set(o1.cx, 0.017, o1.cz);
+        ch1AoDummy.rotation.set(0, 0, 0);
+        ch1AoDummy.scale.set(clR1, 1, clR1);
+        ch1AoDummy.updateMatrix();
+        imCh1Ao.setMatrixAt(c1i, ch1AoDummy.matrix);
+      }
+      imCh1Ao.instanceMatrix.needsUpdate = true;
+      envGroup.add(imCh1Ao);
+    }
+
+    if (!envGroup.userData.sceneFeatureTags) {
+      envGroup.userData.sceneFeatureTags = { floorTexKey: cfg.floorTex };
+    }
+    envGroup.userData.sceneFeatureTags.portalType = portalType;
+    envGroup.userData.sceneFeatureTags.hasSoftDirShadow = true;
+    envGroup.userData.sceneFeatureTags.hasContactAO = true;
 
     scene.add(envGroup);
     if (tracker) tracker.track(envGroup);
 
     var clock = 0;
-    function setPortalOpen(open) { portalCore.visible = !!open; }
+    function applyPortcullisPose() {
+      if (!portcullisGrate) return;
+      var lift = NS.utils.clamp(portalGateLift, 0, 1);
+      // Retract smoothly up into heavy forged-iron lintel hood (y=3.20) so bottom bar peeks neatly beneath header!
+      portcullisGrate.position.y = lift * 2.94;
+      portcullisGrate.scale.y = Math.max(0.08, 1.0 - lift * 0.92);
+    }
+    function setPortalOpen(open, instant) {
+      portalIsOpen = !!open;
+      portalCore.visible = portalIsOpen;
+      if (instant) {
+        portalGateLift = portalIsOpen ? 1.0 : 0.0;
+        applyPortcullisPose();
+      }
+    }
+    function getPortalState() {
+      return {
+        portalType: portalType,
+        isOpen: portalIsOpen,
+        gateLift: Number(portalGateLift.toFixed(3)),
+        curtainVisible: !!portalCore.visible
+      };
+    }
     function setAmbushState(isAmbush) {
       if (ambushReactive) ambushReactive.apply(!!isAmbush);
       if (isAmbush && interactRingGroup) interactRingGroup.visible = false;
@@ -5474,23 +8959,47 @@
 
     function update(dt) {
       clock += dt;
-      if (portalCore.visible) {
+      if (portcullisGrate) {
+        var targetLift = portalIsOpen ? 1.0 : 0.0;
+        if (Math.abs(portalGateLift - targetLift) > 0.002) {
+          var liftStep = Math.min(Math.abs(targetLift - portalGateLift), (dt || 0.016) * 2.2);
+          portalGateLift += (targetLift > portalGateLift ? liftStep : -liftStep);
+          applyPortcullisPose();
+        }
+        if (portalCore.visible) {
+          if (portcullisCurtainMatA) portcullisCurtainMatA.opacity = 0.66 + Math.sin(clock * 4.5) * 0.14;
+          if (portcullisCurtainMatB) portcullisCurtainMatB.opacity = 0.74 + Math.cos(clock * 6.0) * 0.14;
+        }
+        for (var bgi = 0; bgi < portcullisBrazierGlows.length; bgi++) {
+          portcullisBrazierGlows[bgi].opacity = 0.60 + Math.sin(clock * 7.5 + bgi * 1.9) * 0.16;
+        }
+      } else if (portalCore.visible && pRingOuter) {
         pRingOuter.rotation.z = clock * 2.8;
         var sc = 0.94 + Math.sin(clock * 6) * 0.07;
         portalCore.scale.set(sc, sc, 1);
       }
-      for (var bi = 0; bi < poolBubbles.length; bi++) {
-        var b = poolBubbles[bi];
-        var prog = (clock * 0.9 + b.userData.phase) % 1.0;
-        b.position.y = 0.04 + prog * 0.34;
-        var bs = Math.sin(prog * Math.PI) * 1.15;
-        b.scale.set(bs, bs, bs);
+      if (poolBubbleInst && poolBubbles.length > 0) {
+        for (var bi = 0; bi < poolBubbles.length; bi++) {
+          var b = poolBubbles[bi];
+          var prog = (clock * 0.9 + b.phase) % 1.0;
+          var bs = Math.sin(prog * Math.PI) * 1.15;
+          moteDummy.position.set(b.x, 0.04 + prog * 0.34, b.z);
+          moteDummy.rotation.set(0, 0, 0);
+          moteDummy.scale.set(bs, bs, bs);
+          moteDummy.updateMatrix();
+          poolBubbleInst.setMatrixAt(bi, moteDummy.matrix);
+        }
+        poolBubbleInst.instanceMatrix.needsUpdate = true;
       }
       for (var mi = 0; mi < motes.length; mi++) {
         var m = motes[mi];
-        m.position.y = m.userData.baseY + Math.sin(clock * 1.6 + m.userData.phase) * 0.35;
-        m.rotation.y = clock * 2.2;
+        moteDummy.position.set(m.x, m.baseY + Math.sin(clock * 1.6 + m.phase) * 0.35, m.z);
+        moteDummy.rotation.set(0, clock * 2.2 + m.phase, 0);
+        moteDummy.scale.set(1, 1, 1);
+        moteDummy.updateMatrix();
+        moteInst.setMatrixAt(mi, moteDummy.matrix);
       }
+      if (motes.length > 0) moteInst.instanceMatrix.needsUpdate = true;
       for (var ui = 0; ui < variantUpdaters.length; ui++) {
         variantUpdaters[ui](clock, dt);
       }
@@ -5505,11 +9014,15 @@
       group: envGroup,
       sceneVariant: variant,
       sceneName: meta.name,
+      floorTexKey: cfg.floorTex,
+      sceneFeatureTags: envGroup.userData.sceneFeatureTags || { floorTexKey: cfg.floorTex },
       hazards: hazards,
+      lavaVentSlots: lavaVentSlots,
       obstacles: obstacles,
       interactTarget: interactTarget,
       portalPos: { x: 0, z: -10.2 },
       setPortalOpen: setPortalOpen,
+      getPortalState: getPortalState,
       setAmbushState: setAmbushState,
       setInteractRingVisible: setInteractRingVisible,
       isAmbushVisualActive: function () { return !!(ambushReactive && ambushReactive.active); },
@@ -5524,10 +9037,13 @@
     getSoftVfxTexture: getSoftVfxTexture,
     createSoftBillboardSprite: createSoftBillboardSprite,
     createCharacterRig: createCharacterRig,
+    ensureForgeEnvMap: ensureForgeEnvMap,
+    applyChapterEnvironment: applyChapterEnvironment,
     registerGlbLoader: registerGlbLoader,
     createDisposableTracker: createDisposableTracker,
     createTrainingDummyRig: createTrainingDummyRig,
     createEnemyRig: createEnemyRig,
+    createLavaVentVisual: createLavaVentVisual,
     createTelegraphMesh: createTelegraphMesh,
     createGroundRelicMesh: createGroundRelicMesh,
     createCampfireLobbyScene: createCampfireLobbyScene,

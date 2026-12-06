@@ -295,6 +295,60 @@
     };
   }
 
+  function playFlailWhirl() {
+    // Heavy metallic chain clank + accelerating low-pass wind cut for Furnace Overseer flail whirl!
+    playNoise(0.28, 420, 0.9, 0.24, 0);
+    playTone(135, 220, 0.22, 'sawtooth', 0.14, 0.02);
+    playTone(860, 520, 0.07, 'triangle', 0.10, 0.08);
+    playNoise(0.24, 620, 1.1, 0.26, 0.24);
+    playTone(170, 290, 0.20, 'sawtooth', 0.16, 0.26);
+    playTone(1040, 620, 0.06, 'triangle', 0.11, 0.34);
+  }
+
+  function playBombTick(urgency) {
+    var u = NS.utils.clamp(urgency || 0, 0, 1);
+    var freq = 580 + u * 520;
+    playTone(freq, freq * 1.16, 0.075, 'square', 0.12 + u * 0.06, 0);
+  }
+
+  function playMortarLaunch() {
+    playTone(155, 58, 0.22, 'triangle', 0.30, 0);
+    playNoise(0.18, 520, 0.85, 0.24, 0.01);
+  }
+
+  function playSteamJet(isWarn) {
+    if (isWarn) {
+      playNoise(0.22, 2400, 2.2, 0.12, 0);
+      playTone(1380, 1620, 0.14, 'sine', 0.05, 0.02);
+    } else {
+      playNoise(0.46, 1650, 0.9, 0.28, 0);
+      playNoise(0.32, 3200, 1.4, 0.16, 0.05);
+      playTone(210, 115, 0.25, 'triangle', 0.12, 0);
+    }
+  }
+
+  function playOverseerPhase2() {
+    // Heavy steel lock + forging anvil ring + deep molten roar
+    playTone(980, 740, 0.18, 'triangle', 0.22, 0);
+    playTone(1480, 1120, 0.14, 'sine', 0.15, 0.04);
+    playTone(128, 54, 0.42, 'sawtooth', 0.26, 0.06);
+    playNoise(0.30, 680, 0.8, 0.24, 0.08);
+  }
+
+  function playHammerQuake() {
+    playTone(110, 38, 0.34, 'triangle', 0.34, 0);
+    playNoise(0.24, 420, 0.75, 0.26, 0.02);
+  }
+
+  function playBossPhase2Roar() {
+    // Deep furnace detonation + molten forging boom + rising metallic resonance for Boss True Phase 2 awakening!
+    playTone(92, 34, 0.85, 'sawtooth', 0.34, 0);
+    playNoise(0.72, 320, 0.65, 0.32, 0.02);
+    playTone(220, 145, 0.45, 'triangle', 0.22, 0.16);
+    playTone(680, 960, 0.28, 'sine', 0.14, 0.36);
+    playNoise(0.50, 820, 1.1, 0.24, 0.48);
+  }
+
   function dispose() {
     stopBgm(0);
     if (_ctx && typeof _ctx.close === 'function') {
@@ -323,6 +377,13 @@
     playPotion: playPotion,
     playUiClick: playUiClick,
     playWarning: playWarning,
+    playFlailWhirl: playFlailWhirl,
+    playBombTick: playBombTick,
+    playMortarLaunch: playMortarLaunch,
+    playSteamJet: playSteamJet,
+    playOverseerPhase2: playOverseerPhase2,
+    playHammerQuake: playHammerQuake,
+    playBossPhase2Roar: playBossPhase2Roar,
     playLevelUp: playLevelUp,
     playPortalOpen: playPortalOpen,
     playReviveComplete: playReviveComplete,

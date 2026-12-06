@@ -8,7 +8,10 @@
 
   var HANDLE_RE = /^[a-zA-Z0-9_\u4e00-\u9fff-]{2,20}$/;
   var HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-  var BACKUP_PREFIX = 'DC1:';
+  var BACKUP_PREFIX = 'DC2:';
+  var LEGACY_BACKUP_PREFIX = 'DC1:';
+  var TARGET_SAVE_VERSION = (NS.config && NS.config.SAVE_VERSION) || 2;
+  var ALL_WEAPON_IDS = ['melee_shield', 'melee_greatsword', 'melee_dualblade', 'ranged_longbow', 'ranged_crossbow', 'ranged_magicbow'];
 
   var _memoryStore = null;
   var _storageMode = 'localStorage';
@@ -70,7 +73,6 @@
     bytes.push(0x80);
     while ((bytes.length % 64) !== 56) bytes.push(0);
 
-    // 64-bit big-endian bit length
     var hiLen = Math.floor(bitLen / 0x100000000);
     var loLen = bitLen >>> 0;
     bytes.push((hiLen >>> 24) & 0xff, (hiLen >>> 16) & 0xff, (hiLen >>> 8) & 0xff, hiLen & 0xff);
@@ -163,7 +165,7 @@
     return sha256Async('duocrypt:v1:' + cleanHandle + ':' + cleanPass);
   }
 
-  // ==================== 2. ANTI-TAMPER SANITIZER & GHOST ID CLEANER ====================
+  // ==================== 2. SAVE VERSION 2 MIGRATION & ANTI-TAMPER SANITIZER ====================
   function clampInt(val, minV, maxV, fallback) {
     var n = Number(val);
     if (!Number.isFinite(n)) return fallback !== undefined ? fallback : minV;
@@ -181,7 +183,6 @@
     var defName = (NS.config && NS.config.DEFAULT_DISPLAY_NAME) || '無名旅人';
     var maxLen = (NS.config && NS.config.DISPLAY_NAME_MAX_LEN) || 12;
     if (typeof raw !== 'string') return defName;
-    // Strip HTML script/tags, angle brackets, and all ASCII control chars / newlines
     var clean = raw
       .replace(/<\s*script[\s\S]*?<\s*\/\s*script\s*>/gi, '')
       .replace(/<[^>]*>/g, '')
@@ -206,6 +207,18 @@
     return { ok: true, displayName: clean };
   }
 
+  function sanitizeChapterList(arr, validChapters) {
+    var cleanArr = [];
+    if (!Array.isArray(arr)) return cleanArr;
+    for (var ci = 0; ci < arr.length; ci++) {
+      var cid = arr[ci];
+      if (typeof cid === 'string' && validChapters[cid] && cleanArr.indexOf(cid) === -1) {
+        cleanArr.push(cid);
+      }
+    }
+    return cleanArr;
+  }
+
   function sanitizeMetaSave(raw) {
     var base = NS.createDefaultMetaSave();
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -213,8 +226,10 @@
     }
 
     var metaData = NS.data && NS.data.meta;
-    base.saveVersion = clampInt(raw.saveVersion, 1, 100, 1);
+    var rawVer = Number(raw.saveVersion);
+    var isLegacyV1 = (!Number.isFinite(rawVer) || Math.floor(rawVer) < TARGET_SAVE_VERSION);
 
+    // Always preserve playerHandle, displayName, cloudUpdatedAt, basic appearance colors & control/audio settings
     if (typeof raw.playerHandle === 'string' && HANDLE_RE.test(raw.playerHandle.trim())) {
       base.playerHandle = raw.playerHandle.trim();
     }
@@ -223,42 +238,92 @@
       base.cloudUpdatedAt = raw.cloudUpdatedAt;
     }
 
-    // Currencies (with graceful migration if legacy common/melee/ranged keys existed)
-    var rc = (raw.currencies && typeof raw.currencies === 'object') ? raw.currencies : {};
-    var dustRaw = rc.dust !== undefined ? rc.dust : (rc.common !== undefined ? rc.common : 0);
-    var coreRaw = rc.core !== undefined ? rc.core : (rc.melee !== undefined ? rc.melee : 0);
-    var coinRaw = rc.coin !== undefined ? rc.coin : (rc.ranged !== undefined ? rc.ranged : 0);
-    base.currencies.dust = clampInt(dustRaw, 0, 999999, 0);
-    base.currencies.core = clampInt(coreRaw, 0, 999999, 0);
-    base.currencies.coin = clampInt(coinRaw, 0, 999999, 0);
+    var rSet = (raw.settings && typeof raw.settings === 'object') ? raw.settings : {};
+    base.settings.volume = clampInt(rSet.volume, 0, 100, 72);
+    base.settings.muted = !!rSet.muted;
 
+    var rCos = (raw.cosmetics && typeof raw.cosmetics === 'object') ? raw.cosmetics : {};
+    base.cosmetics.gender = rCos.gender === 'female' ? 'female' : 'male';
+    base.cosmetics.hairColor = (typeof rCos.hairColor === 'string' && HEX_COLOR_RE.test(rCos.hairColor)) ? rCos.hairColor : base.cosmetics.hairColor;
+    base.cosmetics.outfitColor = (typeof rCos.outfitColor === 'string' && HEX_COLOR_RE.test(rCos.outfitColor)) ? rCos.outfitColor : base.cosmetics.outfitColor;
+
+    // Phase 3C Clean Migration: saveVersion < 2 cleanly resets currencies, talents, skins & chapter/diff unlocks to v2 defaults!
+    base.saveVersion = TARGET_SAVE_VERSION;
+    if (isLegacyV1) {
+      return base;
+    }
+
+    // Currencies (v2: crystal, melee_seal, ranged_glyph)
+    var rc = (raw.currencies && typeof raw.currencies === 'object') ? raw.currencies : {};
+    base.currencies.crystal = clampInt(rc.crystal, 0, 999999, 0);
+    base.currencies.melee_seal = clampInt(rc.melee_seal, 0, 999999, 0);
+    base.currencies.ranged_glyph = clampInt(rc.ranged_glyph, 0, 999999, 0);
+
+    base.unlockedChapter = clampInt(raw.unlockedChapter, 1, 3, 1);
     base.unlockedDifficulty = clampInt(raw.unlockedDifficulty, 1, 3, 1);
 
     // Cleared chapters per difficulty
     var validChapters = (NS.data && NS.data.chapters && NS.data.chapters.chapters) ? NS.data.chapters.chapters : { ch1_mist: true, ch2_forge: true, ch3_void: true };
+    var diffKeys = ['diff_1', 'diff_2', 'diff_3'];
     if (raw.clearedChapters && typeof raw.clearedChapters === 'object') {
-      var diffKeys = ['diff_1', 'diff_2', 'diff_3'];
       for (var di = 0; di < diffKeys.length; di++) {
-        var dk = diffKeys[di];
-        var arr = Array.isArray(raw.clearedChapters[dk]) ? raw.clearedChapters[dk] : [];
-        var cleanArr = [];
-        for (var ci = 0; ci < arr.length; ci++) {
-          var cid = arr[ci];
-          if (typeof cid === 'string' && validChapters[cid] && cleanArr.indexOf(cid) === -1) {
-            cleanArr.push(cid);
-          }
-        }
-        base.clearedChapters[dk] = cleanArr;
+        base.clearedChapters[diffKeys[di]] = sanitizeChapterList(raw.clearedChapters[diffKeys[di]], validChapters);
       }
     }
 
-    // Talents: strictly valid IDs clamped [0..maxLevel] (strips ghost IDs, NaN, negative, overflow!)
+    // Per-weapon cleared chapters per difficulty (drives 18 mastery skins!)
+    if (raw.weaponClears && typeof raw.weaponClears === 'object') {
+      for (var wi = 0; wi < ALL_WEAPON_IDS.length; wi++) {
+        var wid = ALL_WEAPON_IDS[wi];
+        var rawW = raw.weaponClears[wid];
+        if (rawW && typeof rawW === 'object') {
+          for (var d2 = 0; d2 < diffKeys.length; d2++) {
+            base.weaponClears[wid][diffKeys[d2]] = sanitizeChapterList(rawW[diffKeys[d2]], validChapters);
+          }
+        }
+      }
+    }
+
+    // Talents: strictly valid v2 IDs clamped [0..maxLevel] (strips ghost IDs, NaN, negative, overflow)
     var rt = (raw.talents && typeof raw.talents === 'object') ? raw.talents : {};
     if (metaData && metaData.talentIds) {
       for (var ti = 0; ti < metaData.talentIds.length; ti++) {
         var tid = metaData.talentIds[ti];
         var tDef = metaData.talents[tid];
         base.talents[tid] = clampInt(rt[tid], 0, tDef ? tDef.maxLevel : 5, 0);
+      }
+    }
+
+    // Active Keystones (direct click switching without resetting T1)
+    var rak = (raw.activeKeystones && typeof raw.activeKeystones === 'object') ? raw.activeKeystones : {};
+    var validTalents = (metaData && metaData.talents) || {};
+    if (typeof rak.common_t3 === 'string' && validTalents[rak.common_t3] && validTalents[rak.common_t3].keystoneGroup === 'common_t3') {
+      base.activeKeystones.common_t3 = rak.common_t3;
+    }
+    if (typeof rak.melee_t2 === 'string' && validTalents[rak.melee_t2] && validTalents[rak.melee_t2].keystoneGroup === 'melee_t2') {
+      base.activeKeystones.melee_t2 = rak.melee_t2;
+    }
+    if (typeof rak.ranged_t2 === 'string' && validTalents[rak.ranged_t2] && validTalents[rak.ranged_t2].keystoneGroup === 'ranged_t2') {
+      base.activeKeystones.ranged_t2 = rak.ranged_t2;
+    }
+    var meleeWeps = ['melee_shield', 'melee_greatsword', 'melee_dualblade'];
+    if (rak.melee_t3 && typeof rak.melee_t3 === 'object') {
+      for (var m3 = 0; m3 < meleeWeps.length; m3++) {
+        var mw = meleeWeps[m3];
+        var mId = rak.melee_t3[mw];
+        if (typeof mId === 'string' && validTalents[mId] && validTalents[mId].weaponId === mw && validTalents[mId].tier === 3) {
+          base.activeKeystones.melee_t3[mw] = mId;
+        }
+      }
+    }
+    var rangedWeps = ['ranged_longbow', 'ranged_crossbow', 'ranged_magicbow'];
+    if (rak.ranged_t3 && typeof rak.ranged_t3 === 'object') {
+      for (var r3 = 0; r3 < rangedWeps.length; r3++) {
+        var rw = rangedWeps[r3];
+        var rId = rak.ranged_t3[rw];
+        if (typeof rId === 'string' && validTalents[rId] && validTalents[rId].weaponId === rw && validTalents[rId].tier === 3) {
+          base.activeKeystones.ranged_t3[rw] = rId;
+        }
       }
     }
 
@@ -275,7 +340,7 @@
     base.stats.maxRelicsHeld = clampInt(rs.maxRelicsHeld, 0, 6, 0);
     base.stats.highestDiffCleared = clampInt(rs.highestDiffCleared, 0, 3, 0);
 
-    // Achievements: strictly intersect with valid ACHIEVEMENT_MAP (strips ghost achievement IDs!)
+    // Achievements: strictly intersect with valid ACHIEVEMENT_MAP
     var validAchMap = (metaData && metaData.achievementMap) || {};
     var rawAchs = Array.isArray(raw.achievements) ? raw.achievements : [];
     for (var ai = 0; ai < rawAchs.length; ai++) {
@@ -285,13 +350,8 @@
       }
     }
 
-    // Cosmetics & Skins: strictly intersect with valid SKINS (strips ghost skin IDs!)
+    // Cosmetics & 18 Weapon-Branch Skins + Difficulty III Universal Weapon Aura
     var validSkins = (metaData && metaData.skins) || { skin_default: true };
-    var rCos = (raw.cosmetics && typeof raw.cosmetics === 'object') ? raw.cosmetics : {};
-    base.cosmetics.gender = rCos.gender === 'female' ? 'female' : 'male';
-    base.cosmetics.hairColor = (typeof rCos.hairColor === 'string' && HEX_COLOR_RE.test(rCos.hairColor)) ? rCos.hairColor : base.cosmetics.hairColor;
-    base.cosmetics.outfitColor = (typeof rCos.outfitColor === 'string' && HEX_COLOR_RE.test(rCos.outfitColor)) ? rCos.outfitColor : base.cosmetics.outfitColor;
-
     var unlockedSet = ['skin_default'];
     var rawUnlocked = Array.isArray(rCos.unlockedSkins) ? rCos.unlockedSkins : [];
     for (var si = 0; si < rawUnlocked.length; si++) {
@@ -300,23 +360,27 @@
         unlockedSet.push(sid);
       }
     }
-    // Also ensure skins granted by unlocked achievements are present
-    for (var a2 = 0; a2 < base.achievements.length; a2++) {
-      var aDef = validAchMap[base.achievements[a2]];
-      if (aDef && aDef.rewardSkinId && validSkins[aDef.rewardSkinId] && unlockedSet.indexOf(aDef.rewardSkinId) === -1) {
-        unlockedSet.push(aDef.rewardSkinId);
+    base.cosmetics.unlockedSkins = unlockedSet;
+
+    // Per-weapon equipped skins
+    var rawEqByB = (rCos.equippedByBranch && typeof rCos.equippedByBranch === 'object') ? rCos.equippedByBranch : {};
+    for (var bi = 0; bi < ALL_WEAPON_IDS.length; bi++) {
+      var bWid = ALL_WEAPON_IDS[bi];
+      var bSkin = rawEqByB[bWid];
+      if (typeof bSkin === 'string' && unlockedSet.indexOf(bSkin) !== -1 && validSkins[bSkin] && (!validSkins[bSkin].weaponId || validSkins[bSkin].weaponId === bWid)) {
+        base.cosmetics.equippedByBranch[bWid] = bSkin;
+      } else {
+        base.cosmetics.equippedByBranch[bWid] = 'skin_default';
       }
     }
-    base.cosmetics.unlockedSkins = unlockedSet;
 
     var rawEq = typeof raw.equippedSkin === 'string' ? raw.equippedSkin : (typeof rCos.equippedSkin === 'string' ? rCos.equippedSkin : 'skin_default');
     var finalSkin = unlockedSet.indexOf(rawEq) !== -1 ? rawEq : 'skin_default';
     base.equippedSkin = finalSkin;
     base.cosmetics.equippedSkin = finalSkin;
-    var branchKeys = Object.keys(base.cosmetics.equippedByBranch);
-    for (var bi = 0; bi < branchKeys.length; bi++) {
-      base.cosmetics.equippedByBranch[branchKeys[bi]] = finalSkin;
-    }
+
+    base.weaponAuraUnlocked = !!raw.weaponAuraUnlocked || (base.clearedChapters.diff_3.length >= 3);
+    base.weaponAuraEnabled = base.weaponAuraUnlocked && !!raw.weaponAuraEnabled;
 
     return base;
   }
@@ -357,18 +421,20 @@
     if (!rawStr) {
       var fresh = NS.createDefaultMetaSave();
       NS.state.meta = fresh;
-      return { ok: true, recovered: false, mode: _storageMode, meta: fresh };
+      return { ok: true, recovered: false, migrated: false, mode: _storageMode, meta: fresh };
     }
     try {
       var parsed = JSON.parse(rawStr);
+      var wasLegacy = !parsed || !Number.isFinite(Number(parsed.saveVersion)) || Math.floor(Number(parsed.saveVersion)) < TARGET_SAVE_VERSION;
       var clean = sanitizeMetaSave(parsed);
       NS.state.meta = clean;
-      return { ok: true, recovered: false, mode: _storageMode, meta: clean };
+      if (wasLegacy) saveLocal(clean);
+      return { ok: true, recovered: false, migrated: wasLegacy, mode: _storageMode, meta: clean };
     } catch (_err) {
       var reset = NS.createDefaultMetaSave();
       NS.state.meta = reset;
       saveLocal(reset);
-      return { ok: true, recovered: true, mode: _storageMode, meta: reset };
+      return { ok: true, recovered: true, migrated: false, mode: _storageMode, meta: reset };
     }
   }
 
@@ -384,11 +450,37 @@
     }
   }
 
-  // ==================== 4. TALENT UPGRADE, FREE 100% RESET & SKIN EQUIP ====================
+  // ==================== 4. TALENT UPGRADE, DIRECT KEYSTONE SWITCH, FREE 100% RESET & 18-SKIN EQUIP ====================
   function refreshLivePlayerFromMeta() {
     if (NS.engine.combat && NS.engine.combat.syncMetaToActors) {
       NS.engine.combat.syncMetaToActors();
     }
+  }
+
+  function selectKeystone(nodeId) {
+    var metaData = NS.data && NS.data.meta;
+    var meta = NS.state.meta;
+    if (!metaData || !metaData.talents[nodeId] || !meta) return { ok: false, error: 'UNKNOWN_NODE' };
+    var def = metaData.talents[nodeId];
+    if (!def.keystoneGroup) return { ok: false, error: 'NOT_A_KEYSTONE' };
+    if (!meta.activeKeystones) meta.activeKeystones = NS.createDefaultMetaSave().activeKeystones;
+
+    if (def.keystoneGroup === 'common_t3') {
+      meta.activeKeystones.common_t3 = def.id;
+    } else if (def.keystoneGroup === 'melee_t2') {
+      meta.activeKeystones.melee_t2 = def.id;
+    } else if (def.keystoneGroup === 'ranged_t2') {
+      meta.activeKeystones.ranged_t2 = def.id;
+    } else if (def.keystoneGroup === 'melee_t3' && def.weaponId) {
+      meta.activeKeystones.melee_t3[def.weaponId] = def.id;
+    } else if (def.keystoneGroup === 'ranged_t3' && def.weaponId) {
+      meta.activeKeystones.ranged_t3[def.weaponId] = def.id;
+    } else {
+      return { ok: false, error: 'INVALID_KEYSTONE_GROUP' };
+    }
+    saveLocal(meta);
+    refreshLivePlayerFromMeta();
+    return { ok: true, nodeId: def.id, keystoneGroup: def.keystoneGroup };
   }
 
   function upgradeTalent(talentId) {
@@ -396,25 +488,33 @@
     if (!metaData || !metaData.talents[talentId]) return { ok: false, error: 'UNKNOWN_TALENT' };
     var def = metaData.talents[talentId];
     var meta = NS.state.meta;
+    var chk = metaData.canUpgradeNode(meta, talentId);
+    if (!chk.ok) return chk;
+
     var curLv = (meta.talents && meta.talents[talentId]) || 0;
-    if (curLv >= def.maxLevel) return { ok: false, error: 'MAX_LEVEL' };
-
-    var cost = metaData.getTalentCost(talentId, curLv);
-    var curAmt = (meta.currencies && meta.currencies[def.currencyId]) || 0;
-    if (curAmt < cost) return { ok: false, error: 'INSUFFICIENT_CURRENCY', cost: cost, have: curAmt };
-
-    meta.currencies[def.currencyId] = curAmt - cost;
+    meta.currencies[def.currencyId] = ((meta.currencies && meta.currencies[def.currencyId]) || 0) - chk.cost;
     meta.talents[talentId] = curLv + 1;
+
+    // Auto-select keystone when unlocking or upgrading it so player immediately sees it active!
+    if (def.keystoneGroup) {
+      if (!meta.activeKeystones) meta.activeKeystones = NS.createDefaultMetaSave().activeKeystones;
+      if (def.keystoneGroup === 'common_t3') meta.activeKeystones.common_t3 = def.id;
+      else if (def.keystoneGroup === 'melee_t2') meta.activeKeystones.melee_t2 = def.id;
+      else if (def.keystoneGroup === 'ranged_t2') meta.activeKeystones.ranged_t2 = def.id;
+      else if (def.keystoneGroup === 'melee_t3' && def.weaponId) meta.activeKeystones.melee_t3[def.weaponId] = def.id;
+      else if (def.keystoneGroup === 'ranged_t3' && def.weaponId) meta.activeKeystones.ranged_t3[def.weaponId] = def.id;
+    }
+
     saveLocal(meta);
     refreshLivePlayerFromMeta();
-    return { ok: true, talentId: talentId, newLevel: curLv + 1, cost: cost };
+    return { ok: true, talentId: talentId, newLevel: curLv + 1, cost: chk.cost };
   }
 
   function resetTalents(treeIdOptional) {
     var metaData = NS.data && NS.data.meta;
     if (!metaData) return { ok: false, error: 'NO_META_DATA' };
     var meta = NS.state.meta;
-    var refunded = { dust: 0, core: 0, coin: 0 };
+    var refunded = { crystal: 0, melee_seal: 0, ranged_glyph: 0 };
     var totalRefundCount = 0;
 
     for (var i = 0; i < metaData.talentIds.length; i++) {
@@ -424,40 +524,70 @@
       var lv = Math.min(def.maxLevel, Math.max(0, (meta.talents[id] | 0)));
       if (lv <= 0) continue;
       for (var k = 0; k < lv; k++) {
-        refunded[def.currencyId] += (def.costs[k] || 20);
+        refunded[def.currencyId] += (def.costs[k] || 25);
       }
       meta.talents[id] = 0;
       totalRefundCount += lv;
     }
 
-    meta.currencies.dust = Math.min(999999, (meta.currencies.dust || 0) + refunded.dust);
-    meta.currencies.core = Math.min(999999, (meta.currencies.core || 0) + refunded.core);
-    meta.currencies.coin = Math.min(999999, (meta.currencies.coin || 0) + refunded.coin);
+    meta.currencies.crystal = Math.min(999999, (meta.currencies.crystal || 0) + refunded.crystal);
+    meta.currencies.melee_seal = Math.min(999999, (meta.currencies.melee_seal || 0) + refunded.melee_seal);
+    meta.currencies.ranged_glyph = Math.min(999999, (meta.currencies.ranged_glyph || 0) + refunded.ranged_glyph);
 
     saveLocal(meta);
     refreshLivePlayerFromMeta();
     return { ok: true, refunded: refunded, levelsReset: totalRefundCount };
   }
 
-  function equipSkin(skinId) {
+  function getEquippedSkinForWeapon(weaponId, metaOverride) {
+    var meta = metaOverride || NS.state.meta;
+    if (!meta || !meta.cosmetics) return 'skin_default';
+    var wid = weaponId || (NS.state.player ? NS.state.player.weaponId : 'melee_shield');
+    var byBranch = meta.cosmetics.equippedByBranch || {};
+    var skId = byBranch[wid] || 'skin_default';
+    var metaData = NS.data && NS.data.meta;
+    if (metaData && metaData.skins && metaData.skins[skId]) return skId;
+    return 'skin_default';
+  }
+
+  function equipSkin(skinId, targetWeaponId) {
     var metaData = NS.data && NS.data.meta;
     var meta = NS.state.meta;
     if (!metaData || !metaData.skins[skinId]) return { ok: false, error: 'UNKNOWN_SKIN' };
+    var skDef = metaData.skins[skinId];
     var unlocked = (meta.cosmetics && meta.cosmetics.unlockedSkins) || ['skin_default'];
-    if (unlocked.indexOf(skinId) === -1) return { ok: false, error: 'SKIN_LOCKED' };
+    if (skinId !== 'skin_default' && unlocked.indexOf(skinId) === -1) return { ok: false, error: 'SKIN_LOCKED' };
 
-    meta.equippedSkin = skinId;
-    meta.cosmetics.equippedSkin = skinId;
-    var bKeys = Object.keys(meta.cosmetics.equippedByBranch || {});
-    for (var i = 0; i < bKeys.length; i++) {
-      meta.cosmetics.equippedByBranch[bKeys[i]] = skinId;
+    var wid = skDef.weaponId || targetWeaponId || (NS.state.player ? NS.state.player.weaponId : 'melee_shield');
+    if (!meta.cosmetics.equippedByBranch) meta.cosmetics.equippedByBranch = NS.createDefaultMetaSave().cosmetics.equippedByBranch;
+    if (skDef.weaponId) {
+      meta.cosmetics.equippedByBranch[skDef.weaponId] = skinId;
+    } else if (targetWeaponId && meta.cosmetics.equippedByBranch[targetWeaponId] !== undefined) {
+      meta.cosmetics.equippedByBranch[targetWeaponId] = skinId;
+    } else if (wid && meta.cosmetics.equippedByBranch[wid] !== undefined) {
+      meta.cosmetics.equippedByBranch[wid] = skinId;
     }
+
+    meta.equippedSkin = getEquippedSkinForWeapon(NS.state.player ? NS.state.player.weaponId : wid, meta);
+    meta.cosmetics.equippedSkin = meta.equippedSkin;
     saveLocal(meta);
     refreshLivePlayerFromMeta();
-    return { ok: true, skinId: skinId };
+    return { ok: true, skinId: skinId, weaponId: wid };
   }
 
-  // ==================== 5. BASE64 BACKUP CODE EXPORT / IMPORT ====================
+  function setWeaponAuraEnabled(enabled) {
+    var meta = NS.state.meta;
+    if (!meta) return { ok: false, error: 'NO_META' };
+    var st = (NS.data.meta && NS.data.meta.getWeaponAuraStatus) ? NS.data.meta.getWeaponAuraStatus(meta) : { unlocked: false };
+    if (!st.unlocked) return { ok: false, error: 'AURA_LOCKED' };
+    meta.weaponAuraUnlocked = true;
+    meta.weaponAuraEnabled = !!enabled;
+    saveLocal(meta);
+    refreshLivePlayerFromMeta();
+    return { ok: true, enabled: meta.weaponAuraEnabled };
+  }
+
+  // ==================== 5. BASE64 BACKUP CODE EXPORT / IMPORT (saveVersion 2) ====================
   function utf8ToBase64(str) {
     var bytes = stringToUtf8Bytes(str);
     var bin = '';
@@ -493,6 +623,8 @@
       var jsonStr = '';
       if (text.indexOf(BACKUP_PREFIX) === 0) {
         jsonStr = base64ToUtf8(text.slice(BACKUP_PREFIX.length).replace(/\s+/g, ''));
+      } else if (text.indexOf(LEGACY_BACKUP_PREFIX) === 0) {
+        jsonStr = base64ToUtf8(text.slice(LEGACY_BACKUP_PREFIX.length).replace(/\s+/g, ''));
       } else if (text.charAt(0) === '{') {
         jsonStr = text;
       } else {
@@ -512,7 +644,7 @@
     }
   }
 
-  // ==================== 6. SUPABASE OPTION A REST RPC CLOUD SYNC (ZERO EXTERNAL SDK) ====================
+  // ==================== 6. SUPABASE OPTION A REST RPC CLOUD SYNC (saveVersion 2) ====================
   function getCooldownRemainingMs() {
     var cd = (NS.config && NS.config.CLOUD_SYNC_COOLDOWN_MS) || 5000;
     var elapsed = Date.now() - _lastSyncTs;
@@ -634,7 +766,7 @@
         NS.state.meta = clean;
         saveLocal(clean);
         refreshLivePlayerFromMeta();
-        _lastSyncStatus = '已自雲端還原存檔：' + chk.handle;
+        _lastSyncStatus = '已自雲端還原存檔（v2）：' + chk.handle;
         return { ok: true, meta: clean, updatedAt: clean.cloudUpdatedAt, message: _lastSyncStatus };
       });
     });
@@ -647,7 +779,8 @@
       cooldownRemainingMs: getCooldownRemainingMs(),
       playerHandle: (NS.state.meta && NS.state.meta.playerHandle) || '',
       displayName: sanitizeDisplayName(NS.state.meta && NS.state.meta.displayName),
-      cloudUpdatedAt: (NS.state.meta && NS.state.meta.cloudUpdatedAt) || null
+      cloudUpdatedAt: (NS.state.meta && NS.state.meta.cloudUpdatedAt) || null,
+      saveVersion: (NS.state.meta && NS.state.meta.saveVersion) || TARGET_SAVE_VERSION
     };
   }
 
@@ -661,9 +794,12 @@
     sanitizeMetaSave: sanitizeMetaSave,
     loadLocal: loadLocal,
     saveLocal: saveLocal,
+    selectKeystone: selectKeystone,
     upgradeTalent: upgradeTalent,
     resetTalents: resetTalents,
+    getEquippedSkinForWeapon: getEquippedSkinForWeapon,
     equipSkin: equipSkin,
+    setWeaponAuraEnabled: setWeaponAuraEnabled,
     exportBackupCode: exportBackupCode,
     importBackupCode: importBackupCode,
     syncUpload: syncUpload,
