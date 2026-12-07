@@ -4082,3 +4082,167 @@ body.is-debug-mode .dc-ver-tag {
   .dc-route-preview-meta { display: none; }
   .dc-route-progress { display: none; }
 }
+
+/* ==================== PHASE 5.2: CONTINUOUS 3-CHAPTER TRANSITION BANNER, DIFFICULTY MODAL & CARD STACKS ==================== */
+.dc-ch-trans-banner {
+  position: fixed;
+  left: 50%;
+  top: 26%;
+  transform: translate(-50%, -50%) scale(0.96);
+  z-index: 46;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 280px;
+  max-width: min(520px, 88vw);
+  padding: 14px 34px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(212, 169, 89, 0.78);
+  background: linear-gradient(160deg, rgba(16, 20, 30, 0.94), rgba(10, 13, 21, 0.96));
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.72), 0 0 28px rgba(245, 197, 66, 0.24), inset 0 1px 0 rgba(254, 240, 138, 0.26);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.26s ease, transform 0.26s ease;
+}
+.dc-ch-trans-banner.is-visible {
+  display: flex;
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+.dc-ch-trans-banner.is-fading {
+  opacity: 0;
+  transform: translate(-50%, -54%) scale(0.98);
+}
+.dc-ch-trans-rule {
+  width: 78%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(245, 197, 66, 0.85), transparent);
+}
+.dc-ch-trans-kicker {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 2.2px;
+  color: #d4a959;
+  text-transform: uppercase;
+}
+.dc-ch-trans-title {
+  font-size: 21px;
+  font-weight: 900;
+  letter-spacing: 1.4px;
+  color: #fef3c7;
+  text-shadow: 0 2px 14px rgba(245, 197, 66, 0.45);
+  text-align: center;
+}
+.dc-ch-trans-sub {
+  font-size: 12px;
+  font-weight: 700;
+  color: #a7f3d0;
+  letter-spacing: 0.4px;
+  text-align: center;
+}
+
+.dc-modal-card.is-diff-select {
+  width: min(640px, 94vw);
+  border-color: rgba(212, 169, 89, 0.72);
+  background: linear-gradient(165deg, rgba(20, 25, 36, 0.97), rgba(11, 14, 22, 0.98));
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.78), 0 0 24px rgba(212, 169, 89, 0.16);
+}
+.dc-diff-note {
+  margin-bottom: 10px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 169, 89, 0.34);
+  background: rgba(15, 20, 31, 0.78);
+  color: #e2d5b3;
+  font-size: 12px;
+  font-weight: 700;
+}
+.dc-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.dc-diff-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 112px;
+  padding: 12px 13px;
+  border-radius: 11px;
+  border: 1.5px solid rgba(148, 163, 184, 0.32);
+  background: linear-gradient(160deg, rgba(26, 33, 48, 0.92), rgba(14, 19, 30, 0.96));
+  color: #f8fafc;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+}
+.dc-diff-card:hover:not(:disabled) {
+  border-color: rgba(245, 197, 66, 0.76);
+  transform: translateY(-1px);
+}
+.dc-diff-card.is-selected {
+  border-color: #f5c542;
+  background: linear-gradient(160deg, rgba(58, 44, 20, 0.92), rgba(20, 22, 32, 0.97));
+  box-shadow: 0 0 18px rgba(245, 197, 66, 0.28), inset 0 1px 0 rgba(254, 240, 138, 0.28);
+}
+.dc-diff-card.is-locked,
+.dc-diff-card:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  border-color: rgba(100, 116, 139, 0.28);
+}
+.dc-diff-badge {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: #fde68a;
+  background: rgba(180, 128, 42, 0.26);
+  border: 1px solid rgba(245, 197, 66, 0.42);
+}
+.dc-diff-title {
+  font-size: 15px;
+  font-weight: 900;
+  color: #fef3c7;
+}
+.dc-diff-meta {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+  line-height: 1.35;
+}
+.dc-diff-lock-reason {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #fca5a5;
+}
+.dc-stage-stack-pill {
+  font-size: 10.5px;
+  font-weight: 900;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #fef08a;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(250, 204, 21, 0.48);
+  margin-left: auto;
+}
+
+@media (max-height: 440px) {
+  .dc-ch-trans-banner {
+    top: 24%;
+    min-width: 240px;
+    padding: 8px 22px;
+    gap: 3px;
+  }
+  .dc-ch-trans-title { font-size: 16px; }
+  .dc-ch-trans-sub { font-size: 10.5px; }
+  .dc-diff-note { margin-bottom: 6px; padding: 5px 9px; font-size: 11px; }
+  .dc-diff-grid { gap: 7px; }
+  .dc-diff-card { min-height: 82px; padding: 8px 10px; gap: 4px; }
+  .dc-diff-title { font-size: 13px; }
+  .dc-diff-meta { font-size: 10.5px; }
+}

@@ -3,7 +3,7 @@
 
   var NS = window.__DUOCRYPT__ = window.__DUOCRYPT__ || {};
 
-  NS.VERSION = '0.5.1';
+  NS.VERSION = '0.5.2';
 
   // Strict local-only dev guard: public domains (e.g. Vercel) ALWAYS lock out ?debug=1 & scene jump tools!
   function detectLocalDev() {
@@ -300,6 +300,10 @@
       countedRoomsCleared: 0,
       totalCountedTarget: 5,
       elitesCleared: 0,
+      chaptersClearedInRun: [],
+      bossesDefeatedInRun: 0,
+      totalRoomsClearedInRun: 0,
+      totalElitesClearedInRun: 0,
       currentRoomIsElite: false,
       sharedXp: 0,
       sharedLevel: 1,
@@ -309,7 +313,12 @@
       pendingUpgradeDrafts: 0,
       pendingStageDraft: false,
       pendingEliteRelicDraft: false,
+      pendingBossRelicDraft: false,
       pendingRelicDrop: null,
+      pendingChapterAdvance: null,
+      chapterTransitionTimer: 0,
+      chapterTransitionTitle: '',
+      chapterTransitionSub: '',
       routeMapOpen: false,
       routeMapMode: 'select',
       routeVotes: { P1: null, P2: null },

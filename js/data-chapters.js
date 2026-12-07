@@ -44,22 +44,45 @@
     }
   ];
 
+  // Phase 5.2 全三章連貫遠征進階曲線、商店物價階梯與金幣倍率
+  var CHAPTER_ESCALATION = [
+    { chapterId: 'ch1_mist', hpMult: 1.0, poiseMult: 1.0, atkMult: 1.0, shopPriceMult: 1.0, goldDropMult: 1.0 },
+    { chapterId: 'ch2_forge', hpMult: 1.65, poiseMult: 1.35, atkMult: 1.30, shopPriceMult: 1.35, goldDropMult: 1.25 },
+    { chapterId: 'ch3_void', hpMult: 2.20, poiseMult: 1.60, atkMult: 1.50, shopPriceMult: 1.75, goldDropMult: 1.50 }
+  ];
+
+  function getChapterEscalation(chapterIndexOrId) {
+    if (typeof chapterIndexOrId === 'string') {
+      for (var i = 0; i < CHAPTER_ESCALATION.length; i++) {
+        if (CHAPTER_ESCALATION[i].chapterId === chapterIndexOrId) return CHAPTER_ESCALATION[i];
+      }
+      return CHAPTER_ESCALATION[0];
+    }
+    var idx = NS.utils.clamp(chapterIndexOrId | 0, 0, CHAPTER_ESCALATION.length - 1);
+    return CHAPTER_ESCALATION[idx];
+  }
+
   function getRoomScaling(chapterIndex, roomStep, difficulty) {
     var chIdx = NS.utils.clamp(chapterIndex | 0, 0, CHAPTER_SCALING_CURVES.length - 1);
     var step = Math.max(0, roomStep | 0);
     var curve = CHAPTER_SCALING_CURVES[chIdx];
+    var esc = CHAPTER_ESCALATION[chIdx] || CHAPTER_ESCALATION[0];
     var diffKey = typeof difficulty === 'string' ? difficulty : ('diff_' + (difficulty || 1));
     var diffDef = DIFFICULTIES[diffKey] || DIFFICULTIES.diff_1;
 
     var lastIdx = curve.hpSteps.length - 1;
-    var rawHp = step <= lastIdx ? curve.hpSteps[step] : (curve.hpSteps[lastIdx] + (step - lastIdx) * curve.extraHpStep);
-    var rawAtk = step <= lastIdx ? curve.atkSteps[step] : (curve.atkSteps[lastIdx] + (step - lastIdx) * curve.extraAtkStep);
-    var rawPoise = step <= lastIdx ? curve.poiseSteps[step] : (curve.poiseSteps[lastIdx] + (step - lastIdx) * 0.14);
+    var baseHp = step <= lastIdx ? curve.hpSteps[step] : (curve.hpSteps[lastIdx] + (step - lastIdx) * curve.extraHpStep);
+    var baseAtk = step <= lastIdx ? curve.atkSteps[step] : (curve.atkSteps[lastIdx] + (step - lastIdx) * curve.extraAtkStep);
+    var basePoise = step <= lastIdx ? curve.poiseSteps[step] : (curve.poiseSteps[lastIdx] + (step - lastIdx) * 0.14);
+    var rawHp = baseHp * esc.hpMult;
+    var rawAtk = baseAtk * esc.atkMult;
+    var rawPoise = basePoise * esc.poiseMult;
     var cdMult = step >= 3 ? 0.84 : (step >= 2 ? 0.91 : 1.0);
     return {
       chapterIndex: chIdx,
       roomStep: step,
       difficulty: diffDef.level,
+      chapterEscalation: esc,
       rawHpMult: Number(rawHp.toFixed(4)),
       rawAtkMult: Number(rawAtk.toFixed(4)),
       rawPoiseMult: Number(rawPoise.toFixed(4)),
@@ -361,9 +384,9 @@
       poiseArmorDR: 0.35,
       poiseBreakVulnMult: 1.50,
       hasTwoBarPhase2: true,
-      fixedPhaseHp: { p1Solo: 3000, p2Solo: 3200 },
+      fixedPhaseHp: { p1Solo: 4950, p2Solo: 5280 },
       phaseTransitionSec: 2.2,
-      maxHp: 3000,
+      maxHp: 4950,
       maxPoise: 320,
       speed: 2.80,
       radius: 1.55,
@@ -379,21 +402,21 @@
       channelDurationSec: 4.0,
       channelInterruptPoise: 160,
       channelCooldownSec: 21.0,
-      channelFailDmg: 58,
+      channelFailDmg: 75,
       channelInterruptStunSec: 4.8,
       totemDefId: 'furnace_core',
       totemFirstDelaySec: 999,
       totemCooldownSec: 17.5,
       totemMaxActive: 2,
       patterns: [
-        { id: 'colossus_twin_cone', name: '重錘二連震波', type: 'twin_cone', isHammer: true, windup: 0.74, range: 5.8, arc: 2.05, dmg: 26 },
-        { id: 'colossus_fissure', name: '熔岩裂地波', type: 'fissure_line', isHammer: true, windup: 0.82, length: 12.2, width: 2.8, dmg: 30 },
-        { id: 'colossus_mortar', name: '高拋岩漿彈', type: 'mortar_barrage', isHammer: false, windup: 1.35, radius: 2.7, count: 2, dmg: 22, poolDuration: 4.0, poolDps: 12 }
+        { id: 'colossus_twin_cone', name: '重錘二連震波', type: 'twin_cone', isHammer: true, windup: 0.74, range: 5.8, arc: 2.05, dmg: 34 },
+        { id: 'colossus_fissure', name: '熔岩裂地波', type: 'fissure_line', isHammer: true, windup: 0.82, length: 12.2, width: 2.8, dmg: 39 },
+        { id: 'colossus_mortar', name: '高拋岩漿彈', type: 'mortar_barrage', isHammer: false, windup: 1.35, radius: 2.7, count: 2, dmg: 29, poolDuration: 4.0, poolDps: 15 }
       ],
       phase2Patterns: [
-        { id: 'colossus_p2_sweep', name: '雙手烈焰重橫掃', type: 'p2_wide_sweep', isHammer: true, windup: 0.82, range: 6.6, arc: 2.55, dmg: 34 },
-        { id: 'colossus_p2_jumpslam', name: '躍起雙手重砸裂地', type: 'p2_jump_slam', isHammer: true, windup: 1.05, radius: 5.2, dmg: 38 },
-        { id: 'colossus_p2_fissure', name: '超巨錘熔岩斷層', type: 'fissure_line', isHammer: true, windup: 0.78, length: 13.5, width: 3.3, dmg: 34 }
+        { id: 'colossus_p2_sweep', name: '雙手烈焰重橫掃', type: 'p2_wide_sweep', isHammer: true, windup: 0.82, range: 6.6, arc: 2.55, dmg: 44 },
+        { id: 'colossus_p2_jumpslam', name: '躍起雙手重砸裂地', type: 'p2_jump_slam', isHammer: true, windup: 1.05, radius: 5.2, dmg: 49 },
+        { id: 'colossus_p2_fissure', name: '超巨錘熔岩斷層', type: 'fissure_line', isHammer: true, windup: 0.78, length: 13.5, width: 3.3, dmg: 44 }
       ]
     },
     furnace_core: {
@@ -514,9 +537,9 @@
       poiseArmorDR: 0.35,
       poiseBreakVulnMult: 1.50,
       hasTwoBarPhase2: true,
-      fixedPhaseHp: { p1Solo: 3300, p2Solo: 3500 },
+      fixedPhaseHp: { p1Solo: 7260, p2Solo: 7700 },
       phaseTransitionSec: 2.2,
-      maxHp: 3300,
+      maxHp: 7260,
       maxPoise: 340,
       speed: 3.00,
       radius: 1.50,
@@ -531,21 +554,21 @@
       channelDurationSec: 4.0,
       channelInterruptPoise: 170,
       channelCooldownSec: 21.0,
-      channelFailDmg: 64,
+      channelFailDmg: 96,
       channelInterruptStunSec: 4.8,
       totemDefId: 'void_crystal',
       totemFirstDelaySec: 8.0,
       totemCooldownSec: 17.0,
       totemMaxActive: 2,
       patterns: [
-        { id: 'weaver_star_fan', name: '星界追蹤齊射', type: 'weaver_star_fan', windup: 0.72, count: 5, dmg: 22 },
-        { id: 'weaver_rift_mines', name: '虛空裂隙地雷', type: 'weaver_rift_mines', windup: 1.40, radius: 2.65, count: 2, dmg: 28 },
-        { id: 'weaver_void_lance', name: '織命星貫波', type: 'fissure_line', windup: 0.78, length: 13.0, width: 2.6, dmg: 30 }
+        { id: 'weaver_star_fan', name: '星界追蹤齊射', type: 'weaver_star_fan', windup: 0.72, count: 5, dmg: 33 },
+        { id: 'weaver_rift_mines', name: '虛空裂隙地雷', type: 'weaver_rift_mines', windup: 1.40, radius: 2.65, count: 2, dmg: 42 },
+        { id: 'weaver_void_lance', name: '織命星貫波', type: 'fissure_line', windup: 0.78, length: 13.0, width: 2.6, dmg: 45 }
       ],
       phase2Patterns: [
-        { id: 'weaver_p2_blink_scythe', name: '閃現雙鐮連斬', type: 'weaver_p2_blink_scythe', windup: 0.78, range: 6.2, arc: 2.45, dmg: 34 },
-        { id: 'weaver_p2_halo_lasers', name: '星界光輪掃射', type: 'weaver_p2_halo_lasers', windup: 1.50, duration: 3.4, length: 13.4, dmg: 18 },
-        { id: 'weaver_p2_gravity_pull', name: '黑洞引力奇點', type: 'weaver_p2_gravity_pull', windup: 0.90, duration: 2.6, pullStrength: 3.6, radius: 10.5, dmg: 26 }
+        { id: 'weaver_p2_blink_scythe', name: '閃現雙鐮連斬', type: 'weaver_p2_blink_scythe', windup: 0.78, range: 6.2, arc: 2.45, dmg: 51 },
+        { id: 'weaver_p2_halo_lasers', name: '星界光輪掃射', type: 'weaver_p2_halo_lasers', windup: 1.50, duration: 3.4, length: 13.4, dmg: 27 },
+        { id: 'weaver_p2_gravity_pull', name: '黑洞引力奇點', type: 'weaver_p2_gravity_pull', windup: 0.90, duration: 2.6, pullStrength: 3.6, radius: 10.5, dmg: 39 }
       ]
     },
     void_crystal: {
@@ -1167,6 +1190,8 @@
     getSceneVariantMeta: getSceneVariantMeta,
     difficulties: DIFFICULTIES,
     economyBaselines: ECONOMY_BASELINES,
+    chapterEscalation: CHAPTER_ESCALATION,
+    getChapterEscalation: getChapterEscalation,
     enemies: ENEMIES,
     coopEvents: COOP_EVENTS,
     getRoomScaling: getRoomScaling,

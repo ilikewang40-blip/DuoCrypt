@@ -9,7 +9,7 @@
   <title>地城雙契 DuoCrypt</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f141e'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%23f5c542' stroke-width='4'/%3E%3Cpath d='M32 14 L43 39 L32 33 L21 39 Z' fill='%23ff6b1a'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/style.css?v=0.5.1">
+  <link rel="stylesheet" href="css/style.css?v=0.5.2">
   <script>
     (function () {
       'use strict';
@@ -180,7 +180,7 @@
       </div>
       <button type="button" id="hud-wave-pill" class="dc-wave-pill" aria-label="檢視分支路線圖" title="檢視分支路線圖">
         <span id="hud-wave-icon" class="dc-wave-ico" aria-hidden="true"></span>
-        <span id="hud-wave-text">第 1/9 層</span>
+        <span id="hud-wave-text">Ch1 · 1/9</span>
       </button>
     </div>
 
@@ -224,7 +224,7 @@
     <span id="embark-icon-slot" class="dc-embark-icon" aria-hidden="true"></span>
     <span class="dc-embark-copy">
       <span class="dc-embark-title">出戰</span>
-      <span id="embark-target-sub" class="dc-embark-sub">第 I 章 · 難度 I</span>
+      <span id="embark-target-sub" class="dc-embark-sub">全三章遠征</span>
     </span>
   </button>
 
@@ -248,10 +248,17 @@
       <span id="dot-meta-cloud" class="dc-status-dot is-cyan" aria-hidden="true"></span>
     </button>
   </nav>
-  <span id="lobby-ver-tag" class="dc-ver-tag">v0.5.1</span>
+  <span id="lobby-ver-tag" class="dc-ver-tag">v0.5.2</span>
 
   <div id="coop-status-banner" role="status" aria-live="polite"></div>
   <div id="levelup-banner" role="status" aria-live="polite"></div>
+  <div id="chapter-transition-banner" class="dc-ch-trans-banner" role="status" aria-live="polite" aria-hidden="true">
+    <div class="dc-ch-trans-rule"></div>
+    <div id="ch-trans-kicker" class="dc-ch-trans-kicker"></div>
+    <div id="ch-trans-title" class="dc-ch-trans-title"></div>
+    <div id="ch-trans-sub" class="dc-ch-trans-sub"></div>
+    <div class="dc-ch-trans-rule"></div>
+  </div>
   <button type="button" id="btn-room-interact" class="dc-interact-btn" aria-label="場景互動"></button>
 
   <div id="noncombat-bar">
@@ -497,22 +504,22 @@
   <!-- Three.js r149 UMD (CDN primary; capture-phase listener falls back to vendor/three.min.js) -->
   <script id="three-cdn-script" src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
   <!-- Local-Pinned Official Supabase JS v2 UMD (zero external CDN, zero unsafe-eval) -->
-  <script src="vendor/supabase.min.js?v=0.5.1"></script>
-  <!-- DuoCrypt Zero-Build Ordered Scripts (Spec Section 2 Contract v0.5.1) -->
-  <script src="js/config.js?v=0.5.1"></script>
-  <script src="js/prng-utils.js?v=0.5.1"></script>
-  <script src="js/data-weapons.js?v=0.5.1"></script>
-  <script src="js/data-cards.js?v=0.5.1"></script>
-  <script src="js/data-chapters.js?v=0.5.1"></script>
-  <script src="js/data-meta.js?v=0.5.1"></script>
-  <script src="js/engine-save.js?v=0.5.1"></script>
-  <script src="js/engine-rig.js?v=0.5.1"></script>
-  <script src="js/engine-audio.js?v=0.5.1"></script>
-  <script src="js/engine-net.js?v=0.5.1"></script>
-  <script src="js/engine-combat.js?v=0.5.1"></script>
-  <script src="js/engine-ai.js?v=0.5.1"></script>
-  <script src="js/engine-camera.js?v=0.5.1"></script>
-  <script src="js/engine-ui.js?v=0.5.1"></script>
-  <script src="js/engine-boot.js?v=0.5.1"></script>
+  <script src="vendor/supabase.min.js?v=0.5.2"></script>
+  <!-- DuoCrypt Zero-Build Ordered Scripts (Spec Section 2 Contract v0.5.2) -->
+  <script src="js/config.js?v=0.5.2"></script>
+  <script src="js/prng-utils.js?v=0.5.2"></script>
+  <script src="js/data-weapons.js?v=0.5.2"></script>
+  <script src="js/data-cards.js?v=0.5.2"></script>
+  <script src="js/data-chapters.js?v=0.5.2"></script>
+  <script src="js/data-meta.js?v=0.5.2"></script>
+  <script src="js/engine-save.js?v=0.5.2"></script>
+  <script src="js/engine-rig.js?v=0.5.2"></script>
+  <script src="js/engine-audio.js?v=0.5.2"></script>
+  <script src="js/engine-net.js?v=0.5.2"></script>
+  <script src="js/engine-combat.js?v=0.5.2"></script>
+  <script src="js/engine-ai.js?v=0.5.2"></script>
+  <script src="js/engine-camera.js?v=0.5.2"></script>
+  <script src="js/engine-ui.js?v=0.5.2"></script>
+  <script src="js/engine-boot.js?v=0.5.2"></script>
 </body>
 </html>

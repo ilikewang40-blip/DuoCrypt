@@ -256,6 +256,9 @@
         }
       }
     }
+    if (actor.fallbackMaxHpPct > 0) {
+      mods.hpPct = (mods.hpPct || 0) + actor.fallbackMaxHpPct;
+    }
 
     actor.computedMods = mods;
     var w = getWeapon(actor.weaponId);
@@ -2492,12 +2495,15 @@
 
     var net = NS.engine.net;
     var isCoop = !!(o.mode === 'coop' || (net && net.isCoopActive() && net.isHost() && NS.state.coop && NS.state.coop.peerPresent));
-    var chapterId = o.chapterId || (NS.state.lobbySelection && NS.state.lobbySelection.chapterId) || 'ch1_mist';
+    var allowDirectChapter = !!(NS.config && NS.config.IS_LOCAL_DEV && NS.config.flags &&
+      (NS.config.flags.debug || NS.config.flags.smoketest || NS.config.flags.layoutaudit || NS.config.flags.captureScene));
+    // Phase 5.2 Continuous 3-Chapter Expedition: formal runs ALWAYS start at Ch1 Layer 1; only local dev debug/test tools can jump directly to Ch2/Ch3!
+    var chapterId = (allowDirectChapter && o.chapterId && !o.formalEmbark) ? o.chapterId : 'ch1_mist';
     var diffLevel = o.difficulty || (NS.state.lobbySelection && NS.state.lobbySelection.difficulty) || 1;
     var chDef = (NS.data.chapters && NS.data.chapters.chapters && NS.data.chapters.chapters[chapterId]) || NS.data.chapters.chapters.ch1_mist;
     var chapterNum = (chDef && typeof chDef.index === 'number') ? (chDef.index + 1) : 1;
 
-    // Phase 3C Strict Unlock Intersection Hard Guard (Math.min(hostMax, guestMax); only IS_LOCAL_DEV && ?debug=1 with explicit allowDebugBypass can bypass!)
+    // Phase 5.2 Strict Difficulty Intersection Hard Guard (Math.min(hostMax, guestMax); no lobby chapter lock!)
     if (net && net.checkUnlockAllowed) {
       var unlockChk = net.checkUnlockAllowed(chapterNum, diffLevel, { allowDebugBypass: !!o.allowDebugBypass });
       if (!unlockChk.ok) {
@@ -2647,6 +2653,7 @@
     actor.stageCards = [];
     actor.relics = [];
     actor.awakenings = [];
+    actor.fallbackMaxHpPct = 0;
     actor.gold = 0;
     actor.freeRerollsLeft = 1;
     actor.rerollCount = 0;
@@ -2767,7 +2774,7 @@
       maxPoise: scaledPoise,
       dmg: scaledDmg,
       xp: def.xp || 9,
-      gold: def.gold || 5,
+      gold: Math.max(1, Math.round((def.gold || 5) * ((scaling.chapterEscalation && scaling.chapterEscalation.goldDropMult) || 1.0))),
       potionCharge: def.potionCharge || 8,
       attackRange: def.attackRange || 2.2,
       preferredDist: def.preferredDist || 0,
@@ -3055,7 +3062,10 @@
     if (!node) return;
     if (run.clearedNodeIds.indexOf(node.id) === -1) {
       run.clearedNodeIds.push(node.id);
-      if (node.counted) run.countedRoomsCleared += 1;
+      if (node.counted) {
+        run.countedRoomsCleared += 1;
+        run.totalRoomsClearedInRun = (run.totalRoomsClearedInRun || 0) + 1;
+      }
       if (NS.engine.save && NS.engine.save.markHasPlayed) {
         NS.engine.save.markHasPlayed(NS.state.meta);
       }
@@ -3152,6 +3162,7 @@
     }
     if (isElite) {
       run.elitesCleared = (run.elitesCleared || 0) + 1;
+      run.totalElitesClearedInRun = (run.totalElitesClearedInRun || 0) + 1;
       run.pendingEliteRelicDraft = true;
     }
 
@@ -3217,6 +3228,66 @@
         return;
       }
       run.pendingUpgradeDrafts = 0;
+    }
+
+    if (run.pendingBossRelicDraft) {
+      var chBossData = (NS.data.chapters && NS.data.chapters.chapters && NS.data.chapters.chapters[run.chapterId]) || null;
+      var bossRelicId = (chBossData && chBossData.bossRelicId) || 'boss_mist_heart';
+      var bossRelDef = NS.data.cards && NS.data.cards.relics ? NS.data.cards.relics[bossRelicId] : null;
+      var brChoices = [];
+      var exclIds = (p.relics || []).slice();
+      if (bossRelDef && exclIds.indexOf(bossRelDef.id) === -1) {
+        exclIds.push(bossRelDef.id);
+        brChoices.push({
+          id: bossRelDef.id,
+          name: bossRelDef.name,
+          rarity: bossRelDef.rarity || 'legendary',
+          desc: bossRelDef.desc,
+          mods: bossRelDef.mods
+        });
+      }
+      var extraRelics = (NS.data.cards && NS.data.cards.rollRelicChoices)
+        ? NS.data.cards.rollRelicChoices(exclIds, Math.max(0, 3 - brChoices.length), {
+          chapterId: run.chapterId,
+          chapterIdx: run.chapterIndex,
+          rarityBoostPct: ((p && p.computedMods && p.computedMods.rarityBoostPct) || 0) + 0.35
+        })
+        : [];
+      for (var bri = 0; bri < extraRelics.length; bri++) brChoices.push(extraRelics[bri]);
+      if (brChoices.length > 0) {
+        run.rewardQueueIndex = (run.rewardQueueIndex || 0) + 1;
+        run.rewardQueueTotal = Math.max(run.rewardQueueTotal || 1, run.rewardQueueIndex + (run.pendingStageDraft ? 1 : 0));
+        run.activeDraft = {
+          type: 'boss_relic',
+          title: '首領戰利 · 傳說遺物三選一',
+          allowReroll: false,
+          queueIndex: run.rewardQueueIndex,
+          queueTotal: run.rewardQueueTotal,
+          choices: brChoices
+        };
+        NS.state.mode = 'reward';
+        if (NS.engine.ui && NS.engine.ui.onModeChanged) NS.engine.ui.onModeChanged('reward');
+        return;
+      }
+      run.pendingBossRelicDraft = false;
+    }
+
+    if (run.pendingRelicDrop && (run.pendingStageDraft || run.pendingChapterAdvance)) {
+      var pendingRelId = run.pendingRelicDrop;
+      if (p.relics.length < NS.config.RELIC_MAX_SLOTS) {
+        equipRelicOnActor(p, pendingRelId);
+        run.pendingRelicDrop = null;
+      } else {
+        run.activeDraft = {
+          type: 'relic_replace',
+          title: '遺物欄位已滿（6/6）— 選擇替換或分解',
+          allowReroll: false,
+          relic: NS.data.cards.relics[pendingRelId]
+        };
+        NS.state.mode = 'reward';
+        if (NS.engine.ui && NS.engine.ui.onModeChanged) NS.engine.ui.onModeChanged('reward');
+        return;
+      }
     }
 
     if (run.pendingStageDraft) {
@@ -3302,6 +3373,16 @@
       finalizeRunSummary(true, 'clear');
       return;
     }
+    if (run.pendingChapterAdvance) {
+      run.portalOpen = true;
+      if (_env && _env.setPortalOpen) _env.setPortalOpen(true);
+      if (NS.engine.audio) NS.engine.audio.playPortalOpen();
+      var nextChId = run.pendingChapterAdvance.nextChapterId;
+      var gateToast = nextChId === 'ch3_void'
+        ? '北側鍛鐵閘門已開啟，步入傳送門前往第三章'
+        : '北側出口已開啟，步入傳送門前往第二章';
+      if (NS.engine.ui) NS.engine.ui.showToast(gateToast);
+    }
     NS.state.mode = 'noncombat';
     if (NS.engine.ui && NS.engine.ui.onModeChanged) NS.engine.ui.onModeChanged('noncombat');
   }
@@ -3364,24 +3445,56 @@
     return true;
   }
 
+  function applyFallbackSupplyCard(actor, cardId) {
+    if (!actor) return false;
+    if (cardId === 'fallback_max_hp') {
+      var prevMax = actor.maxHp || 100;
+      actor.fallbackMaxHpPct = (actor.fallbackMaxHpPct || 0) + 0.15;
+      recomputeActorMods(actor);
+      var gain = Math.max(15, actor.maxHp - prevMax);
+      actor.hp = Math.min(actor.maxHp, actor.hp + gain);
+      return true;
+    }
+    if (cardId === 'fallback_gold_80') {
+      actor.gold = (actor.gold || 0) + 80;
+      return true;
+    }
+    if (cardId === 'fallback_potion_shield') {
+      actor.potionCharges = NS.config.POTION_MAX_CHARGES;
+      actor.potionProgress = 0;
+      actor.shieldHp = Math.max(actor.shieldHp || 0, 70);
+      actor.shieldTimer = Math.max(actor.shieldTimer || 0, 20);
+      return true;
+    }
+    return false;
+  }
+
   function pickUpgradeCard(cardId) {
     var run = NS.state.run;
     var p = NS.state.player;
     var partner = NS.state.partner;
     if (!run.activeDraft || run.activeDraft.type !== 'upgrade') return false;
     var def = NS.data.cards.upgradeCards[cardId];
-    if (!def) return false;
-
-    p.upgradeCards[cardId] = Math.min(def.maxLevel, (p.upgradeCards[cardId] || 0) + 1);
-    recomputeActorMods(p);
+    if (!def) {
+      if (!applyFallbackSupplyCard(p, cardId)) return false;
+    } else {
+      var cap = def.maxStacks || def.maxLevel || 3;
+      p.upgradeCards[cardId] = Math.min(cap, (p.upgradeCards[cardId] || 0) + 1);
+      recomputeActorMods(p);
+    }
 
     if (partner && NS.engine.ai && (!NS.engine.net || !NS.engine.net.isPeerHumanControlled())) {
       var aiChoices = NS.data.cards.rollUpgradeChoices(partner.upgradeCards, 3, partner.role);
       var aiPick = NS.engine.ai.autoChooseUpgradeCard(partner, aiChoices);
       if (aiPick) {
         var aiDef = NS.data.cards.upgradeCards[aiPick];
-        partner.upgradeCards[aiPick] = Math.min(aiDef.maxLevel, (partner.upgradeCards[aiPick] || 0) + 1);
-        recomputeActorMods(partner);
+        if (aiDef) {
+          var aiCap = aiDef.maxStacks || aiDef.maxLevel || 3;
+          partner.upgradeCards[aiPick] = Math.min(aiCap, (partner.upgradeCards[aiPick] || 0) + 1);
+          recomputeActorMods(partner);
+        } else {
+          applyFallbackSupplyCard(partner, aiPick);
+        }
       }
     }
 
@@ -3398,19 +3511,31 @@
     var partner = NS.state.partner;
     if (!run.activeDraft || run.activeDraft.type !== 'stage') return false;
     var def = NS.data.cards.stageCards[cardId];
-    if (!def) return false;
-
-    if (p.stageCards.indexOf(cardId) === -1) {
-      p.stageCards.push(cardId);
-      recomputeActorMods(p);
+    if (!def) {
+      if (!applyFallbackSupplyCard(p, cardId)) return false;
+    } else {
+      var curStacks = NS.data.cards.countStageCardStacks ? NS.data.cards.countStageCardStacks(p.stageCards, cardId) : (p.stageCards.indexOf(cardId) !== -1 ? 1 : 0);
+      var capS = def.maxStacks || 3;
+      if (curStacks < capS) {
+        p.stageCards.push(cardId);
+        recomputeActorMods(p);
+      }
     }
 
     if (partner && NS.engine.ai && (!NS.engine.net || !NS.engine.net.isPeerHumanControlled())) {
       var aiChoices = NS.data.cards.rollStageChoices(run.chapterIndex, partner.weaponId, partner.stageCards, 3);
       var aiPick = NS.engine.ai.autoChooseStageCard(partner, aiChoices);
-      if (aiPick && partner.stageCards.indexOf(aiPick) === -1) {
-        partner.stageCards.push(aiPick);
-        recomputeActorMods(partner);
+      if (aiPick) {
+        var aiSDef = NS.data.cards.stageCards[aiPick];
+        if (aiSDef) {
+          var aiCur = NS.data.cards.countStageCardStacks ? NS.data.cards.countStageCardStacks(partner.stageCards, aiPick) : 0;
+          if (aiCur < (aiSDef.maxStacks || 3)) {
+            partner.stageCards.push(aiPick);
+            recomputeActorMods(partner);
+          }
+        } else {
+          applyFallbackSupplyCard(partner, aiPick);
+        }
       }
     }
 
@@ -3425,10 +3550,12 @@
     var run = NS.state.run;
     var p = NS.state.player;
     var partner = NS.state.partner;
-    if (!run.activeDraft || run.activeDraft.type !== 'elite_relic') return false;
+    if (!run.activeDraft || (run.activeDraft.type !== 'elite_relic' && run.activeDraft.type !== 'boss_relic')) return false;
     if (!relicId || !NS.data.cards.relics[relicId]) return false;
 
-    run.pendingEliteRelicDraft = false;
+    var isBossRel = run.activeDraft.type === 'boss_relic';
+    if (isBossRel) run.pendingBossRelicDraft = false;
+    else run.pendingEliteRelicDraft = false;
     run.activeDraft = null;
 
     if (p.relics.length < NS.config.RELIC_MAX_SLOTS) {
@@ -3438,7 +3565,7 @@
         if (aiRelic) equipRelicOnActor(partner, aiRelic.id);
       }
       if (NS.engine.audio) NS.engine.audio.playPickup();
-      if (NS.engine.ui) NS.engine.ui.showToast('獲得菁英遺物：' + NS.data.cards.relics[relicId].name);
+      if (NS.engine.ui) NS.engine.ui.showToast((isBossRel ? '獲得首領遺物：' : '獲得菁英遺物：') + NS.data.cards.relics[relicId].name);
     } else {
       run.pendingRelicDrop = relicId;
     }
@@ -3582,7 +3709,9 @@
     } else if (item.type === 'stage_card') {
       p.gold -= item.price;
       item.sold = true;
-      if (p.stageCards.indexOf(item.id) === -1) {
+      var scDef = NS.data.cards.stageCards[item.id];
+      var scCur = NS.data.cards.countStageCardStacks ? NS.data.cards.countStageCardStacks(p.stageCards, item.id) : (p.stageCards.indexOf(item.id) !== -1 ? 1 : 0);
+      if (scCur < ((scDef && scDef.maxStacks) || 3)) {
         p.stageCards.push(item.id);
         recomputeActorMods(p);
       }
@@ -3819,7 +3948,139 @@
     var run = NS.state.run;
     if (!run || !run.active || !run.portalOpen) return false;
     if (NS.state.mode !== 'noncombat') return false;
+    // Phase 5.2 Continuous 3-Chapter Expedition: walking through Boss exit gate advances seamlessly to next chapter!
+    if (run.pendingChapterAdvance && run.pendingChapterAdvance.nextChapterId) {
+      var net = NS.engine.net;
+      if (run.mode === 'coop' && net && net.isCoopActive() && !net.isHost()) {
+        if (net.sendChapterAdvanceRequest) net.sendChapterAdvanceRequest(run.pendingChapterAdvance.nextChapterId);
+        return true;
+      }
+      return advanceToNextChapter();
+    }
     return openRouteMap('select');
+  }
+
+  function advanceToNextChapter(opts) {
+    var o = opts || {};
+    var run = NS.state.run;
+    var p = NS.state.player;
+    var partner = NS.state.partner;
+    if (!run || !run.active) return false;
+
+    var nextChapterId = o.nextChapterId ||
+      (run.pendingChapterAdvance && run.pendingChapterAdvance.nextChapterId) ||
+      (run.chapterId === 'ch1_mist' ? 'ch2_forge' : (run.chapterId === 'ch2_forge' ? 'ch3_void' : null));
+    if (!nextChapterId || !NS.data.chapters || !NS.data.chapters.chapters[nextChapterId]) return false;
+
+    var chDef = NS.data.chapters.chapters[nextChapterId];
+    var nextIdx = typeof chDef.index === 'number' ? chDef.index : (nextChapterId === 'ch3_void' ? 2 : 1);
+    var salt = nextIdx === 1 ? 0x2c91a3f5 : 0x5f3759df;
+    var baseSeed = (run.matchSeed || NS.state.matchSeed || 1337) >>> 0;
+    var nextRouteSeed = o.nextRouteSeed ? (o.nextRouteSeed >>> 0) : ((((baseSeed ^ salt) + nextIdx * 7919) >>> 0) || 202652);
+
+    var net = NS.engine.net;
+    if (run.mode === 'coop' && net && net.isCoopActive() && net.isHost() && !o.fromNetwork) {
+      if (net.broadcastChapterAdvance) net.broadcastChapterAdvance(nextChapterId, nextRouteSeed);
+    }
+
+    // Ensure previous chapter recorded as cleared in run state
+    if (!Array.isArray(run.chaptersClearedInRun)) run.chaptersClearedInRun = [];
+    if (run.chapterId && run.chaptersClearedInRun.indexOf(run.chapterId) === -1) {
+      run.chaptersClearedInRun.push(run.chapterId);
+    }
+
+    NS.utils.initPrng(nextRouteSeed, o.prngStep || 0);
+    var mapInfo = NS.data.chapters.generateChapterRouteMap(nextChapterId, nextRouteSeed);
+
+    // 100% Full HP Heal & Revive on BOTH player and partner — 100% preserving cards, relics, level, gold & stats!
+    var actors = [p, partner];
+    for (var ai = 0; ai < actors.length; ai++) {
+      var ac = actors[ai];
+      if (!ac) continue;
+      restoreStandingRig(ac);
+      ac.downed = false;
+      ac.spectating = false;
+      ac.bleedTimer = 0;
+      ac.reviveProgress = 0;
+      ac.actionState = 'IDLE';
+      ac.reloading = false;
+      ac.reloadTimer = 0;
+      ac.cdDodge = 0;
+      ac.cdSkill1 = 0;
+      ac.cdSkill2 = 0;
+      ac.voidErosionTimer = 0;
+      ac.shieldHp = 0;
+      ac.shieldTimer = 0;
+      recomputeActorMods(ac);
+      ac.hp = ac.maxHp;
+      ac.ammo = ac.maxAmmo;
+      ac.potionCharges = NS.config.POTION_MAX_CHARGES;
+      ac.potionProgress = 0;
+    }
+
+    // Swap run state cleanly into next chapter Layer 1
+    run.chapterId = nextChapterId;
+    run.chapterIndex = nextIdx;
+    run.routeThemeKey = mapInfo.themeKey || (nextIdx === 2 ? 'void_star_chart' : 'forge_blueprint');
+    run.routeMapHash = mapInfo.hash || '';
+    run.totalLayers = mapInfo.totalLayers || 9;
+    run.mapNodes = mapInfo.nodes;
+    run.currentNodeId = 'n_start';
+    run.currentLayer = 1;
+    run.visitedNodeIds = ['n_start'];
+    run.clearedNodeIds = [];
+    run.countedRoomsCleared = 0;
+    run.elitesCleared = 0;
+    run.totalCountedTarget = mapInfo.minCountedRooms || 5;
+    run.portalOpen = false;
+    run.roomCleared = false;
+    run.bossCleared = false;
+    run.pendingChapterAdvance = null;
+    run.pendingBossRelicDraft = false;
+    run.pendingEliteRelicDraft = false;
+    run.pendingStageDraft = false;
+    run.pendingRelicDrop = null;
+    run.activeDraft = null;
+    run.routeMapOpen = false;
+    run.routeVotes = { P1: null, P2: null };
+    run.routeConsensusTimer = 0;
+    run.routeConsensusNodeId = null;
+    run.routeSelectedNodeId = null;
+
+    enterMapNode('n_start', { forceRebuild: true, suppressStageEnter: true, fromNetwork: !!o.fromNetwork });
+
+    // Golden starlight full-heal VFX on arrival in new chapter Layer 1
+    if (p) {
+      spawnVfxMesh('ring', { x: p.x, z: p.z, color: 0xfde047, targetRadius: 3.4, life: 0.55 });
+      spawnVfxMesh('pillar', { x: p.x, z: p.z, color: 0x34d399, life: 0.48 });
+    }
+    if (partner) {
+      spawnVfxMesh('ring', { x: partner.x, z: partner.z, color: 0xfde047, targetRadius: 3.0, life: 0.52 });
+    }
+
+    var bannerTitle = nextChapterId === 'ch3_void'
+      ? '第三章 · 虛空聖殿'
+      : '第二章 · 熔核鍛造場';
+    var bannerSub = '全隊生命 100% 回復 · 構築完整繼承';
+    run.chapterTransitionTitle = bannerTitle;
+    run.chapterTransitionSub = bannerSub;
+    run.chapterTransitionTimer = 1.8;
+
+    if (NS.engine.audio) NS.engine.audio.playLevelUp();
+    if (NS.engine.ui && NS.engine.ui.showChapterTransitionBanner) {
+      NS.engine.ui.showChapterTransitionBanner(bannerTitle, bannerSub, 1.8);
+    }
+    return true;
+  }
+
+  function applyChapterAdvance(msg) {
+    if (!msg || !msg.nextChapterId) return false;
+    return advanceToNextChapter({
+      nextChapterId: msg.nextChapterId,
+      nextRouteSeed: msg.nextRouteSeed,
+      prngStep: msg.prngStep || 0,
+      fromNetwork: true
+    });
   }
 
   function voteRouteNode(nodeId, opts) {
@@ -3943,10 +4204,50 @@
     var run = NS.state.run;
     var p = NS.state.player;
     var partner = NS.state.partner;
-    run.bossCleared = true;
     run.roomCleared = true;
     shutdownRoomTraps();
 
+    if (!Array.isArray(run.chaptersClearedInRun)) run.chaptersClearedInRun = [];
+    if (run.chapterId && run.chaptersClearedInRun.indexOf(run.chapterId) === -1) {
+      run.chaptersClearedInRun.push(run.chapterId);
+    }
+    run.bossesDefeatedInRun = (run.bossesDefeatedInRun || 0) + 1;
+
+    var chData = NS.data.chapters.chapters[run.chapterId] || NS.data.chapters.chapters.ch1_mist;
+    var nextChapterId = run.chapterId === 'ch1_mist'
+      ? 'ch2_forge'
+      : (run.chapterId === 'ch2_forge' ? 'ch3_void' : null);
+    var bossObjDef = NS.data.chapters.enemies[chData.bossId];
+    var bossDispName = (bossObjDef && bossObjDef.name) || '遠古樹靈守衛';
+
+    awardRunMetaCurrencies(55, 50, 45);
+    if (NS.engine.audio) NS.engine.audio.playLevelUp();
+
+    if (nextChapterId) {
+      // Phase 5.2 Continuous 3-Chapter Flow (Ch1 & Ch2 Boss):
+      // 1. Boss Loot: Relic 3-Pick (chains to 6/6 replace if full) -> 2. Stage Card 3-Pick -> 3. Open North Exit Gate!
+      run.bossCleared = false;
+      run.portalOpen = false;
+      run.pendingChapterAdvance = {
+        nextChapterId: nextChapterId,
+        fromChapterId: run.chapterId
+      };
+      run.pendingBossRelicDraft = true;
+      run.pendingStageDraft = true;
+      run.pendingEliteRelicDraft = false;
+      run.pendingRelicDrop = null;
+      run.rewardQueueTotal =
+        ((run.pendingClassChange && !run.classChangeDone) ? 1 : 0) +
+        (run.pendingUpgradeDrafts || 0) + 2;
+      run.rewardQueueIndex = 0;
+
+      if (NS.engine.ui) NS.engine.ui.showToast('擊敗' + bossDispName + '！領取首領戰利後步入北側出口前往下一章');
+      advanceRewardQueue();
+      return;
+    }
+
+    // Chapter 3 Final Boss (Void Weaver) -> Final Glory Clear!
+    run.bossCleared = true;
     p.downed = false;
     p.spectating = false;
     p.hp = p.maxHp;
@@ -3961,17 +4262,14 @@
       partner.potionProgress = 0;
     }
 
-    awardRunMetaCurrencies(55, 50, 45);
-    var chData = NS.data.chapters.chapters[run.chapterId] || NS.data.chapters.chapters.ch1_mist;
     run.pendingClassChange = false;
     run.pendingUpgradeDrafts = 0;
     run.pendingStageDraft = false;
-    run.pendingRelicDrop = chData.bossRelicId || 'boss_mist_heart';
+    run.pendingBossRelicDraft = false;
+    run.pendingChapterAdvance = null;
+    run.pendingRelicDrop = chData.bossRelicId || 'boss_void_crown';
 
-    var bossObjDef = NS.data.chapters.enemies[chData.bossId];
-    var bossDispName = (bossObjDef && bossObjDef.name) || '遠古樹靈守衛';
-    if (NS.engine.audio) NS.engine.audio.playLevelUp();
-    if (NS.engine.ui) NS.engine.ui.showToast('擊敗' + bossDispName + '！獲得跨章犒賞與傳說遺物');
+    if (NS.engine.ui) NS.engine.ui.showToast('擊敗' + bossDispName + '！全三章遠征制霸達成');
 
     advanceRewardQueue();
   }
@@ -3988,9 +4286,12 @@
     if (!meta.clearedChapters) meta.clearedChapters = { diff_1: [], diff_2: [], diff_3: [] };
     if (!meta.weaponClears) meta.weaponClears = NS.createDefaultMetaSave().weaponClears;
 
-    // Phase 3C Rebalanced Economy:
-    // Diff I Ch1 Room 3-4 wipe ~ 18-28; Ch1 Clear ~ 45-55 (+25 first-clear bonus); Diff mults 1.0x / 1.75x / 2.8x
-    // crystal awarded to ALL roles; melee_seal ONLY for melee; ranged_glyph ONLY for ranged!
+    // Phase 5.2 Cumulative 3-Chapter Expedition Economy:
+    // Diff I Baseline (× diffMult 1.0x / 1.75x / 2.8x + firstClearBonus):
+    // - Wipe in Ch1 (Room 3-4): 18-28
+    // - Cleared Ch1, Wipe in Ch2: 65-85
+    // - Cleared Ch1+Ch2, Wipe in Ch3: 160-200
+    // - Full 3-Chapter Clear (Ch3 Boss): 280-340 (+60 first-clear bonus)
     var diff = Math.max(1, Math.min(3, run.difficulty || 1));
     var diffDef = (NS.data.chapters && NS.data.chapters.difficulties && NS.data.chapters.difficulties['diff_' + diff]) || { metaMult: 1.0 };
     var diffMult = diffDef.metaMult || (diff === 3 ? 2.8 : (diff === 2 ? 1.75 : 1.0));
@@ -4003,17 +4304,38 @@
     var firstClearBonus = 0;
     var basePerCurrency = 0;
     var roomsCleared = Math.max(0, run.countedRoomsCleared | 0);
+    var totalRoomsRun = Math.max(roomsCleared, run.totalRoomsClearedInRun | 0);
+    var totalElitesRun = Math.max(run.elitesCleared || 0, run.totalElitesClearedInRun || 0);
+    var chaptersClearedList = Array.isArray(run.chaptersClearedInRun) ? run.chaptersClearedInRun.slice() : [];
+    var chaptersClearedCount = chaptersClearedList.length;
     var kills = Math.max(0, run.killsThisRun | 0);
     var pPoiseBreaks = (p && p.stats ? p.stats.poiseBreaks : 0);
 
-    if (victory) {
+    if (victory && chId === 'ch3_void') {
+      // Full 3-Chapter Expedition Victory: 280-340 Diff I baseline + 60 first-clear bonus
+      var rawFull = 285 + Math.min(55, Math.floor(kills * 0.35) + totalElitesRun * 5 + pPoiseBreaks * 2 + Math.floor(totalRoomsRun * 1.5));
+      basePerCurrency = Math.round(NS.utils.clamp(rawFull, 280, 340) * diffMult);
+      if (!alreadyClearedChapter) {
+        firstClearBonus = Math.round(60 * diffMult);
+      }
+    } else if (victory) {
+      // Legacy / debug single-chapter clear (Ch1/Ch2 synthetic unit test)
       var eliteBonus = Math.min(4, (run.elitesCleared || 0) * 2);
       var rawClear = econBase.clearMin + Math.min(econBase.clearMax - econBase.clearMin, Math.floor(kills * 0.16) + pPoiseBreaks * 2 + eliteBonus);
       basePerCurrency = Math.round(NS.utils.clamp(rawClear, econBase.clearMin, econBase.clearMax) * diffMult);
       if (!alreadyClearedChapter) {
         firstClearBonus = Math.round((econBase.firstClearBonus || 25) * diffMult);
       }
+    } else if (chaptersClearedCount >= 2 || chId === 'ch3_void') {
+      // Wiped in Chapter 3 after clearing Ch1+Ch2: 160-200 Diff I baseline
+      var rawWipe3 = 162 + roomsCleared * 5 + Math.min(18, totalElitesRun * 3 + Math.floor(kills * 0.14) + pPoiseBreaks);
+      basePerCurrency = Math.round(NS.utils.clamp(rawWipe3, 160, 200) * diffMult);
+    } else if (chaptersClearedCount === 1 || chId === 'ch2_forge') {
+      // Wiped in Chapter 2 after clearing Ch1: 65-85 Diff I baseline
+      var rawWipe2 = 66 + roomsCleared * 3 + Math.min(10, totalElitesRun * 2 + Math.floor(kills * 0.12) + pPoiseBreaks);
+      basePerCurrency = Math.round(NS.utils.clamp(rawWipe2, 65, 85) * diffMult);
     } else {
+      // Wiped in Chapter 1: 18-28 at Room 3-4
       var wipeProgress = roomsCleared >= 3
         ? NS.utils.clamp(econBase.wipeMin + (roomsCleared - 3) * 4 + Math.min(5, Math.floor(kills * 0.15) + pPoiseBreaks), econBase.wipeMin, econBase.wipeMax)
         : Math.max(6, Math.min(econBase.wipeMin - 1, 6 + roomsCleared * 5 + Math.floor(kills * 0.15)));
@@ -4056,20 +4378,28 @@
       if (pArch === 'melee') meta.stats.meleeClears = (meta.stats.meleeClears || 0) + 1;
       else meta.stats.rangedClears = (meta.stats.rangedClears || 0) + 1;
 
-      if (meta.clearedChapters && Array.isArray(meta.clearedChapters[diffKey]) && meta.clearedChapters[diffKey].indexOf(chId) === -1) {
-        meta.clearedChapters[diffKey].push(chId);
-      }
-      if (p && p.weaponId && meta.weaponClears[p.weaponId] && Array.isArray(meta.weaponClears[p.weaponId][diffKey])) {
-        if (meta.weaponClears[p.weaponId][diffKey].indexOf(chId) === -1) {
-          meta.weaponClears[p.weaponId][diffKey].push(chId);
+      var clearedToRecord = (chId === 'ch3_void')
+        ? ['ch1_mist', 'ch2_forge', 'ch3_void']
+        : [chId];
+      for (var cri = 0; cri < clearedToRecord.length; cri++) {
+        var rChId = clearedToRecord[cri];
+        if (meta.clearedChapters && Array.isArray(meta.clearedChapters[diffKey]) && meta.clearedChapters[diffKey].indexOf(rChId) === -1) {
+          meta.clearedChapters[diffKey].push(rChId);
+        }
+        if (p && p.weaponId && meta.weaponClears[p.weaponId] && Array.isArray(meta.weaponClears[p.weaponId][diffKey])) {
+          if (meta.weaponClears[p.weaponId][diffKey].indexOf(rChId) === -1) {
+            meta.weaponClears[p.weaponId][diffKey].push(rChId);
+          }
         }
       }
 
-      // Phase 3C / 4B Strict Unlock Progression:
-      // Clear Ch1 -> unlock Ch2; Clear Ch2 -> unlock Ch3; Clear Ch3 on Diff I/II -> unlock Diff II/III; Clear ALL 3 chapters on Diff III -> unlock universal weapon aura!
+      // Phase 5.2 Unlock Progression:
+      // Clearing Full 3-Chapter Expedition (Ch3 Boss) unlocks next difficulty (I -> II -> III), Tier 2/3 mastery skin & Diff III universal aura!
       var chNum = chId === 'ch3_void' ? 3 : (chId === 'ch2_forge' ? 2 : 1);
       if (chNum < 3) {
         meta.unlockedChapter = Math.min(3, Math.max(meta.unlockedChapter || 1, chNum + 1));
+      } else {
+        meta.unlockedChapter = 3;
       }
       var clearedAll3 = meta.clearedChapters[diffKey] &&
         meta.clearedChapters[diffKey].indexOf('ch1_mist') !== -1 &&
@@ -4127,13 +4457,18 @@
       difficulty: diff,
       chapterId: chId,
       chapterName: (NS.data.chapters.chapters[chId] || NS.data.chapters.chapters.ch1_mist).name,
+      reachedChapterLabel: chId === 'ch3_void' ? '第三章' : (chId === 'ch2_forge' ? '第二章' : '第一章'),
+      reachedLayer: run.currentLayer || 1,
+      totalLayers: run.totalLayers || 9,
+      chaptersClearedCount: chaptersClearedCount,
+      bossesDefeatedCount: run.bossesDefeatedInRun || 0,
       isCh3GloryClear: !!(victory && chId === 'ch3_void'),
       newlyUnlockedSkins: newlyUnlockedSkins,
       unlockedNextDiff: unlockedNextDiff,
       weaponAuraNewlyUnlocked: weaponAuraNewlyUnlocked,
       weaponAuraUnlocked: !!meta.weaponAuraUnlocked,
       diff3ClearedCount: diff3ClearedCount,
-      roomsCleared: run.countedRoomsCleared,
+      roomsCleared: totalRoomsRun,
       sharedLevel: run.sharedLevel,
       baseCurrencyReward: basePerCurrency,
       firstClearBonus: firstClearBonus,
@@ -10966,6 +11301,9 @@
     openRouteMap: openRouteMap,
     closeRouteMap: closeRouteMap,
     triggerPortalRouteMap: triggerPortalRouteMap,
+    advanceToNextChapter: advanceToNextChapter,
+    applyChapterAdvance: applyChapterAdvance,
+    handleBossVictory: handleBossVictory,
     voteRouteNode: voteRouteNode,
     commitSoloRouteNode: commitSoloRouteNode,
     applyRouteMapCommit: applyRouteMapCommit,

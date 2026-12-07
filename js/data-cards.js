@@ -6,12 +6,13 @@
     throw new Error('config.js and prng-utils.js must load before data-cards.js');
   }
 
-  // 1. 升級卡池（Phase 3C 防膨脹再收斂：純數值單級 +5%~6%，拉高流派通關卡與 L2/L3 天賦實戰比重）
+  // 1. 升級卡池（Phase 5.2 防長征膨脹：一般數值／輸出卡上限 3 層，基礎常駐生存／續航卡上限 4 層）
   var UPGRADE_CARDS = {
     atk_up: {
       id: 'atk_up',
       name: '鋒刃鍛造',
-      maxLevel: 5,
+      maxLevel: 3,
+      maxStacks: 3,
       role: null,
       tag: '輸出',
       desc: '全攻擊傷害 +5% / 級（加算）',
@@ -20,7 +21,8 @@
     atk_speed: {
       id: 'atk_speed',
       name: '疾風節奏',
-      maxLevel: 5,
+      maxLevel: 3,
+      maxStacks: 3,
       role: null,
       tag: '攻速',
       desc: '普攻連段速度 +6% / 級',
@@ -29,7 +31,8 @@
     charge_fast: {
       id: 'charge_fast',
       name: '瞬蓄心流',
-      maxLevel: 5,
+      maxLevel: 3,
+      maxStacks: 3,
       role: null,
       tag: '蓄力',
       desc: '蓄力／詠唱速度 +8% / 級',
@@ -38,7 +41,8 @@
     charge_step: {
       id: 'charge_step',
       name: '靈步蓄勢',
-      maxLevel: 5,
+      maxLevel: 4,
+      maxStacks: 4,
       role: null,
       tag: '手感',
       desc: '蓄力期間移速倍率 +0.05 / 級',
@@ -47,7 +51,8 @@
     ranged_reload_mag: {
       id: 'ranged_reload_mag',
       name: '快速裝填與擴容',
-      maxLevel: 5,
+      maxLevel: 3,
+      maxStacks: 3,
       role: 'ranged',
       tag: '遠程專用',
       desc: '裝填時間 -8% / 級、彈匣上限 +14% / 級',
@@ -56,7 +61,8 @@
     dodge_crit: {
       id: 'dodge_crit',
       name: '幻影反擊',
-      maxLevel: 5,
+      maxLevel: 3,
+      maxStacks: 3,
       role: null,
       tag: '暴擊',
       desc: '閃避後下次攻擊必暴，暴傷 +8% / 級',
@@ -65,7 +71,8 @@
     poise_breaker: {
       id: 'poise_breaker',
       name: '碎岩衝擊',
-      maxLevel: 5,
+      maxLevel: 3,
+      maxStacks: 3,
       role: null,
       tag: '削韌',
       desc: '全攻擊削韌效率 +8% / 級',
@@ -74,7 +81,8 @@
     potion_flow: {
       id: 'potion_flow',
       name: '靈泉汲取',
-      maxLevel: 5,
+      maxLevel: 4,
+      maxStacks: 4,
       role: null,
       tag: '續航',
       desc: '藥水擊殺充能效率 +12% / 級',
@@ -83,7 +91,8 @@
     revive_haste: {
       id: 'revive_haste',
       name: '雙契急援',
-      maxLevel: 5,
+      maxLevel: 4,
+      maxStacks: 4,
       role: null,
       tag: '合作',
       desc: '拉起倒地隊友速度 +12% / 級',
@@ -92,7 +101,8 @@
     skill_haste: {
       id: 'skill_haste',
       name: '秘紋循環',
-      maxLevel: 5,
+      maxLevel: 3,
+      maxStacks: 3,
       role: null,
       tag: '冷卻',
       desc: '技能 1 / 2 冷卻縮短 6% / 級',
@@ -101,7 +111,8 @@
     vitality_up: {
       id: 'vitality_up',
       name: '堅毅體魄',
-      maxLevel: 5,
+      maxLevel: 4,
+      maxStacks: 4,
       role: null,
       tag: '生存',
       desc: '最大生命值 +6% / 級',
@@ -647,20 +658,71 @@
     return base + Math.max(0, rerollCount | 0) * step;
   }
 
+  var FALLBACK_SUPPLY_CARDS = [
+    {
+      id: 'fallback_max_hp',
+      kind: 'fallback',
+      rarity: 'rare',
+      name: '遠征生命補給',
+      tag: '保底戰備',
+      desc: '最大生命值永久 +15% 並立即回復對應生命',
+      maxStacks: 99
+    },
+    {
+      id: 'fallback_gold_80',
+      kind: 'fallback',
+      rarity: 'rare',
+      name: '遠征軍資金匣',
+      tag: '保底戰備',
+      desc: '立即獲得 +80G 金幣，用於商店遺物與補給',
+      maxStacks: 99
+    },
+    {
+      id: 'fallback_potion_shield',
+      kind: 'fallback',
+      rarity: 'rare',
+      name: '星輝急救整備',
+      tag: '保底戰備',
+      desc: '立即補滿藥水充能並獲得 +70 臨時護盾',
+      maxStacks: 99
+    }
+  ];
+
+  // Ensure every stage card defines explicit maxStacks (3 stacks cap to prevent late-run runaway)
+  (function initStageCardMaxStacks() {
+    var sk = Object.keys(STAGE_CARDS);
+    for (var i = 0; i < sk.length; i++) {
+      var sc = STAGE_CARDS[sk[i]];
+      if (!sc.maxStacks) sc.maxStacks = 3;
+    }
+  })();
+
+  function countStageCardStacks(ownedList, cardId) {
+    var list = ownedList || [];
+    var n = 0;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] === cardId) n += 1;
+    }
+    return n;
+  }
+
   function rollUpgradeChoices(ownedMap, count, actorRole) {
     var owned = ownedMap || {};
+    var want = Math.max(1, count || 3);
     var pool = [];
     var keys = Object.keys(UPGRADE_CARDS);
     for (var i = 0; i < keys.length; i++) {
       var card = UPGRADE_CARDS[keys[i]];
       if (card.role && actorRole && card.role !== actorRole) continue;
       if (card.role && !actorRole) continue;
+      var cap = card.maxStacks || card.maxLevel || 3;
       var lv = owned[card.id] || 0;
-      if (lv < card.maxLevel) pool.push(card);
+      if (lv < cap) pool.push(card);
     }
     var shuffled = NS.utils.prngShuffle(pool);
-    return shuffled.slice(0, count || 3).map(function (c) {
+    var out = shuffled.slice(0, want).map(function (c) {
       var curLv = owned[c.id] || 0;
+      var cap = c.maxStacks || c.maxLevel || 3;
       return {
         id: c.id,
         kind: 'upgrade',
@@ -669,27 +731,48 @@
         desc: c.desc,
         currentLevel: curLv,
         nextLevel: curLv + 1,
-        maxLevel: c.maxLevel
+        maxLevel: cap,
+        maxStacks: cap
       };
     });
+    var fbIdx = 0;
+    while (out.length < want && fbIdx < FALLBACK_SUPPLY_CARDS.length) {
+      var fb = FALLBACK_SUPPLY_CARDS[fbIdx++];
+      out.push({
+        id: fb.id,
+        kind: 'fallback',
+        rarity: fb.rarity,
+        name: fb.name,
+        tag: fb.tag,
+        desc: fb.desc,
+        currentLevel: 0,
+        nextLevel: 1,
+        maxLevel: 1,
+        maxStacks: 1
+      });
+    }
+    return out;
   }
 
   function rollStageChoices(chapterIdx, weaponId, ownedList, count, rarityBoostPct) {
     var owned = ownedList || [];
+    var want = Math.max(1, count || 3);
     var weights = CHAPTER_RARITY_WEIGHTS[NS.utils.clamp(chapterIdx || 0, 0, 2)];
     var rBoost = Math.max(0, Number(rarityBoostPct) || 0);
     var candidates = [];
     var keys = Object.keys(STAGE_CARDS);
     for (var i = 0; i < keys.length; i++) {
       var card = STAGE_CARDS[keys[i]];
-      if (owned.indexOf(card.id) !== -1) continue;
+      var cap = card.maxStacks || 3;
+      var curStacks = countStageCardStacks(owned, card.id);
+      if (curStacks >= cap) continue;
       if (card.weaponId && card.weaponId !== weaponId) continue;
       candidates.push(card);
     }
 
     var picked = [];
     var remain = candidates.slice();
-    var targetCount = Math.min(count || 3, remain.length);
+    var targetCount = Math.min(want, remain.length);
     for (var p = 0; p < targetCount; p++) {
       var chosen = NS.utils.prngWeightedPick(remain, function (item) {
         var rWeight = weights[item.rarity] || 10;
@@ -700,6 +783,8 @@
         return rWeight * branchBoost;
       });
       if (!chosen) break;
+      var curS = countStageCardStacks(owned, chosen.id);
+      var capS = chosen.maxStacks || 3;
       picked.push({
         id: chosen.id,
         kind: 'stage',
@@ -707,9 +792,28 @@
         rarity: chosen.rarity,
         tag: chosen.tag,
         desc: chosen.desc,
-        weaponId: chosen.weaponId
+        weaponId: chosen.weaponId,
+        currentStacks: curS,
+        nextStacks: curS + 1,
+        maxStacks: capS
       });
       remain = remain.filter(function (x) { return x.id !== chosen.id; });
+    }
+    var fbIdx = 0;
+    while (picked.length < want && fbIdx < FALLBACK_SUPPLY_CARDS.length) {
+      var fb = FALLBACK_SUPPLY_CARDS[fbIdx++];
+      picked.push({
+        id: fb.id,
+        kind: 'fallback',
+        rarity: fb.rarity,
+        name: fb.name,
+        tag: fb.tag,
+        desc: fb.desc,
+        weaponId: null,
+        currentStacks: 0,
+        nextStacks: 1,
+        maxStacks: 1
+      });
     }
     return picked;
   }
@@ -773,8 +877,16 @@
     var disc = NS.utils.clamp(Number(o.discountPct) || 0, 0, 0.35);
     var rBoost = Math.max(0, Number(o.rarityBoostPct) || 0);
     var themeCh = o.chapterId || (chapterIdx === 2 ? 'ch3_void' : (chapterIdx === 1 ? 'ch2_forge' : ''));
+    var chEsc = (NS.data && NS.data.chapters && NS.data.chapters.getChapterEscalation)
+      ? NS.data.chapters.getChapterEscalation(themeCh || chapterIdx || 0)
+      : { shopPriceMult: (chapterIdx >= 2 ? 1.75 : (chapterIdx === 1 ? 1.35 : 1.0)) };
+    var priceTierMult = chEsc.shopPriceMult || 1.0;
+    function tierBase(basePrice) {
+      return Math.max(15, Math.round(basePrice * priceTierMult));
+    }
     function applyDisc(basePrice) {
-      return Math.max(15, Math.round(basePrice * (1 - disc)));
+      var scaled = tierBase(basePrice);
+      return Math.max(15, Math.round(scaled * (1 - disc)));
     }
     var stock = [];
     var usedRelicIds = (ownedRelics || []).slice();
@@ -796,7 +908,9 @@
             rarity: fRelic.rarity,
             desc: fRelic.desc,
             price: applyDisc(fRelic.price),
-            origPrice: fRelic.price,
+            origPrice: tierBase(fRelic.price),
+            basePrice: fRelic.price,
+            priceTierMult: priceTierMult,
             sold: false
           });
         }
@@ -813,11 +927,13 @@
         rarity: relic.rarity,
         desc: relic.desc,
         price: applyDisc(relic.price),
-        origPrice: relic.price,
+        origPrice: tierBase(relic.price),
+        basePrice: relic.price,
+        priceTierMult: priceTierMult,
         sold: false
       });
     }
-    var cardChoices = rollStageChoices(chapterIdx, weaponId, ownedStageCards, 1, rBoost);
+    var cardChoices = rollStageChoices(chapterIdx, weaponId, ownedStageCards, 1, rBoost).filter(function (c) { return c.kind === 'stage'; });
     if (cardChoices.length > 0) {
       var sc = cardChoices[0];
       var baseCardPrice = sc.rarity === 'legendary' ? 135 : (sc.rarity === 'epic' ? 95 : 65);
@@ -828,7 +944,9 @@
         rarity: sc.rarity,
         desc: sc.desc,
         price: applyDisc(baseCardPrice),
-        origPrice: baseCardPrice,
+        origPrice: tierBase(baseCardPrice),
+        basePrice: baseCardPrice,
+        priceTierMult: priceTierMult,
         sold: false
       });
     }
@@ -839,7 +957,9 @@
       rarity: 'common',
       desc: '立即回復 50% 最大生命並將藥水充能補滿',
       price: applyDisc(45),
-      origPrice: 45,
+      origPrice: tierBase(45),
+      basePrice: 45,
+      priceTierMult: priceTierMult,
       sold: false
     });
     return stock;
@@ -861,6 +981,8 @@
   NS.data.cards = {
     upgradeCards: UPGRADE_CARDS,
     stageCards: STAGE_CARDS,
+    fallbackSupplyCards: FALLBACK_SUPPLY_CARDS,
+    countStageCardStacks: countStageCardStacks,
     relics: RELICS,
     ch2RelicIds: ['obsidian_hearth', 'forged_counter_bracer', 'ember_whetstone', 'molten_striders'],
     ch3RelicIds: ['astral_hourglass', 'void_refract_cloak', 'weaver_rift_prism', 'starcore_ring'],

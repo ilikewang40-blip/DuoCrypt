@@ -1101,6 +1101,21 @@
       return;
     }
 
+    if (msg.type === 'CHAPTER_ADVANCE') {
+      if (combat && combat.applyChapterAdvance && msg.nextChapterId) {
+        combat.applyChapterAdvance(msg);
+      }
+      ensureActorSlotsAndModes();
+      return;
+    }
+
+    if (msg.type === 'CHAPTER_ADVANCE_REQ' && isHost()) {
+      if (combat && combat.advanceToNextChapter && NS.state.run && NS.state.run.pendingChapterAdvance) {
+        combat.advanceToNextChapter();
+      }
+      return;
+    }
+
     if (msg.type === 'REVIVE_EVENT') {
       var targetSlot = msg.targetSlot || (msg.targetIsHost ? 'P1' : 'P2');
       var target = (targetSlot === getLocalSlot()) ? NS.state.player : NS.state.partner;
@@ -1700,6 +1715,22 @@
     });
   }
 
+  function broadcastChapterAdvance(nextChapterId, nextRouteSeed) {
+    if (!NS.state.coop || !NS.state.coop.connected || !isHost() || !nextChapterId) return;
+    sendReliable('CHAPTER_ADVANCE', {
+      nextChapterId: nextChapterId,
+      nextRouteSeed: nextRouteSeed || (NS.state.run && NS.state.run.matchSeed) || 1337,
+      prngStep: NS.state.prngStep || 0
+    });
+  }
+
+  function sendChapterAdvanceRequest(nextChapterId) {
+    if (!NS.state.coop || !NS.state.coop.connected || isHost() || !nextChapterId) return;
+    sendReliable('CHAPTER_ADVANCE_REQ', {
+      nextChapterId: nextChapterId
+    });
+  }
+
   function broadcastHitResult(payload) {
     if (!NS.state.coop || !NS.state.coop.connected || !isHost()) return;
     sendRaw(Object.assign({ type: 'HIT_RESULT', from: _selfClientId }, payload));
@@ -2225,25 +2256,13 @@
 
   function checkUnlockAllowed(chapterNum, diffLevel, opts) {
     var o = opts || {};
-    var chN = Math.max(1, Math.min(3, (chapterNum | 0) || 1));
     var dN = Math.max(1, Math.min(3, (diffLevel | 0) || 1));
     var allowDebugBypass = !!(o.allowDebugBypass && NS.config && NS.config.IS_LOCAL_DEV && NS.config.flags && NS.config.flags.debug);
     if (allowDebugBypass) {
       return { ok: true, reason: '', caps: getEffectiveUnlockCaps() };
     }
     var caps = getEffectiveUnlockCaps();
-    if (chN > caps.maxChapter) {
-      var whoCh = caps.isCoopIntersection
-        ? (caps.peerChapter < chN ? caps.peerName : caps.selfName)
-        : caps.selfName;
-      return {
-        ok: false,
-        code: 'CHAPTER_LOCKED',
-        blocker: whoCh,
-        reason: '尚待 ' + whoCh + ' 通關前置章節／難度',
-        caps: caps
-      };
-    }
+    // Phase 5.2 Continuous 3-Chapter Expedition: no lobby chapter lock; strictly enforce difficulty intersection Math.min(hostMax, guestMax)!
     if (dN > caps.maxDifficulty) {
       var whoDiff = caps.isCoopIntersection
         ? (caps.peerDifficulty < dN ? caps.peerName : caps.selfName)
@@ -2252,7 +2271,7 @@
         ok: false,
         code: 'DIFFICULTY_LOCKED',
         blocker: whoDiff,
-        reason: '尚待 ' + whoDiff + ' 通關前置章節／難度',
+        reason: '尚待 ' + whoDiff + ' 通關前置難度',
         caps: caps
       };
     }
@@ -2309,6 +2328,8 @@
     broadcastRouteMapOpen: broadcastRouteMapOpen,
     sendRouteMapVote: sendRouteMapVote,
     broadcastRouteMapCommit: broadcastRouteMapCommit,
+    broadcastChapterAdvance: broadcastChapterAdvance,
+    sendChapterAdvanceRequest: sendChapterAdvanceRequest,
     broadcastHitResult: broadcastHitResult,
     broadcastKillEvent: broadcastKillEvent,
     broadcastEnemyTelegraph: broadcastEnemyTelegraph,

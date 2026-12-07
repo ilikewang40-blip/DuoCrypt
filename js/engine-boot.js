@@ -1128,8 +1128,8 @@
         Math.abs(sCh1R1.hpMult - 1.00) < 0.001 &&
         Math.abs(sCh1R6.hpMult - 2.30) < 0.001 &&
         Math.abs(sCh1R6.atkMult - 1.60) < 0.001 &&
-        Math.abs(sCh2R1.hpMult - 2.55) < 0.001 &&
-        Math.abs(sCh3R1.hpMult - 4.35) < 0.001
+        Math.abs(sCh2R1.hpMult - 4.2075) < 0.001 &&
+        Math.abs(sCh3R1.hpMult - 9.5700) < 0.001
       );
       var escWave = NS.data.chapters.getEscalatedWave(['mist_stalker', 'mist_stalker', 'mist_stalker', 'spore_archer'], 2, true);
       var escalationOk = escWave.indexOf('moss_warden') !== -1 && escWave.indexOf('blight_bomber') !== -1;
@@ -1248,11 +1248,20 @@
         }
       }
 
-      if (NS.state.run.activeDraft && NS.state.run.activeDraft.type === 'relic_replace') {
-        combat.resolveRelicReplace(0);
+      var p52ResolveGuard = 0;
+      while (NS.state.run.activeDraft && p52ResolveGuard < 8) {
+        p52ResolveGuard += 1;
+        var dr8 = NS.state.run.activeDraft;
+        if (dr8.type === 'relic_replace') combat.resolveRelicReplace(0);
+        else if ((dr8.type === 'boss_relic' || dr8.type === 'elite_relic') && dr8.choices && dr8.choices[0]) combat.pickEliteRelic(dr8.choices[0].id);
+        else if (dr8.type === 'stage' && dr8.choices && dr8.choices[0]) combat.pickStageCard(dr8.choices[0].id);
+        else if (dr8.type === 'upgrade' && dr8.choices && dr8.choices[0]) combat.pickUpgradeCard(dr8.choices[0].id);
+        else break;
       }
+      var ch1BossOpenedNext = !!(NS.state.run.pendingChapterAdvance && NS.state.run.pendingChapterAdvance.nextChapterId === 'ch2_forge' && NS.state.run.portalOpen);
+      combat.finalizeRunSummary(true, 'clear');
 
-      bossDefeated = !!(NS.state.run.bossCleared && NS.state.mode === 'summary' && NS.state.run.summary && NS.state.run.summary.victory);
+      bossDefeated = !!(ch1BossOpenedNext && NS.state.mode === 'summary' && NS.state.run.summary && NS.state.run.summary.victory);
       poiseBreaks = (p.stats.poiseBreaks || 0) + (partner ? partner.stats.poiseBreaks : 0);
 
       combat.returnToLobby();
@@ -2996,31 +3005,33 @@
       {
         var prevCoop4a = Object.assign({}, NS.state.coop);
 
-        // 22a. Strict Chapter 2 Unlock, Co-op Intersection & Ch2 Economy (85-105 base, +35 first-clear)
+        // 22a. Phase 5.2 Continuous 3-Ch: Strict Difficulty Intersection + Ch2 Economy (85-105 base, +35 first-clear)
         NS.state.meta = NS.createDefaultMetaSave();
         combat.syncMetaToActors();
         combat.returnToLobby();
         combat.switchWeapon('melee_shield');
-        var ch2LockedBeforeCh1 = !combat.startChapterRun({ chapterId: 'ch2_forge', difficulty: 1 });
-        // Clear Ch1 -> unlockedChapter becomes 2 -> Ch2 opens
+        var ch2LockedBeforeCh1 = !combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 2 });
+        // Clear Ch1 -> unlockedChapter becomes 2
         combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1 });
         NS.state.run.countedRoomsCleared = 5;
         NS.state.run.killsThisRun = 20;
         combat.finalizeRunSummary(true, 'clear');
         var ch1UnlocksCh2 = (NS.state.meta.unlockedChapter === 2);
 
-        // Co-op intersection blocks Ch2 if guest still at Ch1
+        // Co-op intersection blocks Diff II if guest still at Diff I
+        NS.state.meta.unlockedDifficulty = 2;
         NS.state.coop.connected = true;
         NS.state.coop.peerPresent = true;
         NS.state.coop.role = 'host';
         NS.state.coop.peerUnlockedChapter = 1;
         NS.state.coop.peerUnlockedDifficulty = 1;
         NS.state.coop.peerHandle = '新手2P';
-        var ch2CoopBlocked = !combat.startChapterRun({ chapterId: 'ch2_forge', difficulty: 1 });
-        NS.state.coop.peerUnlockedChapter = 2;
+        var ch2CoopBlocked = !combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 2 });
+        NS.state.coop.peerUnlockedDifficulty = 2;
         NS.state.coop.connected = false;
         NS.state.coop.peerPresent = false;
         NS.state.coop.role = 'solo';
+        NS.state.meta.unlockedDifficulty = 1;
 
         combat.returnToLobby();
         var ch2LaunchOk = combat.startChapterRun({ chapterId: 'ch2_forge', difficulty: 1 });
@@ -3716,7 +3727,7 @@
         var beam4LayerOk = false;
         var coreOverheatBurnOk = false;
         if (boss43 && boss43.defId === 'molten_colossus') {
-          var hpSpecOk = (soloP1Hp === 3000) && (soloP2Hp === 3200) && (coopP1Hp === 3450) && (coopP2Hp === 3680);
+          var hpSpecOk = (soloP1Hp === 4950) && (soloP2Hp === 5280) && (coopP1Hp === 5693) && (coopP2Hp === 6072);
           // Fatal Bar 1 hit must NOT kill Boss -> triggers 2.2s invuln PHASE_TRANSITION & switches to Colossal 2H Warhammer!
           boss43.cdTimer = 99;
           combat.applyDamageToEnemy(p, boss43, { dmg: 999999, poise: 0 });
@@ -3726,7 +3737,7 @@
           var hpDuringTrans = boss43.hp;
           combat.applyDamageToEnemy(p, boss43, { dmg: 500, poise: 0 });
           var invulnDuringTrans = (boss43.hp === hpDuringTrans);
-          // Keep players outside attack reach during 2.2s transition refill so we measure exact 3200/3200 refill!
+          // Keep players outside attack reach during 2.2s transition refill so we measure exact 5280/5280 refill!
           p.x = 0; p.z = 10.2;
           if (partner) { partner.x = 2.0; partner.z = 10.2; partner.cdSkill1 = 99; partner.cdSkill2 = 99; }
           boss43.x = 0; boss43.z = -6.0;
@@ -3734,7 +3745,7 @@
           if (NS.engine.ui) NS.engine.ui.syncHud(NS.state, fixedDt);
           var bossHudEl = document.getElementById('boss-hud');
           var bossPhaseTagEl = document.getElementById('boss-phase-tag');
-          var refilledP2 = (boss43.hp >= 3120) && (boss43.maxHp === 3200) && (boss43.phaseTransitionTimer === 0) &&
+          var refilledP2 = (boss43.hp >= 5180) && (boss43.maxHp === 5280) && (boss43.phaseTransitionTimer === 0) &&
             !!(bossHudEl && bossHudEl.classList.contains('is-phase2')) &&
             !!(bossPhaseTagEl && bossPhaseTagEl.textContent.indexOf('階段 II') !== -1);
           boss2BarOk = hpSpecOk && enteredP2Trans && invulnDuringTrans && refilledP2;
@@ -3948,38 +3959,38 @@
           return found4b;
         }
 
-        // 27a. Strict Ch3 Unlock + Co-op Intersection + Diff I Ch3 Clear Econ (135-165, +45 first clear) + 3/3 Mastery Skin + Diff II & Diff III Aura Unlock!
+        // 27a. Phase 5.2 Strict Difficulty Intersection + Full 3-Ch Clear Econ (280-340, +60 first clear) + 3/3 Mastery Skin + Diff II & Diff III Aura Unlock!
         NS.state.meta = NS.createDefaultMetaSave();
-        NS.state.meta.unlockedChapter = 2;
-        NS.state.meta.unlockedDifficulty = 1;
-        var ch3BlockedSolo = net4b ? !net4b.checkUnlockAllowed(3, 1, { allowDebugBypass: false }).ok : false;
         NS.state.meta.unlockedChapter = 3;
-        var ch3AllowedSolo = net4b ? net4b.checkUnlockAllowed(3, 1, { allowDebugBypass: false }).ok : false;
+        NS.state.meta.unlockedDifficulty = 1;
+        var ch3BlockedSolo = net4b ? !net4b.checkUnlockAllowed(1, 2, { allowDebugBypass: false }).ok : false;
+        NS.state.meta.unlockedDifficulty = 2;
+        var ch3AllowedSolo = net4b ? net4b.checkUnlockAllowed(1, 2, { allowDebugBypass: false }).ok : false;
         NS.state.coop.connected = true;
         NS.state.coop.peerPresent = true;
-        NS.state.coop.peerUnlockedChapter = 2;
-        NS.state.coop.peerUnlockedDifficulty = 1;
-        var ch3BlockedCoop = net4b ? !net4b.checkUnlockAllowed(3, 1, { allowDebugBypass: false }).ok : false;
         NS.state.coop.peerUnlockedChapter = 3;
-        var ch3AllowedCoop = net4b ? net4b.checkUnlockAllowed(3, 1, { allowDebugBypass: false }).ok : false;
+        NS.state.coop.peerUnlockedDifficulty = 1;
+        var ch3BlockedCoop = net4b ? !net4b.checkUnlockAllowed(1, 2, { allowDebugBypass: false }).ok : false;
+        NS.state.coop.peerUnlockedDifficulty = 2;
+        var ch3AllowedCoop = net4b ? net4b.checkUnlockAllowed(1, 2, { allowDebugBypass: false }).ok : false;
         NS.state.coop.connected = false;
         NS.state.coop.peerPresent = false;
 
-        // Diff I Ch3 clear with Ch1 & Ch2 already cleared on greatsword -> 3/3 unlocks Tier 2 skin + Difficulty II!
-        NS.state.meta.clearedChapters.diff_1 = ['ch1_mist', 'ch2_forge'];
-        NS.state.meta.weaponClears.melee_greatsword.diff_1 = ['ch1_mist', 'ch2_forge'];
+        // Diff I Full 3-Ch Clear -> 3/3 unlocks Tier 2 skin + Difficulty II!
+        NS.state.meta.unlockedDifficulty = 1;
         combat.switchWeapon('melee_greatsword');
         combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, allowDebugBypass: true });
         combat.promoteActorWeapon(p, 'melee_greatsword');
         NS.state.run.countedRoomsCleared = 6;
+        NS.state.run.totalRoomsClearedInRun = 16;
         NS.state.run.killsThisRun = 42;
         var ch3Sum1 = combat.finalizeRunSummary(true, 'clear');
         if (NS.engine.ui && NS.engine.ui.hideRunModal) NS.engine.ui.hideRunModal();
         var ch3Reward1 = ch3Sum1 ? ch3Sum1.baseCurrencyReward : 0;
         var diff1GloryOk = !!(
           ch3Sum1 && ch3Sum1.isCh3GloryClear &&
-          ch3Reward1 >= 135 && ch3Reward1 <= 165 &&
-          ch3Sum1.firstClearBonus === 45 &&
+          ch3Reward1 >= 280 && ch3Reward1 <= 340 &&
+          ch3Sum1.firstClearBonus === 60 &&
           NS.state.meta.unlockedDifficulty >= 2 &&
           NS.state.meta.weaponClears.melee_greatsword.diff_1.indexOf('ch3_void') !== -1 &&
           ch3Sum1.newlyUnlockedSkins && ch3Sum1.newlyUnlockedSkins.length >= 1
@@ -4227,7 +4238,7 @@
           soloW.phaseTransitionTimer = 0;
           soloW.hp = soloW.maxHp;
           soloW.aiState = 'CHASE';
-          boss2Bar4bOk = enteredTrans && (soloP1Hp4b === 3300) && (soloP2Hp4b === 3500) && (coopP1Hp4b === 3795) && (coopP2Hp4b === 4025) && (soloW.maxHp === 3500);
+          boss2Bar4bOk = enteredTrans && (soloP1Hp4b === 7260) && (soloP2Hp4b === 7700) && (coopP1Hp4b === 8349) && (coopP2Hp4b === 8855) && (soloW.maxHp === 7700);
           scytheAlign4b = (soloW.rig && soloW.rig.getWeaverScytheAlignment) ? soloW.rig.getWeaverScytheAlignment() : null;
 
           // Spawn 2 Void Crystals -> verify 4-layer violet-gold beams + 3 lasers + Boss P2 DrawCalls <= 260!
@@ -5467,7 +5478,7 @@
           combat.startBossPhase2Transition(vw4b6);
           vw4b6.phaseTransitionTimer = 0;
           combat.step(fixedDt);
-          weaverP2HpOk = (vw4b6.phase2MaxHp === 3500) && (vw4b6.maxHp === 3500);
+          weaverP2HpOk = (vw4b6.phase2MaxHp === 7700) && (vw4b6.maxHp === 7700);
           var vcs6 = combat.spawnBossSaplingTotems(vw4b6, 2);
           if (vcs6 && vcs6[1]) {
             combat.applyDamageToEnemy(p, vcs6[1], { dmg: 99999, poise: 0 });
@@ -5636,7 +5647,7 @@
           custDrawer4c && !custDrawer4c.classList.contains('is-open') &&
           embarkBtn4c && hudTop4c && !hudTop4c.contains(embarkBtn4c) &&
           rEmbark4c.width >= 140 && rEmbark4c.height >= 48 &&
-          embarkSub4c && (embarkSub4c.textContent || '').indexOf('第 I 章') !== -1 &&
+          embarkSub4c && (embarkSub4c.textContent || '').indexOf('全三章遠征') !== -1 &&
           buildBtn4c && buildBtn4c.classList.contains('dc-hidden') &&
           visRightCount4c === 4
         );
@@ -6174,6 +6185,339 @@
         }
       }
 
+      // === CHECK 37: Phase 5.2 Continuous 3-Chapter Expedition, Option B Embark, Escalated Curve, Card maxStacks, Shop Pricing & Save No-Wipe ===
+      var phase52Check = { passed: false };
+      {
+        var ui52 = NS.engine.ui;
+        var net52 = NS.engine.net;
+        var save52 = NS.engine.save;
+        var cards52 = NS.data.cards;
+        var chData52 = NS.data.chapters;
+        var savedMeta52 = JSON.parse(JSON.stringify(NS.state.meta || NS.createDefaultMetaSave()));
+        var savedCoop52 = Object.assign({}, NS.state.coop || {});
+
+        // 37a. Option B Smart Embark (Diff I direct launch vs Diff II+ pure difficulty modal, NO chapter selector, Co-op strict intersection)
+        NS.state.meta = NS.createDefaultMetaSave();
+        NS.state.meta.unlockedDifficulty = 1;
+        NS.state.lobbySelection = { chapterId: 'ch1_mist', difficulty: 1 };
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        if (ui52 && ui52.refreshLobbyStatusUI) ui52.refreshLobbyStatusUI();
+        var subDiff1El = document.getElementById('embark-target-sub');
+        var btnStart52 = document.getElementById('btn-start-run');
+        var runModal52 = document.getElementById('run-modal');
+        var subDiff1Ok = !!(subDiff1El && subDiff1El.textContent === '全三章遠征');
+        if (btnStart52) btnStart52.click();
+        var directLaunchOk = !!(
+          NS.state.run.active &&
+          NS.state.run.chapterId === 'ch1_mist' &&
+          NS.state.run.currentLayer === 1 &&
+          NS.state.run.difficulty === 1 &&
+          !(runModal52 && runModal52.classList.contains('is-visible'))
+        );
+        if (ui52) ui52.syncHud(NS.state, fixedDt);
+        var waveCh1El = document.getElementById('hud-wave-text');
+        var waveCh1Ok = !!(waveCh1El && waveCh1El.textContent === 'Ch1 · 1/9');
+
+        // Return to lobby with unlockedDifficulty = 2 -> click embark opens pure difficulty modal (NO chapter buttons) -> confirm starts Ch1-1 at Diff II!
+        combat.returnToLobby();
+        NS.state.meta.unlockedDifficulty = 2;
+        NS.state.lobbySelection = { chapterId: 'ch1_mist', difficulty: 2 };
+        if (ui52 && ui52.refreshLobbyStatusUI) ui52.refreshLobbyStatusUI();
+        var subDiff2Ok = !!(subDiff1El && subDiff1El.textContent === '難度 II · 全三章遠征');
+        if (btnStart52) btnStart52.click();
+        var diffModalVisible = !!(runModal52 && runModal52.classList.contains('is-visible') && document.getElementById('diff-select-grid'));
+        var noChapButtonsInDiff = !document.getElementById('btn-select-ch-1') && !document.getElementById('btn-select-ch-2') && !document.getElementById('btn-select-ch-3');
+        var diff2CardEl = document.getElementById('btn-diff-card-2');
+        var diff3CardEl = document.getElementById('btn-diff-card-3');
+        var diffConfirmEl = document.getElementById('btn-diff-confirm');
+        var diffModalStateOk = diffModalVisible && noChapButtonsInDiff && !!(diff2CardEl && !diff2CardEl.disabled) && !!(diff3CardEl && diff3CardEl.disabled);
+        if (diff2CardEl) diff2CardEl.click();
+        if (diffConfirmEl) diffConfirmEl.click();
+        var diff2LaunchOk = !!(NS.state.run.active && NS.state.run.chapterId === 'ch1_mist' && NS.state.run.currentLayer === 1 && NS.state.run.difficulty === 2);
+
+        // Co-op Modal has NO chapter selector & Host=3 + Guest=1 intersection caps at Diff I
+        combat.returnToLobby();
+        NS.state.meta.unlockedDifficulty = 3;
+        NS.state.coop.connected = true;
+        NS.state.coop.role = 'host';
+        NS.state.coop.peerPresent = true;
+        NS.state.coop.peerUnlockedDifficulty = 1;
+        if (ui52 && ui52.openMetaModal) ui52.openMetaModal('coop');
+        var noChapInCoopModal = !document.getElementById('btn-select-ch-1') && !document.getElementById('btn-select-ch-2');
+        var coopCapInter1 = !!(ui52 && ui52.getEffectiveDifficultyCap && ui52.getEffectiveDifficultyCap() === 1) &&
+          !!(net52 && !net52.checkUnlockAllowed(1, 2, { allowDebugBypass: false }).ok) &&
+          !!(net52 && !net52.checkUnlockAllowed(1, 3, { allowDebugBypass: false }).ok);
+        if (ui52 && ui52.closeMetaModal) ui52.closeMetaModal();
+        NS.state.coop.connected = false;
+        NS.state.coop.peerPresent = false;
+        NS.state.coop.role = 'solo';
+        var embarkOptBOk = subDiff1Ok && directLaunchOk && waveCh1Ok && subDiff2Ok && diffModalStateOk && diff2LaunchOk && noChapInCoopModal && coopCapInter1;
+
+        // 37b & 37c. Full Continuous Ch1 -> Ch2 -> Ch3 Transition, Full Heal, 100% Build Inheritance, 1.8s Banner Auto-Hide, Glory Clear & Zero Cross-Chapter GPU Leak!
+        NS.state.meta = NS.createDefaultMetaSave();
+        NS.state.meta.unlockedDifficulty = 1;
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+        renderOnce();
+        simFrames(2);
+        var chLeakBefore = renderer ? {
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures
+        } : { geometries: 0, textures: 0 };
+
+        combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, matchSeed: 20260521, formalEmbark: true });
+        combat.promoteActorWeapon(p, 'melee_greatsword');
+        p.upgradeCards = { atk_up: 2, poise_breaker: 1 };
+        p.stageCards = ['gs_lava_crack'];
+        p.relics = ['relic_whetstone'];
+        p.gold = 185;
+        NS.state.run.sharedLevel = 5;
+        combat.recomputeActorMods(p);
+        p.hp = Math.max(10, Math.round(p.maxHp * 0.35));
+
+        // Defeat Ch1 Boss -> Boss Relic 3-Pick -> Stage Card 3-Pick -> North Exit Opens -> Step Through Portal -> Ch2 Layer 1!
+        combat.debugJumpRoom('ch1_treant_sanctum');
+        combat.handleBossVictory();
+        var ch1BossRelicOk = !!(NS.state.run.activeDraft && NS.state.run.activeDraft.type === 'boss_relic' && NS.state.run.activeDraft.choices.length >= 2);
+        if (ch1BossRelicOk) combat.pickEliteRelic(NS.state.run.activeDraft.choices[0].id);
+        var ch1BossStageOk = !!(NS.state.run.activeDraft && NS.state.run.activeDraft.type === 'stage' && NS.state.run.activeDraft.choices.length >= 1);
+        if (ch1BossStageOk) combat.pickStageCard(NS.state.run.activeDraft.choices[0].id);
+        var ch1PortalReadyOk = !!(NS.state.run.portalOpen && NS.state.run.pendingChapterAdvance && NS.state.run.pendingChapterAdvance.nextChapterId === 'ch2_forge');
+        var goldBeforeCh2 = p.gold;
+        var relicsBeforeCh2 = p.relics.length;
+        var stageBeforeCh2 = p.stageCards.length;
+        combat.triggerPortalRouteMap();
+        if (ui52) ui52.syncHud(NS.state, fixedDt);
+        var transBannerEl = document.getElementById('chapter-transition-banner');
+        var transTitleEl = document.getElementById('ch-trans-title');
+        var ch2ArrivalOk = !!(
+          NS.state.run.chapterId === 'ch2_forge' &&
+          NS.state.run.currentLayer === 1 &&
+          waveCh1El && waveCh1El.textContent === 'Ch2 · 1/9' &&
+          transBannerEl && transBannerEl.classList.contains('is-visible') &&
+          transTitleEl && transTitleEl.textContent === '第二章 · 熔核鍛造場' &&
+          p.hp === p.maxHp &&
+          p.gold === goldBeforeCh2 &&
+          p.relics.length === relicsBeforeCh2 &&
+          p.stageCards.length === stageBeforeCh2 &&
+          p.upgradeCards.atk_up === 2 &&
+          NS.state.run.sharedLevel === 5
+        );
+        // Advance 1.9s -> banner MUST cleanly auto-hide (no stuck overlay!)
+        for (var bt52 = 0; bt52 < 120; bt52++) {
+          if (ui52) ui52.syncHud(NS.state, fixedDt);
+        }
+        var ch2BannerAutoHideOk = !(transBannerEl && transBannerEl.classList.contains('is-visible'));
+
+        // Defeat Ch2 Boss -> Boss Loot -> Step Through Portal -> Ch3 Layer 1!
+        p.hp = Math.max(10, Math.round(p.maxHp * 0.40));
+        combat.debugJumpRoom('ch2_boss_arena');
+        combat.handleBossVictory();
+        while (NS.state.run.activeDraft) {
+          var dr52 = NS.state.run.activeDraft;
+          if (dr52.type === 'boss_relic' || dr52.type === 'elite_relic') combat.pickEliteRelic(dr52.choices[0].id);
+          else if (dr52.type === 'relic_replace') combat.resolveRelicReplace(0);
+          else if (dr52.type === 'stage') combat.pickStageCard(dr52.choices[0].id);
+          else break;
+        }
+        var ch2PortalReadyOk = !!(NS.state.run.portalOpen && NS.state.run.pendingChapterAdvance && NS.state.run.pendingChapterAdvance.nextChapterId === 'ch3_void');
+        combat.triggerPortalRouteMap();
+        if (ui52) ui52.syncHud(NS.state, fixedDt);
+        var ch3ArrivalOk = !!(
+          NS.state.run.chapterId === 'ch3_void' &&
+          NS.state.run.currentLayer === 1 &&
+          waveCh1El && waveCh1El.textContent === 'Ch3 · 1/9' &&
+          transBannerEl && transBannerEl.classList.contains('is-visible') &&
+          transTitleEl && transTitleEl.textContent === '第三章 · 虛空聖殿' &&
+          p.hp === p.maxHp &&
+          p.upgradeCards.atk_up === 2 &&
+          NS.state.run.sharedLevel === 5
+        );
+
+        // Defeat Ch3 Boss -> Glory Clear + Unlock Difficulty II!
+        combat.debugJumpRoom('ch3_boss_sanctum');
+        combat.handleBossVictory();
+        if (NS.state.run.activeDraft && NS.state.run.activeDraft.type === 'relic_replace') combat.resolveRelicReplace(0);
+        var ch3FinalGloryOk = !!(
+          NS.state.mode === 'summary' &&
+          NS.state.run.summary &&
+          NS.state.run.summary.victory &&
+          NS.state.run.summary.isCh3GloryClear &&
+          NS.state.meta.unlockedDifficulty === 2
+        );
+        if (ui52 && ui52.hideRunModal) ui52.hideRunModal();
+        var continuous3ChOk = ch1BossRelicOk && ch1BossStageOk && ch1PortalReadyOk && ch2ArrivalOk && ch2BannerAutoHideOk && ch2PortalReadyOk && ch3ArrivalOk && ch3FinalGloryOk;
+
+        // Cross-chapter GPU leak check: Ch1 -> Ch2 -> Ch3 -> Lobby MUST have geo=0, tex=0!
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+        renderOnce();
+        simFrames(2);
+        var chLeakAfter = renderer ? {
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures
+        } : { geometries: 0, textures: 0 };
+        var crossChapterLeakDelta = {
+          geometries: chLeakAfter.geometries - chLeakBefore.geometries,
+          textures: chLeakAfter.textures - chLeakBefore.textures
+        };
+        var crossChapterLeakOk = crossChapterLeakDelta.geometries <= 0 && crossChapterLeakDelta.textures <= 0;
+
+        // 37d. Escalated Ch2 (1.65/1.35/1.30) & Ch3 (2.20/1.60/1.50) Stats + Boss HP Verification
+        var esc1 = chData52.getChapterEscalation(0);
+        var esc2 = chData52.getChapterEscalation(1);
+        var esc3 = chData52.getChapterEscalation(2);
+        var scCh1 = chData52.getRoomScaling(0, 0, 1);
+        var scCh2 = chData52.getRoomScaling(1, 0, 1);
+        var scCh3 = chData52.getRoomScaling(2, 0, 1);
+        var escalatedCurveOk = !!(
+          esc1.hpMult === 1.0 && esc1.poiseMult === 1.0 && esc1.atkMult === 1.0 &&
+          esc2.hpMult === 1.65 && esc2.poiseMult === 1.35 && esc2.atkMult === 1.30 &&
+          esc3.hpMult === 2.20 && esc3.poiseMult === 1.60 && esc3.atkMult === 1.50 &&
+          scCh2.hpMult > scCh1.hpMult * 3.5 &&
+          scCh3.hpMult > scCh2.hpMult * 2.0 &&
+          chData52.enemies.molten_colossus.fixedPhaseHp.p1Solo === 4950 &&
+          chData52.enemies.molten_colossus.fixedPhaseHp.p2Solo === 5280 &&
+          chData52.enemies.void_weaver.fixedPhaseHp.p1Solo === 7260 &&
+          chData52.enemies.void_weaver.fixedPhaseHp.p2Solo === 7700
+        );
+
+        // 37e. Card maxStacks Cap (30 consecutive draws -> 0 appearances once capped!) + Fallback Supply Anti-Empty-Pool
+        var cappedUpHits = 0;
+        var cappedStHits = 0;
+        var ownedUpCap = { atk_up: 3 };
+        var ownedStCap = ['gs_lava_crack', 'gs_lava_crack', 'gs_lava_crack'];
+        for (var r52 = 0; r52 < 30; r52++) {
+          var uDraw = cards52.rollUpgradeChoices(ownedUpCap, 3, 'melee');
+          for (var udi = 0; udi < uDraw.length; udi++) {
+            if (uDraw[udi].id === 'atk_up') cappedUpHits += 1;
+          }
+          var sDraw = cards52.rollStageChoices(1, 'melee_greatsword', ownedStCap, 3, 0);
+          for (var sdi = 0; sdi < sDraw.length; sdi++) {
+            if (sDraw[sdi].id === 'gs_lava_crack') cappedStHits += 1;
+          }
+        }
+        var allUpMax = {};
+        var allUpKeys = Object.keys(cards52.upgradeCards);
+        for (var auk = 0; auk < allUpKeys.length; auk++) {
+          var uDef52 = cards52.upgradeCards[allUpKeys[auk]];
+          allUpMax[allUpKeys[auk]] = uDef52.maxStacks || uDef52.maxLevel || 4;
+        }
+        var allStMax = [];
+        var allStKeys = Object.keys(cards52.stageCards);
+        for (var ask = 0; ask < allStKeys.length; ask++) {
+          var stCap52 = cards52.stageCards[allStKeys[ask]].maxStacks || 3;
+          for (var stc = 0; stc < stCap52; stc++) allStMax.push(allStKeys[ask]);
+        }
+        var fbUpDraw = cards52.rollUpgradeChoices(allUpMax, 3, 'melee');
+        var fbStDraw = cards52.rollStageChoices(2, 'melee_greatsword', allStMax, 3, 0);
+        var cardMaxStacksOk = (
+          cards52.upgradeCards.atk_up.maxStacks === 3 &&
+          cards52.upgradeCards.vitality_up.maxStacks === 4 &&
+          cappedUpHits === 0 &&
+          cappedStHits === 0 &&
+          fbUpDraw.length === 3 && fbUpDraw[0].kind === 'fallback' &&
+          fbStDraw.length === 3 && fbStDraw[0].kind === 'fallback'
+        );
+
+        // 37f. Tiered Shop Prices (1.0x / 1.35x / 1.75x)
+        var shCh1 = cards52.rollShopStock(0, 'melee_shield', [], [], { chapterId: 'ch1_mist' });
+        var shCh2 = cards52.rollShopStock(1, 'melee_shield', [], [], { chapterId: 'ch2_forge' });
+        var shCh3 = cards52.rollShopStock(2, 'melee_shield', [], [], { chapterId: 'ch3_void' });
+        var h1 = shCh1.filter(function (x) { return x.id === 'shop_heal_potion'; })[0];
+        var h2 = shCh2.filter(function (x) { return x.id === 'shop_heal_potion'; })[0];
+        var h3 = shCh3.filter(function (x) { return x.id === 'shop_heal_potion'; })[0];
+        var shopTierPriceOk = !!(h1 && h2 && h3 && h1.origPrice === 45 && h2.origPrice === 61 && h3.origPrice === 79);
+
+        // 37g. Cumulative Run Settlement Economy (Ch2 Wipe 65-85, Ch3 Wipe 160-200, Full 3-Ch Clear 280-340)
+        NS.state.meta = NS.createDefaultMetaSave();
+        combat.startChapterRun({ chapterId: 'ch2_forge', difficulty: 1, allowDebugBypass: true });
+        NS.state.run.chaptersClearedInRun = ['ch1_mist'];
+        NS.state.run.countedRoomsCleared = 3;
+        NS.state.run.killsThisRun = 28;
+        var sumWipeCh2 = combat.finalizeRunSummary(false, 'wipe');
+        if (ui52 && ui52.hideRunModal) ui52.hideRunModal();
+        combat.returnToLobby();
+
+        combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, allowDebugBypass: true });
+        NS.state.run.chaptersClearedInRun = ['ch1_mist', 'ch2_forge'];
+        NS.state.run.countedRoomsCleared = 3;
+        NS.state.run.killsThisRun = 55;
+        var sumWipeCh3 = combat.finalizeRunSummary(false, 'wipe');
+        if (ui52 && ui52.hideRunModal) ui52.hideRunModal();
+        combat.returnToLobby();
+
+        NS.state.meta = NS.createDefaultMetaSave();
+        combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, allowDebugBypass: true });
+        NS.state.run.chaptersClearedInRun = ['ch1_mist', 'ch2_forge', 'ch3_void'];
+        NS.state.run.totalRoomsClearedInRun = 17;
+        NS.state.run.killsThisRun = 82;
+        var sumFull3Ch = combat.finalizeRunSummary(true, 'clear');
+        if (ui52 && ui52.hideRunModal) ui52.hideRunModal();
+        combat.returnToLobby();
+        var cumulativeEconOk = !!(
+          sumWipeCh2 && sumWipeCh2.baseCurrencyReward >= 65 && sumWipeCh2.baseCurrencyReward <= 85 &&
+          sumWipeCh3 && sumWipeCh3.baseCurrencyReward >= 160 && sumWipeCh3.baseCurrencyReward <= 200 &&
+          sumFull3Ch && sumFull3Ch.baseCurrencyReward >= 280 && sumFull3Ch.baseCurrencyReward <= 340
+        );
+
+        // 37h. Permanent Save No-Wipe Guarantee (LIVE_SAVE_EPOCH === 1; v0.5.1 save upgrades into v0.5.2 with 0 loss!)
+        var saveNoWipeOk = false;
+        if (save52 && typeof window.localStorage !== 'undefined') {
+          var k52 = NS.config.SAVE_STORAGE_KEY;
+          var origLs52 = window.localStorage.getItem(k52);
+          var v051Save = NS.createFreshSave();
+          v051Save.saveEpoch = 1;
+          v051Save.hasPlayed = true;
+          v051Save.currencies = { crystal: 512, melee_seal: 275, ranged_glyph: 190 };
+          v051Save.talents.com_t1_hp = 4;
+          v051Save.unlockedDifficulty = 2;
+          v051Save.cosmetics.unlockedSkins = ['skin_default', 'skin_gs_t1'];
+          window.localStorage.setItem(k52, JSON.stringify(v051Save));
+          var loaded52 = save52.loadLocal();
+          saveNoWipeOk = !!(
+            NS.config.LIVE_SAVE_EPOCH === 1 &&
+            loaded52 && !loaded52.wasReset && loaded52.meta &&
+            loaded52.meta.saveEpoch === 1 &&
+            loaded52.meta.hasPlayed === true &&
+            loaded52.meta.currencies.crystal === 512 &&
+            loaded52.meta.currencies.melee_seal === 275 &&
+            loaded52.meta.currencies.ranged_glyph === 190 &&
+            loaded52.meta.talents.com_t1_hp === 4 &&
+            loaded52.meta.unlockedDifficulty === 2 &&
+            loaded52.meta.cosmetics.unlockedSkins.indexOf('skin_gs_t1') !== -1
+          );
+          if (origLs52 !== null) window.localStorage.setItem(k52, origLs52);
+          else window.localStorage.removeItem(k52);
+        }
+
+        // Restore clean state
+        NS.state.meta = savedMeta52;
+        Object.assign(NS.state.coop, savedCoop52);
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+
+        phase52Check = {
+          passed: embarkOptBOk && continuous3ChOk && crossChapterLeakOk && escalatedCurveOk && cardMaxStacksOk && shopTierPriceOk && cumulativeEconOk && saveNoWipeOk,
+          embarkOptBOk: embarkOptBOk,
+          continuous3ChOk: continuous3ChOk,
+          crossChapterLeakOk: crossChapterLeakOk,
+          crossChapterLeakDelta: crossChapterLeakDelta,
+          escalatedCurveOk: escalatedCurveOk,
+          cardMaxStacksOk: cardMaxStacksOk,
+          shopTierPriceOk: shopTierPriceOk,
+          cumulativeEconOk: cumulativeEconOk,
+          saveNoWipeOk: saveNoWipeOk
+        };
+        if (!phase52Check.passed) {
+          errors.push('Phase 5.2 Continuous3Ch check failed: ' + JSON.stringify(phase52Check));
+        }
+      }
+
       // === CHECK 10: Phase 2.9 All 8 Scenes (Lobby + All 7 Ch1 Variants) Audit: PointLights <= 3, InstancedMesh >= 1, 3-Map PBR >= 1, Ambush Crimson ===
       function auditActiveScene(label) {
         var plCount = 0;
@@ -6519,6 +6863,7 @@
         phase4cCheck.passed &&
         phase5Check.passed &&
         phase51Check.passed &&
+        phase52Check.passed &&
         fpsToggleCheck.passed &&
         memDelta.geometries <= 0 &&
         memDelta.textures <= 0 &&
@@ -6570,6 +6915,7 @@
       phase4cCheck: phase4cCheck,
       phase5Check: phase5Check,
       phase51Check: phase51Check,
+      phase52Check: phase52Check,
       fpsToggleCheck: fpsToggleCheck,
       prngStep: NS.state.prngStep,
       memDelta: memDelta,
@@ -6942,6 +7288,33 @@
     }
     ui.setCustomizeTab('weapons');
     ui.setCustomizeOpen(false);
+
+    // 3a.3 Phase 5.2 Difficulty Select Modal & 1.8s Chapter Transition Banner Mobile Layout Audit
+    NS.state.meta.unlockedDifficulty = 2;
+    ui.openDifficultySelectModal();
+    var diffModalCardAud = document.querySelector('#run-modal .dc-modal-card');
+    var diffModalFooterAud = document.getElementById('run-modal-footer');
+    auditOverlay('DiffModal', diffModalCardAud, diffModalFooterAud);
+    var diffBtnsAud = document.querySelectorAll('#diff-select-grid button, #btn-diff-cancel, #btn-diff-confirm');
+    for (var dba = 0; dba < diffBtnsAud.length; dba++) {
+      var rDb = diffBtnsAud[dba].getBoundingClientRect();
+      if (rDb.width < 44 || rDb.height < 44) failures.push('Diff modal button < 44px (' + rDb.width.toFixed(0) + 'x' + rDb.height.toFixed(0) + ')');
+    }
+    ui.closeDifficultySelectModal();
+    NS.state.meta.unlockedDifficulty = 1;
+
+    ui.showChapterTransitionBanner('第二章 · 熔核鍛造場', '全隊生命 100% 回復 · 構築完整繼承', 1.8);
+    var chTransElAud = document.getElementById('chapter-transition-banner');
+    if (isVisible(chTransElAud)) {
+      var rCt = chTransElAud.getBoundingClientRect();
+      checkInViewport('ChapterTransBanner', rCt);
+      if (rectsOverlap(rCt, rTop, 0.5) || rectsOverlap(rCt, rBC, 0.5)) {
+        failures.push('Chapter transition banner overlaps top or bottom HUD');
+      } else {
+        lines.push('ChTrans Banner   : ' + rCt.width.toFixed(0) + 'x' + rCt.height.toFixed(0) + 'px @ y=' + rCt.top.toFixed(0) + ' OK');
+      }
+    }
+    ui.hideChapterTransitionBanner();
 
     // 3b. Start Run -> Verify Lobby Meta Bar HIDES in combat! + Verify #coop-status-banner clear of HUD + Populate 3-Color Loadout (配裝)
     combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1 });
@@ -9576,6 +9949,54 @@
       NS.state.input.attackHeld = true;
       NS.state.input.attackHoldSec = 0.45;
       advance(24);
+    } else if (captureId === 'p52_01_lobby_direct_embark_and_diff_modal') {
+      // Phase 5.2 Shot 1 (1280x720): Lobby with unlockedDifficulty = 2 showing sleek Dark-Gold Slate Difficulty Select Modal (ZERO chapter selector!)
+      NS.state.meta = NS.createDefaultMetaSave();
+      NS.state.meta.unlockedDifficulty = 2;
+      NS.state.lobbySelection = { chapterId: 'ch1_mist', difficulty: 2 };
+      combat.returnToLobby();
+      combat.switchWeapon('melee_greatsword');
+      if (ui && ui.refreshLobbyStatusUI) ui.refreshLobbyStatusUI();
+      advance(14);
+      if (ui && ui.openDifficultySelectModal) ui.openDifficultySelectModal();
+    } else if (captureId === 'p52_02_chapter_transition_banner_ch2') {
+      // Phase 5.2 Shot 2 (1280x720): Arrived in Ch2 Layer 1 right after Ch1 Boss exit gate -> Dark-Gold '第二章 · 熔核鍛造場' 1.8s Banner + 100% Full Heal VFX!
+      NS.state.meta = NS.createDefaultMetaSave();
+      combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, matchSeed: 20260522, formalEmbark: true });
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      p.upgradeCards = { atk_up: 2, poise_breaker: 2 };
+      p.stageCards = ['gs_lava_crack', 'gs_titan_poise'];
+      p.relics = ['relic_whetstone', 'boss_mist_heart'];
+      p.gold = 210;
+      NS.state.run.sharedLevel = 6;
+      combat.recomputeActorMods(p);
+      p.hp = Math.round(p.maxHp * 0.32);
+      NS.state.run.pendingChapterAdvance = { nextChapterId: 'ch2_forge', fromChapterId: 'ch1_mist' };
+      combat.advanceToNextChapter();
+      advance(10);
+      if (ui && ui.showChapterTransitionBanner) {
+        ui.showChapterTransitionBanner('第二章 · 熔核鍛造場', '全隊生命 100% 回復 · 構築完整繼承', 1.8);
+      }
+    } else if (captureId === 'p52_03_ch3_continuous_run_hud_mobile_844x390') {
+      // Phase 5.2 Shot 3 (844x390 mobile landscape): Continuous 3-Ch Run in Ch3 Layer 1 carrying full 6/6 relics & high-tier build, top pill showing 'Ch3 · 1/9', zero HUD overlap!
+      NS.state.meta = NS.createDefaultMetaSave();
+      combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, matchSeed: 20260523, formalEmbark: true });
+      combat.promoteActorWeapon(p, 'ranged_longbow');
+      p.upgradeCards = { atk_up: 3, charge_fast: 3, poise_breaker: 2, vitality_up: 3 };
+      p.stageCards = ['lb_pierce_amp', 'lb_pierce_amp', 'lb_starfall_echo', 'legend_void_edge'];
+      p.relics = ['relic_whetstone', 'boss_mist_heart', 'obsidian_hearth', 'boss_forge_core', 'astral_hourglass', 'starcore_ring'];
+      p.gold = 340;
+      NS.state.run.sharedLevel = 10;
+      NS.state.run.chaptersClearedInRun = ['ch1_mist', 'ch2_forge'];
+      combat.recomputeActorMods(p);
+      NS.state.run.pendingChapterAdvance = { nextChapterId: 'ch3_void', fromChapterId: 'ch2_forge' };
+      combat.advanceToNextChapter();
+      if (ui && ui.hideChapterTransitionBanner) ui.hideChapterTransitionBanner();
+      var s1h52 = document.getElementById('stage1-hint');
+      if (s1h52) s1h52.classList.remove('is-visible');
+      p.x = -0.8; p.z = 3.2; p.hp = p.maxHp;
+      if (partner) { partner.x = -3.8; partner.z = 4.2; }
+      advance(16);
     }
 
     var camTarget = (captureId === 'p4a4_01_ch2_portcullis_states')
@@ -9596,7 +10017,7 @@
         ? { x: 0, z: 1.55 }
       : (captureId === 'p4b6_02_weaver_robes_plasma_lasers')
         ? { x: 0, z: -1.4 }
-      : (captureId === 'p4b6_04_mobile_high_quality_sharpness' || captureId === 'p51_01_mobile_auto_aim_lock' || captureId === 'p51_02_mobile_manual_charge_guide')
+      : (captureId === 'p4b6_04_mobile_high_quality_sharpness' || captureId === 'p51_01_mobile_auto_aim_lock' || captureId === 'p51_02_mobile_manual_charge_guide' || captureId === 'p52_02_chapter_transition_banner_ch2' || captureId === 'p52_03_ch3_continuous_run_hud_mobile_844x390')
         ? { x: 0, z: 0.4 }
       : (captureId === 'p4b5_02_ch1_mobs_and_forest_overhaul' || captureId === 'p4b5_04_ch2_bulwark_contrast_armor' || captureId === 'p4b5_05_ch3_3_mobs_and_arc_tether')
         ? { x: 0, z: -0.6 }

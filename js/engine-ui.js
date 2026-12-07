@@ -24,6 +24,8 @@
   var _atkMode = 'AUTO';
   var _atkHistory = [];
   var _atkDragAim = { x: 0, z: 1, active: false };
+  var _chTransTimer = 0;
+  var _diffSelectOpen = false;
 
   function resolveStableReleaseAim(history, releaseTsMs) {
     if (!Array.isArray(history) || history.length === 0) return null;
@@ -522,6 +524,155 @@
     _levelupBannerTimer = 2.8;
   }
 
+  function showChapterTransitionBanner(title, sub, durationSec) {
+    if (!_els.chTransBanner) return;
+    var dur = (typeof durationSec === 'number' && durationSec > 0) ? durationSec : 1.8;
+    if (_els.chTransKicker) _els.chTransKicker.textContent = 'EXPEDITION CHAPTER';
+    if (_els.chTransTitle) _els.chTransTitle.textContent = title || '第二章 · 熔核鍛造場';
+    if (_els.chTransSub) _els.chTransSub.textContent = sub || '全隊生命 100% 回復 · 構築完整繼承';
+    _els.chTransBanner.classList.remove('is-fading');
+    _els.chTransBanner.classList.add('is-visible');
+    _els.chTransBanner.setAttribute('aria-hidden', 'false');
+    _chTransTimer = dur;
+  }
+
+  function hideChapterTransitionBanner() {
+    _chTransTimer = 0;
+    if (!_els.chTransBanner) return;
+    _els.chTransBanner.classList.remove('is-visible', 'is-fading');
+    _els.chTransBanner.setAttribute('aria-hidden', 'true');
+  }
+
+  function getEffectiveDifficultyCap() {
+    var net = NS.engine && NS.engine.net;
+    if (net && net.getEffectiveUnlockCaps) {
+      var caps = net.getEffectiveUnlockCaps();
+      return Math.max(1, Math.min(3, (caps && caps.maxDifficulty) || 1));
+    }
+    var meta = NS.state && NS.state.meta;
+    return Math.max(1, Math.min(3, (meta && meta.unlockedDifficulty) || 1));
+  }
+
+  function openDifficultySelectModal() {
+    if (!openRunModal('選擇遠征難度')) return false;
+    _diffSelectOpen = true;
+    if (_els.runModalCard) _els.runModalCard.classList.add('is-diff-select');
+
+    var net = NS.engine && NS.engine.net;
+    var caps = (net && net.getEffectiveUnlockCaps)
+      ? net.getEffectiveUnlockCaps()
+      : { maxDifficulty: getEffectiveDifficultyCap(), isCoopIntersection: false, diffBlockerName: '' };
+    var effMax = Math.max(1, Math.min(3, caps.maxDifficulty || 1));
+    var selState = NS.state.lobbySelection || (NS.state.lobbySelection = { chapterId: 'ch1_mist', difficulty: 1 });
+    selState.chapterId = 'ch1_mist';
+    selState.difficulty = NS.utils.clamp(selState.difficulty || 1, 1, effMax);
+
+    var note = document.createElement('div');
+    note.id = 'diff-modal-note';
+    note.className = 'dc-diff-note';
+    note.textContent = caps.isCoopIntersection
+      ? ('自第一章第 1 層直推全三章 · 雙人最高共容難度：難度 ' + (effMax === 3 ? 'III' : (effMax === 2 ? 'II' : 'I')))
+      : '自第一章第 1 層起跑，連貫直推全三章遠征';
+    _els.modalBody.appendChild(note);
+
+    var grid = document.createElement('div');
+    grid.id = 'diff-select-grid';
+    grid.className = 'dc-diff-grid';
+
+    var diffSpecs = [
+      { lv: 1, badge: '報酬 1.0x', title: '難度 I · 探索', meta: '標準敵方數值 · 初始武器 Lv.4 轉職' },
+      { lv: 2, badge: '報酬 1.75x', title: '難度 II · 菁英', meta: '敵血 1.5x · 敵攻 1.3x · 專精武器直接出戰' },
+      { lv: 3, badge: '報酬 2.8x', title: '難度 III · 夢魘', meta: '敵血 2.2x · 敵攻 1.7x · 通關解鎖星輝流光' }
+    ];
+
+    function renderDiffCards() {
+      grid.textContent = '';
+      for (var i = 0; i < diffSpecs.length; i++) {
+        (function (sp) {
+          var chk = (net && net.checkUnlockAllowed)
+            ? net.checkUnlockAllowed(1, sp.lv, { allowDebugBypass: false })
+            : { ok: sp.lv <= effMax, reason: '尚待通關前置難度' };
+          var locked = !chk.ok;
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.id = 'btn-diff-card-' + sp.lv;
+          btn.className = 'dc-diff-card' + (selState.difficulty === sp.lv ? ' is-selected' : '') + (locked ? ' is-locked' : '');
+          btn.disabled = locked;
+
+          var badge = document.createElement('span');
+          badge.className = 'dc-diff-badge';
+          badge.textContent = (locked ? '🔒 ' : '') + sp.badge;
+
+          var title = document.createElement('div');
+          title.className = 'dc-diff-title';
+          title.textContent = sp.title;
+
+          var metaEl = document.createElement('div');
+          metaEl.className = 'dc-diff-meta';
+          metaEl.textContent = sp.meta;
+
+          btn.appendChild(badge);
+          btn.appendChild(title);
+          btn.appendChild(metaEl);
+
+          if (locked && chk.reason) {
+            var lockReason = document.createElement('div');
+            lockReason.className = 'dc-diff-lock-reason';
+            lockReason.textContent = chk.reason;
+            btn.appendChild(lockReason);
+          }
+
+          btn.addEventListener('click', function () {
+            if (locked) return;
+            unlockAudioOnGesture();
+            selState.difficulty = sp.lv;
+            selState.chapterId = 'ch1_mist';
+            refreshLobbyStatusUI();
+            renderDiffCards();
+          });
+          grid.appendChild(btn);
+        })(diffSpecs[i]);
+      }
+    }
+    renderDiffCards();
+    _els.modalBody.appendChild(grid);
+
+    var cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.id = 'btn-diff-cancel';
+    cancelBtn.className = 'dc-top-btn';
+    cancelBtn.textContent = '取消';
+    cancelBtn.addEventListener('click', function () {
+      unlockAudioOnGesture();
+      closeDifficultySelectModal();
+    });
+
+    var confirmBtn = document.createElement('button');
+    confirmBtn.type = 'button';
+    confirmBtn.id = 'btn-diff-confirm';
+    confirmBtn.className = 'dc-top-btn is-launch';
+    confirmBtn.textContent = '啟程出戰';
+    confirmBtn.addEventListener('click', function () {
+      unlockAudioOnGesture();
+      var chosen = NS.utils.clamp(selState.difficulty || 1, 1, effMax);
+      closeDifficultySelectModal();
+      var pNow = NS.state.player;
+      if (chosen === 1 && pNow && pNow.weaponId !== 'melee_shield' && pNow.weaponId !== 'ranged_longbow') {
+        showToast('難度 I 以初始武器開局，Lv.4 可轉職分支並即時激活流派');
+      }
+      NS.engine.combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: chosen, formalEmbark: true });
+    });
+
+    _els.modalFooter.appendChild(cancelBtn);
+    _els.modalFooter.appendChild(confirmBtn);
+    return true;
+  }
+
+  function closeDifficultySelectModal() {
+    _diffSelectOpen = false;
+    hideRunModal();
+  }
+
   function isDraftLocked() {
     return _draftLockRemainMs > 0;
   }
@@ -582,9 +733,10 @@
   function hideRunModal() {
     if (_draftLockTimerId) { clearTimeout(_draftLockTimerId); _draftLockTimerId = 0; }
     _draftLockRemainMs = 0;
+    _diffSelectOpen = false;
     if (_els.runModal) _els.runModal.classList.remove('is-visible');
     if (_els.runModalCard) {
-      _els.runModalCard.classList.remove('dc-card-modal-upgrade', 'dc-card-modal-stage', 'is-draft-locked', 'is-draft-unlocked', 'is-glory-clear');
+      _els.runModalCard.classList.remove('dc-card-modal-upgrade', 'dc-card-modal-stage', 'is-draft-locked', 'is-draft-unlocked', 'is-glory-clear', 'is-diff-select');
     }
     if (_els.runModalLock) _els.runModalLock.classList.remove('is-visible', 'is-locking', 'is-unlocked');
   }
@@ -593,8 +745,9 @@
     if (!_els.runModal || !_els.modalTitle || !_els.modalBody || !_els.modalFooter) return false;
     if (_draftLockTimerId) { clearTimeout(_draftLockTimerId); _draftLockTimerId = 0; }
     _draftLockRemainMs = 0;
+    _diffSelectOpen = false;
     if (_els.runModalCard) {
-      _els.runModalCard.classList.remove('dc-card-modal-upgrade', 'dc-card-modal-stage', 'is-draft-locked', 'is-draft-unlocked', 'is-glory-clear');
+      _els.runModalCard.classList.remove('dc-card-modal-upgrade', 'dc-card-modal-stage', 'is-draft-locked', 'is-draft-unlocked', 'is-glory-clear', 'is-diff-select');
     }
     if (_els.runModalSub) _els.runModalSub.textContent = '';
     if (_els.runModalLock) _els.runModalLock.classList.remove('is-visible', 'is-locking', 'is-unlocked');
@@ -614,7 +767,7 @@
     // Reward queue progress pill (e.g. 獎勵 1/2 · 升級卡 -> 獎勵 2/2 · 通關卡)
     if (_els.runModalSub && draft.queueTotal >= 1) {
       var qBadge = document.createElement('span');
-      var qTypeLabel = draft.type === 'upgrade' ? '升級卡' : (draft.type === 'stage' ? '通關卡' : (draft.type === 'elite_relic' ? '菁英遺物' : (draft.type === 'class_change' ? '轉職覺醒' : '遺物抉擇')));
+      var qTypeLabel = draft.type === 'upgrade' ? '升級卡' : (draft.type === 'stage' ? '通關卡' : (draft.type === 'boss_relic' ? '首領遺物' : (draft.type === 'elite_relic' ? '菁英遺物' : (draft.type === 'class_change' ? '轉職覺醒' : '遺物抉擇'))));
       qBadge.className = 'dc-queue-badge' + (draft.type === 'upgrade' ? ' is-upgrade' : (draft.type === 'stage' ? ' is-stage' : ''));
       qBadge.textContent = '獎勵 ' + (draft.queueIndex || 1) + '/' + (draft.queueTotal || 1) + ' · ' + qTypeLabel;
       _els.runModalSub.appendChild(qBadge);
@@ -662,7 +815,8 @@
       return;
     }
 
-    if (draft.type === 'elite_relic') {
+    if (draft.type === 'elite_relic' || draft.type === 'boss_relic') {
+      var isBossRelDraft = draft.type === 'boss_relic';
       for (var er = 0; er < draft.choices.length; er++) {
         (function (rel) {
           var btn = document.createElement('button');
@@ -672,7 +826,7 @@
 
           var tag = document.createElement('span');
           tag.className = 'dc-choice-tag';
-          tag.textContent = '菁英戰利 · 遺物三選一';
+          tag.textContent = isBossRelDraft ? '首領戰利 · 傳說遺物三選一' : '菁英戰利 · 遺物三選一';
 
           var title = document.createElement('div');
           title.className = 'dc-choice-title';
@@ -765,9 +919,12 @@
           title.className = 'dc-choice-title';
           title.textContent = ch.name;
 
+          var maxCap = ch.maxStacks || ch.maxLevel || 3;
           var lvLine = document.createElement('div');
           lvLine.className = 'dc-up-lv-line';
-          lvLine.textContent = 'Lv.' + ch.currentLevel + ' → Lv.' + ch.nextLevel + ' / ' + (ch.maxLevel || 5);
+          lvLine.textContent = ch.kind === 'fallback'
+            ? '保底戰備補給'
+            : ('疊層 ' + ch.currentLevel + '/' + maxCap + ' → ' + ch.nextLevel + '/' + maxCap);
 
           var statTrack = document.createElement('div');
           statTrack.className = 'dc-up-stat-track';
@@ -778,7 +935,7 @@
 
           var pips = document.createElement('div');
           pips.className = 'dc-lv-pips';
-          var maxPip = ch.maxLevel || 5;
+          var maxPip = maxCap;
           for (var pIdx = 0; pIdx < maxPip; pIdx++) {
             var pip = document.createElement('span');
             if (pIdx < (ch.currentLevel || 0)) pip.className = 'dc-lv-pip is-filled';
@@ -805,9 +962,15 @@
           rName.textContent = '✦ ' + (RARITY_CN[rarKey] || rarKey.toUpperCase());
           var rBadge = document.createElement('span');
           rBadge.className = 'dc-stage-badge';
-          rBadge.textContent = '流派質變';
+          rBadge.textContent = ch.kind === 'fallback' ? '保底戰備' : '流派質變';
           ribbon.appendChild(rName);
           ribbon.appendChild(rBadge);
+          if (ch.kind !== 'fallback') {
+            var stPill = document.createElement('span');
+            stPill.className = 'dc-stage-stack-pill';
+            stPill.textContent = (ch.currentStacks || 0) + '/' + (ch.maxStacks || 3) + ' → ' + (ch.nextStacks || 1) + '/' + (ch.maxStacks || 3);
+            ribbon.appendChild(stPill);
+          }
 
           var sTitle = document.createElement('div');
           sTitle.className = 'dc-choice-title';
@@ -1490,11 +1653,14 @@
     var curBox = document.createElement('div');
     curBox.className = 'dc-currency-banner';
     var ec = summary.earnedCurrencies || { crystal: 0, melee_seal: 0, ranged_glyph: 0 };
-    var firstClearTxt = summary.firstClearBonus > 0 ? ('（含首通 +' + summary.firstClearBonus + '）') : '';
-    curBox.textContent = '100% 帶回局外貨幣 — 契印結晶 +' + (ec.crystal || 0) +
+    var firstClearTxt = summary.firstClearBonus > 0 ? (' · 含首通 +' + summary.firstClearBonus) : '';
+    var reachTxt = !summary.victory
+      ? ('到達：' + (summary.reachedChapterLabel || '第一章') + ' · 第 ' + (summary.reachedLayer || 1) + '/' + (summary.totalLayers || 9) + ' 層 ｜ ')
+      : '';
+    curBox.textContent = reachTxt + '帶回局外貨幣 — 契印結晶 +' + (ec.crystal || 0) +
       '｜戰鋒徽印 +' + (ec.melee_seal || 0) +
       '｜弦羽秘紋 +' + (ec.ranged_glyph || 0) + firstClearTxt +
-      '（難度 ' + (summary.difficulty || 1) + '｜通關房：' + summary.roomsCleared + '｜Lv.' + summary.sharedLevel + '）';
+      ' · 難度 ' + (summary.difficulty || 1) + ' · 清房 ' + summary.roomsCleared + ' · Lv.' + summary.sharedLevel;
     _els.modalBody.appendChild(curBox);
 
     if (summary.newAchievements && summary.newAchievements.length > 0) {
@@ -2331,58 +2497,22 @@
 
     _els.metaModalBody.appendChild(compBar);
 
-    // Phase 3C Strict Unlock Intersection Selector (Chapter & Difficulty clamped to Math.min(hostMax, guestMax))
+    // Phase 5.2 Continuous 3-Chapter Expedition: remove chapter selection; strictly enforce difficulty intersection Math.min(hostMax, guestMax)!
     var selState = NS.state.lobbySelection || (NS.state.lobbySelection = { chapterId: 'ch1_mist', difficulty: 1 });
+    selState.chapterId = 'ch1_mist';
     var unlockCaps = (net && net.getEffectiveUnlockCaps)
       ? net.getEffectiveUnlockCaps()
-      : { maxChapter: (NS.state.meta && NS.state.meta.unlockedChapter) || 1, maxDifficulty: (NS.state.meta && NS.state.meta.unlockedDifficulty) || 1, isCoopIntersection: false };
+      : { maxChapter: 3, maxDifficulty: (NS.state.meta && NS.state.meta.unlockedDifficulty) || 1, isCoopIntersection: false };
     var isLocalDebugUi = !!(NS.config && NS.config.IS_LOCAL_DEV && NS.config.flags && NS.config.flags.debug);
-    if (!isLocalDebugUi) {
-      if (selState.chapterId === 'ch3_void' && unlockCaps.maxChapter < 3) selState.chapterId = 'ch1_mist';
-      if (selState.chapterId === 'ch2_forge' && unlockCaps.maxChapter < 2) selState.chapterId = 'ch1_mist';
-      if (selState.difficulty > unlockCaps.maxDifficulty) selState.difficulty = unlockCaps.maxDifficulty;
+    if (!isLocalDebugUi && selState.difficulty > unlockCaps.maxDifficulty) {
+      selState.difficulty = unlockCaps.maxDifficulty;
     }
 
     var unlockBar = document.createElement('div');
     unlockBar.id = 'coop-unlock-bar';
     unlockBar.className = 'dc-unlock-bar';
 
-    var chRow = document.createElement('div');
-    chRow.className = 'dc-unlock-row';
-    var chLbl = document.createElement('span');
-    chLbl.className = 'dc-unlock-lbl';
-    chLbl.textContent = '出戰章節';
-    chRow.appendChild(chLbl);
-    var chDefs = [
-      { id: 'ch1_mist', num: 1, name: '第 1 章 迷霧遺跡', ready: true },
-      { id: 'ch2_forge', num: 2, name: '第 2 章 熔岩工坊', ready: true },
-      { id: 'ch3_void', num: 3, name: '第 3 章 虛空聖殿', ready: true }
-    ];
     var lockReasons = [];
-    for (var chi = 0; chi < chDefs.length; chi++) {
-      (function (cd) {
-        var chk = (net && net.checkUnlockAllowed)
-          ? net.checkUnlockAllowed(cd.num, 1, { allowDebugBypass: isLocalDebugUi })
-          : { ok: isLocalDebugUi || cd.num <= unlockCaps.maxChapter };
-        var isLocked = !chk.ok || !cd.ready;
-        if (!chk.ok && chk.reason && lockReasons.indexOf(chk.reason) === -1) lockReasons.push(chk.reason);
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.id = 'btn-select-ch-' + cd.num;
-        btn.className = 'dc-unlock-chip' + (selState.chapterId === cd.id ? ' is-active' : '') + (isLocked ? ' is-locked' : '');
-        btn.disabled = isLocked;
-        btn.textContent = (!chk.ok ? '🔒 ' : '') + cd.name;
-        if (!chk.ok && chk.reason) btn.title = chk.reason;
-        btn.addEventListener('click', function () {
-          unlockAudioOnGesture();
-          selState.chapterId = cd.id;
-          renderCoopModal();
-        });
-        chRow.appendChild(btn);
-      })(chDefs[chi]);
-    }
-    unlockBar.appendChild(chRow);
-
     var dfRow = document.createElement('div');
     dfRow.className = 'dc-unlock-row';
     var dfLbl = document.createElement('span');
@@ -2390,9 +2520,9 @@
     dfLbl.textContent = '挑戰難度';
     dfRow.appendChild(dfLbl);
     var dfDefs = [
-      { lv: 1, label: '難度 I（1.0x）' },
-      { lv: 2, label: '難度 II（1.75x）' },
-      { lv: 3, label: '難度 III（2.8x）' }
+      { lv: 1, label: '難度 I · 1.0x' },
+      { lv: 2, label: '難度 II · 1.75x' },
+      { lv: 3, label: '難度 III · 2.8x' }
     ];
     for (var dfi = 0; dfi < dfDefs.length; dfi++) {
       (function (dd) {
@@ -2410,6 +2540,8 @@
         btn.addEventListener('click', function () {
           unlockAudioOnGesture();
           selState.difficulty = dd.lv;
+          selState.chapterId = 'ch1_mist';
+          refreshLobbyStatusUI();
           renderCoopModal();
         });
         dfRow.appendChild(btn);
@@ -2421,12 +2553,10 @@
     unlockNote.id = 'coop-unlock-note';
     unlockNote.className = 'dc-unlock-note';
     if (lockReasons.length > 0) {
-      unlockNote.textContent = (unlockCaps.isCoopIntersection ? '雙人嚴格交集上限：' : '目前解鎖上限：') +
-        '第 ' + unlockCaps.maxChapter + ' 章 / 難度 ' + unlockCaps.maxDifficulty + ' ｜ ' + lockReasons[0];
-    } else if (isLocalDebugUi && unlockCaps.maxChapter < 3) {
-      unlockNote.textContent = '本機除錯模式：已開放第 1～3 章測試切換';
+      unlockNote.textContent = (unlockCaps.isCoopIntersection ? '全三章遠征 · 雙人難度交集上限：難度 ' : '全三章遠征 · 目前解鎖上限：難度 ') +
+        unlockCaps.maxDifficulty + ' ｜ ' + lockReasons[0];
     } else {
-      unlockNote.textContent = '全三章已解鎖，可自由選擇章節與難度出戰';
+      unlockNote.textContent = '全三章連貫遠征 · 全部難度已解鎖';
     }
     unlockBar.appendChild(unlockNote);
     _els.metaModalBody.appendChild(unlockBar);
@@ -2538,7 +2668,7 @@
       }
       var selLaunch = NS.state.lobbySelection || { chapterId: 'ch1_mist', difficulty: 1 };
       var dbgBypassCoop = !!(NS.config && NS.config.IS_LOCAL_DEV && NS.config.flags && NS.config.flags.debug);
-      if (NS.engine.combat.startChapterRun({ chapterId: selLaunch.chapterId || 'ch1_mist', difficulty: selLaunch.difficulty || 1, mode: 'coop', allowDebugBypass: dbgBypassCoop })) {
+      if (NS.engine.combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: selLaunch.difficulty || 1, mode: 'coop', formalEmbark: true, allowDebugBypass: dbgBypassCoop })) {
         closeMetaModal();
       }
     });
@@ -2887,14 +3017,18 @@
     var coop = (NS.state && NS.state.coop) || {};
     var roman = ['I', 'II', 'III'];
 
-    // 1. Standalone Embark War-Banner dynamic target subtitle (e.g. 第 I 章 · 難度 I)
+    // 1. Standalone Embark War-Banner dynamic target subtitle (Option B: direct embark at Diff I vs difficulty selector at Diff II+)
     if (_els.embarkTargetSub) {
+      var effDiff = getEffectiveDifficultyCap();
       var selRun = NS.state && NS.state.lobbySelection;
-      var chIdx = 1;
-      if (selRun && selRun.chapterId === 'ch3_void') chIdx = 3;
-      else if (selRun && selRun.chapterId === 'ch2_forge') chIdx = 2;
-      var diffIdx = NS.utils.clamp((selRun && selRun.difficulty) || 1, 1, 3);
-      _els.embarkTargetSub.textContent = '第 ' + roman[chIdx - 1] + ' 章 · 難度 ' + roman[diffIdx - 1];
+      if (selRun) {
+        selRun.chapterId = 'ch1_mist';
+        if ((selRun.difficulty || 1) > effDiff) selRun.difficulty = effDiff;
+      }
+      var diffIdx = NS.utils.clamp((selRun && selRun.difficulty) || 1, 1, effDiff);
+      _els.embarkTargetSub.textContent = effDiff < 2
+        ? '全三章遠征'
+        : ('難度 ' + roman[diffIdx - 1] + ' · 全三章遠征');
     }
 
     // 2. Talent affordable warm-gold pulsing micro-dot
@@ -2943,6 +3077,8 @@
     setCustomizeOpen(false);
     if (inRun) {
       closeMetaModal();
+    } else {
+      hideChapterTransitionBanner();
     }
     if (_buildDrawerOpen) renderBuildDrawer();
     refreshLobbyStatusUI();
@@ -3459,7 +3595,7 @@
     }
     on(_els.btnAiToggle, 'click', handleToggleAiMode);
 
-    // Top bar & Roguelite controls
+    // Top bar & Roguelite controls (Phase 5.2 Option B Smart Embark War-Banner)
     on(_els.btnStartRun, 'click', function () {
       unlockAudioOnGesture();
       var p = NS.state.player;
@@ -3475,12 +3611,15 @@
           return;
         }
       }
-      var selRun = NS.state.lobbySelection || { chapterId: 'ch1_mist', difficulty: 1 };
-      var dbgBypassSolo = !!(NS.config && NS.config.IS_LOCAL_DEV && NS.config.flags && NS.config.flags.debug);
-      if ((selRun.difficulty || 1) === 1 && p && p.weaponId !== 'melee_shield' && p.weaponId !== 'ranged_longbow') {
+      var effDiff = getEffectiveDifficultyCap();
+      if (effDiff >= 2) {
+        openDifficultySelectModal();
+        return;
+      }
+      if (p && p.weaponId !== 'melee_shield' && p.weaponId !== 'ranged_longbow') {
         showToast('難度 I 以初始武器開局，Lv.4 可轉職分支並即時激活流派');
       }
-      NS.engine.combat.startChapterRun({ chapterId: selRun.chapterId || 'ch1_mist', difficulty: selRun.difficulty || 1, allowDebugBypass: dbgBypassSolo });
+      NS.engine.combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, formalEmbark: true });
     });
 
     on(_els.btnRetreat, 'click', function () {
@@ -3817,14 +3956,12 @@
       _els.xpFill.style.width = xpPct.toFixed(1) + '%';
     }
 
-    // Top-left Run Layer / Route Map Preview Capsule Button
+    // Top-left Run Layer / Route Map Preview Capsule Button (Phase 5.2: Ch1/Ch2/Ch3 · layer/9)
     if (state.run.active && _els.waveText) {
+      var curChNum = Math.max(1, Math.min(3, (state.run.chapterIndex || 0) + 1));
       var curLayer = state.run.currentLayer || 1;
       var totLayers = state.run.totalLayers || 9;
-      var vwHud = (state.renderer && state.renderer.width) || window.innerWidth || 1280;
-      _els.waveText.textContent = vwHud <= 760
-        ? (curLayer + '/' + totLayers)
-        : ('第 ' + curLayer + '/' + totLayers + ' 層');
+      _els.waveText.textContent = 'Ch' + curChNum + ' · ' + curLayer + '/' + totLayers;
     }
     if (state.run && state.run.active && state.run.routeMapOpen) {
       updateRouteMapFooterLive(state.run);
@@ -3839,6 +3976,17 @@
       _levelupBannerTimer = Math.max(0, _levelupBannerTimer - stepDt);
       if (_levelupBannerTimer <= 0 && _els.levelupBanner) {
         _els.levelupBanner.classList.remove('is-visible');
+      }
+    }
+    if (_chTransTimer > 0) {
+      _chTransTimer = Math.max(0, _chTransTimer - stepDt);
+      if (state.run) state.run.chapterTransitionTimer = _chTransTimer;
+      if (_els.chTransBanner) {
+        if (_chTransTimer <= 0) {
+          hideChapterTransitionBanner();
+        } else if (_chTransTimer <= 0.28) {
+          _els.chTransBanner.classList.add('is-fading');
+        }
       }
     }
     if (_els.btnRoomInteract) {
@@ -4370,7 +4518,7 @@
   function showSmokeTestReport(report) {
     if (!_els.smokeOverlay || !_els.smokeBody) return;
     _els.smokeOverlay.classList.add('is-visible');
-    _els.smokeStatus.textContent = report.passed ? 'PHASE 5.1 SMOKE TEST PASSED' : 'PHASE 5.1 SMOKE TEST FAILED';
+    _els.smokeStatus.textContent = report.passed ? 'PHASE 5.2 SMOKE TEST PASSED' : 'PHASE 5.2 SMOKE TEST FAILED';
     _els.smokeStatus.className = 'dc-smoke-badge ' + (report.passed ? 'is-pass' : 'is-fail');
 
     var wa = report.weaponWorldAlign || {};
@@ -4402,6 +4550,7 @@
     var p4c = report.phase4cCheck || {};
     var p5 = report.phase5Check || {};
     var p51 = report.phase51Check || {};
+    var p52 = report.phase52Check || {};
     var cr = report.crossRoomMemDelta || { geometries: 0, textures: 0 };
     var cr2 = (p4a && p4a.cross8RoomsCh2) || { geometries: 0, textures: 0 };
     var cr3 = (p4b && p4b.cross8RoomsCh3) || { geometries: 0, textures: 0 };
@@ -4582,6 +4731,15 @@
         ', epoch1=' + (p51.saveEpochResetOk ? 'OK' : 'FAIL') +
         ', lossless=' + (p51.losslessMigOk ? 'OK' : 'FAIL') +
         ', cloudGuard=' + (p51.cloudGuardMergeOk ? 'OK' : 'FAIL') + ')',
+      'Phase 5.2 Cont3Ch : ' + (p52.passed ? 'PASS' : 'FAIL') +
+        ' (optB=' + (p52.embarkOptBOk ? 'OK' : 'FAIL') +
+        ', ch123=' + (p52.continuous3ChOk ? 'OK' : 'FAIL') +
+        ', leak=' + (p52.crossChapterLeakOk ? ('0/0') : 'FAIL') +
+        ', curve=' + (p52.escalatedCurveOk ? 'OK' : 'FAIL') +
+        ', cap=' + (p52.cardMaxStacksOk ? 'OK' : 'FAIL') +
+        ', shop=' + (p52.shopTierPriceOk ? 'OK' : 'FAIL') +
+        ', econ=' + (p52.cumulativeEconOk ? 'OK' : 'FAIL') +
+        ', noWipe=' + (p52.saveNoWipeOk ? 'OK' : 'FAIL') + ')',
       'Additive & Curve : ' + (report.additiveAndScalingOk ? 'PASS (Additive pool, Ch1-Ch3 continuous, Lv.5-6 XP)' : 'FAIL'),
       '10-Mob & Promo   : ' + (report.swarmSeparationOk && report.lv4PromoOrderOk ? 'PASS' : 'FAIL'),
       'Boss & Summary   : ' + (report.bossDefeated && report.summaryReturned ? ('PASS (PoiseBreaks=' + report.poiseBreaks + ')') : 'FAIL'),
@@ -4620,6 +4778,10 @@
       floatingLayer: document.getElementById('floating-layer'),
       toast: document.getElementById('dc-toast'),
       stage1Hint: document.getElementById('stage1-hint'),
+      chTransBanner: document.getElementById('chapter-transition-banner'),
+      chTransKicker: document.getElementById('ch-trans-kicker'),
+      chTransTitle: document.getElementById('ch-trans-title'),
+      chTransSub: document.getElementById('ch-trans-sub'),
       hpFill: document.getElementById('hud-hp-fill'),
       shieldFill: document.getElementById('hud-shield-fill'),
       hpText: document.getElementById('hud-hp-text'),
@@ -4837,6 +4999,11 @@
     spawnFloatingText: spawnFloatingText,
     showStage1Hint: showStage1Hint,
     showLevelUpBanner: showLevelUpBanner,
+    showChapterTransitionBanner: showChapterTransitionBanner,
+    hideChapterTransitionBanner: hideChapterTransitionBanner,
+    getEffectiveDifficultyCap: getEffectiveDifficultyCap,
+    openDifficultySelectModal: openDifficultySelectModal,
+    closeDifficultySelectModal: closeDifficultySelectModal,
     isDraftLocked: isDraftLocked,
     advanceDraftLockForTest: advanceDraftLockForTest,
     setCustomizeOpen: setCustomizeOpen,
