@@ -21,7 +21,38 @@
   var _atkPointerId = null;
   var _atkOriginX = 0;
   var _atkOriginY = 0;
+  var _atkMode = 'AUTO';
+  var _atkHistory = [];
   var _atkDragAim = { x: 0, z: 1, active: false };
+
+  function resolveStableReleaseAim(history, releaseTsMs) {
+    if (!Array.isArray(history) || history.length === 0) return null;
+    var last = history[history.length - 1];
+    if (history.length === 1) return { x: last.x, z: last.z, snapbackFiltered: false };
+
+    var bufMs = (NS.config && NS.config.AIM_RELEASE_BUFFER_MS) || 60;
+    var nowMs = (typeof releaseTsMs === 'number' && Number.isFinite(releaseTsMs) && releaseTsMs > 0) ? releaseTsMs : last.ts;
+    var anchor = null;
+    // Pick the most recent stable vector from 20ms..bufMs before lift-off (outside sudden final slip window)
+    for (var i = history.length - 2; i >= 0; i--) {
+      var s = history[i];
+      var age = nowMs - s.ts;
+      if (age >= 18 && age <= bufMs + 45) {
+        anchor = s;
+        break;
+      }
+    }
+    if (!anchor) anchor = history[history.length - 2];
+
+    var dot = NS.utils.clamp(anchor.x * last.x + anchor.z * last.z, -1, 1);
+    var jumpDeg = Math.acos(dot) * (180 / Math.PI);
+    var dtTail = Math.max(0, last.ts - anchor.ts);
+    var rapidRetract = (anchor.dist > 0 && last.dist < anchor.dist * 0.68 && dtTail <= bufMs + 20);
+    if ((jumpDeg >= 14 && dtTail <= bufMs + 20) || rapidRetract) {
+      return { x: anchor.x, z: anchor.z, snapbackFiltered: true, jumpDeg: jumpDeg };
+    }
+    return { x: last.x, z: last.z, snapbackFiltered: false, jumpDeg: jumpDeg };
+  }
 
   var _skillPointerId = null;
   var _skillSlotActive = 0;
@@ -83,7 +114,8 @@
       _hintTimer = 0;
       return;
     }
-    if (_els.noncombatBar && _els.noncombatBar.classList.contains('is-visible')) {
+    if ((_els.noncombatBar && _els.noncombatBar.classList.contains('is-visible')) ||
+        (_els.bossHud && _els.bossHud.classList.contains('is-visible'))) {
       _els.stage1Hint.classList.remove('is-visible');
       _hintTimer = 0;
       return;
@@ -3249,7 +3281,7 @@
     on(joyZone, 'pointerup', endJoystick);
     on(joyZone, 'pointercancel', endJoystick);
 
-    // Attack / Hold-Drag Charge button (strict independent pointerId)
+    // Attack / Hold-Drag Charge button (Phase 5.1: strict independent pointerId + 18px AUTO/MANUAL deadzone + 60ms release snapback guard)
     var atkBtn = _els.btnAttack;
     on(atkBtn, 'pointerdown', function (e) {
       unlockAudioOnGesture();
@@ -3259,10 +3291,14 @@
       _atkPointerId = e.pointerId;
       try { atkBtn.setPointerCapture(e.pointerId); } catch (_err) {}
       var rect = atkBtn.getBoundingClientRect();
-      _atkOriginX = rect.left + rect.width * 0.5;
-      _atkOriginY = rect.top + rect.height * 0.5;
+      _atkOriginX = (typeof e.clientX === 'number' && e.clientX !== 0) ? e.clientX : (rect.left + rect.width * 0.5);
+      _atkOriginY = (typeof e.clientY === 'number' && e.clientY !== 0) ? e.clientY : (rect.top + rect.height * 0.5);
+      _atkMode = 'AUTO';
+      _atkHistory = [];
       _atkDragAim.active = false;
+      NS.state.input.aimMode = 'AUTO';
       NS.state.input.aimDragged = false;
+      NS.state.input.aimCancelByDodge = false;
       NS.state.input.aimDist = NS.config.MAGICBOW_DEFAULT_DIST || 5.5;
       NS.state.input.activeDevice = e.pointerType === 'touch' ? 'touch' : 'mouse';
       atkBtn.classList.add('is-pressed');
@@ -3272,19 +3308,40 @@
     on(atkBtn, 'pointermove', function (e) {
       if (e.pointerId !== _atkPointerId) return;
       e.preventDefault();
+      if (NS.state.input.aimCancelByDodge) return;
+      var deadzonePx = (NS.config && NS.config.AIM_MANUAL_DEADZONE_PX) || 18;
       var dx = e.clientX - _atkOriginX;
       var dy = e.clientY - _atkOriginY;
       var d = Math.sqrt(dx * dx + dy * dy);
-      if (d > 10) {
-        _atkDragAim.x = dx / d;
-        _atkDragAim.z = dy / d;
-        _atkDragAim.active = true;
-        NS.state.input.aimX = _atkDragAim.x;
-        NS.state.input.aimZ = _atkDragAim.z;
-        NS.state.input.aimDragged = true;
-        // Map right-thumb drag amplitude (10px..95px) smoothly to Magic Bow Star-Array distance (2.5m..10.5m)
-        var tDist = NS.utils.clamp((d - 10) / 85, 0, 1);
-        NS.state.input.aimDist = NS.utils.lerp(NS.config.MAGICBOW_MIN_DIST || 2.5, NS.config.MAGICBOW_MAX_DIST || 10.5, tDist);
+      if (d < deadzonePx && _atkMode !== 'MANUAL') {
+        _atkMode = 'AUTO';
+        _atkDragAim.active = false;
+        NS.state.input.aimMode = 'AUTO';
+        NS.state.input.aimDragged = false;
+        return;
+      }
+      if (d >= deadzonePx || _atkMode === 'MANUAL') {
+        _atkMode = 'MANUAL';
+        var projDir = (NS.engine.camera && NS.engine.camera.screenDragToGroundDir)
+          ? NS.engine.camera.screenDragToGroundDir(dx, dy)
+          : (d > 0.01 ? { x: dx / d, z: dy / d } : null);
+        if (projDir) {
+          var tsMs = (typeof e.timeStamp === 'number' && e.timeStamp > 0) ? e.timeStamp : ((window.performance && performance.now) ? performance.now() : Date.now());
+          _atkDragAim.x = projDir.x;
+          _atkDragAim.z = projDir.z;
+          _atkDragAim.active = true;
+          _atkHistory.push({ x: projDir.x, z: projDir.z, dist: d, ts: tsMs });
+          var maxKeepMs = ((NS.config && NS.config.AIM_RELEASE_BUFFER_MS) || 60) + 60;
+          while (_atkHistory.length > 16 || (_atkHistory.length > 2 && (tsMs - _atkHistory[0].ts) > maxKeepMs)) {
+            _atkHistory.shift();
+          }
+          NS.state.input.aimMode = 'MANUAL';
+          NS.state.input.aimX = projDir.x;
+          NS.state.input.aimZ = projDir.z;
+          NS.state.input.aimDragged = true;
+          var tDist = NS.utils.clamp((d - deadzonePx) / Math.max(20, 95 - deadzonePx), 0, 1);
+          NS.state.input.aimDist = NS.utils.lerp(NS.config.MAGICBOW_MIN_DIST || 2.5, NS.config.MAGICBOW_MAX_DIST || 10.5, tDist);
+        }
       }
     });
 
@@ -3293,7 +3350,21 @@
       e.preventDefault();
       _atkPointerId = null;
       atkBtn.classList.remove('is-pressed');
-      var dir = _atkDragAim.active ? { x: _atkDragAim.x, z: _atkDragAim.z } : null;
+      if (e.type === 'pointercancel' || NS.state.input.aimCancelByDodge) {
+        _atkMode = 'AUTO';
+        _atkHistory = [];
+        _atkDragAim.active = false;
+        NS.engine.combat.onAttackRelease(null);
+        return;
+      }
+      var dir = null;
+      if (_atkMode === 'MANUAL' && _atkDragAim.active) {
+        var relTs = (typeof e.timeStamp === 'number' && e.timeStamp > 0) ? e.timeStamp : ((window.performance && performance.now) ? performance.now() : Date.now());
+        var stable = resolveStableReleaseAim(_atkHistory, relTs);
+        dir = stable ? { x: stable.x, z: stable.z, manual: true } : { x: _atkDragAim.x, z: _atkDragAim.z, manual: true };
+      }
+      _atkMode = 'AUTO';
+      _atkHistory = [];
       _atkDragAim.active = false;
       NS.engine.combat.onAttackRelease(dir);
     }
@@ -4194,7 +4265,9 @@
       _toastTimer = Math.max(0, _toastTimer - stepDt);
       if (_toastTimer <= 0 && _els.toast) _els.toast.classList.remove('is-visible');
     }
-    if (_els.stage1Hint && (_els.noncombatBar && _els.noncombatBar.classList.contains('is-visible') || (state.mode && state.mode !== 'dungeon' && state.mode !== 'lobby'))) {
+    if (_els.stage1Hint && ((_els.noncombatBar && _els.noncombatBar.classList.contains('is-visible')) ||
+        (_els.bossHud && _els.bossHud.classList.contains('is-visible')) ||
+        (state.mode && state.mode !== 'dungeon' && state.mode !== 'lobby'))) {
       _els.stage1Hint.classList.remove('is-visible');
       _hintTimer = 0;
     }
@@ -4297,7 +4370,7 @@
   function showSmokeTestReport(report) {
     if (!_els.smokeOverlay || !_els.smokeBody) return;
     _els.smokeOverlay.classList.add('is-visible');
-    _els.smokeStatus.textContent = report.passed ? 'PHASE 5 SMOKE TEST PASSED' : 'PHASE 5 SMOKE TEST FAILED';
+    _els.smokeStatus.textContent = report.passed ? 'PHASE 5.1 SMOKE TEST PASSED' : 'PHASE 5.1 SMOKE TEST FAILED';
     _els.smokeStatus.className = 'dc-smoke-badge ' + (report.passed ? 'is-pass' : 'is-fail');
 
     var wa = report.weaponWorldAlign || {};
@@ -4328,6 +4401,7 @@
     var p4b6 = report.phase4b6Check || {};
     var p4c = report.phase4cCheck || {};
     var p5 = report.phase5Check || {};
+    var p51 = report.phase51Check || {};
     var cr = report.crossRoomMemDelta || { geometries: 0, textures: 0 };
     var cr2 = (p4a && p4a.cross8RoomsCh2) || { geometries: 0, textures: 0 };
     var cr3 = (p4b && p4b.cross8RoomsCh3) || { geometries: 0, textures: 0 };
@@ -4501,6 +4575,13 @@
         ', elite=' + (p5.eliteRelicDraftOk ? 'OK' : 'FAIL') +
         ', ro=' + (p5.readonlyPreviewOk ? 'OK' : 'FAIL') +
         ', coopVote=' + (p5.coopConsensusOk ? 'OK' : 'FAIL') + ')',
+      'Phase 5.1 AimSave : ' + (p51.passed ? 'PASS' : 'FAIL') +
+        ' (auto18px=' + (p51.mobileAutoTrackOk ? 'OK' : 'FAIL') +
+        ', manualMag=' + (p51.manualSnapMagOk ? 'OK' : 'FAIL') +
+        ', dodgeCan=' + (p51.dodgeCancelOk ? 'OK' : 'FAIL') +
+        ', epoch1=' + (p51.saveEpochResetOk ? 'OK' : 'FAIL') +
+        ', lossless=' + (p51.losslessMigOk ? 'OK' : 'FAIL') +
+        ', cloudGuard=' + (p51.cloudGuardMergeOk ? 'OK' : 'FAIL') + ')',
       'Additive & Curve : ' + (report.additiveAndScalingOk ? 'PASS (Additive pool, Ch1-Ch3 continuous, Lv.5-6 XP)' : 'FAIL'),
       '10-Mob & Promo   : ' + (report.swarmSeparationOk && report.lv4PromoOrderOk ? 'PASS' : 'FAIL'),
       'Boss & Summary   : ' + (report.bossDefeated && report.summaryReturned ? ('PASS (PoiseBreaks=' + report.poiseBreaks + ')') : 'FAIL'),
@@ -4780,6 +4861,7 @@
     showSmokeTestReport: showSmokeTestReport,
     showLayoutAuditReport: showLayoutAuditReport,
     showToast: showToast,
+    resolveStableReleaseAim: resolveStableReleaseAim,
     registerPanelExtension: registerPanelExtension,
     dispose: dispose
   };

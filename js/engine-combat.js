@@ -11,9 +11,13 @@
   var _env = null;
   var _aimIndicator = null;
   var _aimArrow = null;
+  var _aimArrowMat = null;
+  var _aimArrowCoreMat = null;
   var _aimCone = null;
   var _aimLineRect = null;
   var _aimRing = null;
+  var _aimTargetRing = null;
+  var _aimTargetRingOuter = null;
   var _rangeCircle = null;
   var _colliderHelpers = [];
   var _coopHandlers = {};
@@ -423,22 +427,38 @@
     group.name = 'aimIndicator';
     group.visible = false;
 
-    // Arrow strictly aligned along local +Z so rotation.y = dirToYaw(dx, dz) has 0-deg error (High-Contrast unlit for Direction A!)
+    // Phase 5.1 Crisp Ground Aim Guide Line (Warm Gold in AUTO mode / Sharp Cold Silver in MANUAL mode, strictly aligned along +Z)
     var arrowMat = new THREE.MeshBasicMaterial({
-      color: 0xffd54f,
+      color: 0xf5c542,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.90,
       side: THREE.DoubleSide,
       depthWrite: false
     });
-    var shaft = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 3.2), arrowMat);
-    shaft.rotation.x = -Math.PI * 0.5;
-    shaft.position.set(0, 0.055, 1.9);
-    var head = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.72, 3), arrowMat);
+    var arrowCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xfff8dc,
+      transparent: true,
+      opacity: 0.96,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    // Unit-length beam [z: 0..1] scaled smoothly in Z to target distance or weapon guide reach!
+    var shaftGeo = new THREE.PlaneGeometry(0.18, 1.0);
+    shaftGeo.translate(0, 0.5, 0);
+    var shaft = new THREE.Mesh(shaftGeo, arrowMat);
+    shaft.rotation.x = Math.PI * 0.5;
+    shaft.position.set(0, 0.062, 0.55);
+    var coreGeo = new THREE.PlaneGeometry(0.065, 1.0);
+    coreGeo.translate(0, 0.5, 0);
+    var coreBeam = new THREE.Mesh(coreGeo, arrowCoreMat);
+    coreBeam.rotation.x = Math.PI * 0.5;
+    coreBeam.position.set(0, 0.068, 0.55);
+    var head = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.54, 3), arrowMat);
     head.rotation.x = Math.PI * 0.5;
-    head.position.set(0, 0.065, 3.7);
+    head.position.set(0, 0.072, 1.55);
     var arrow = new THREE.Group();
-    arrow.add(shaft, head);
+    arrow.add(shaft, coreBeam, head);
+    arrow.userData = { shaft: shaft, coreBeam: coreBeam, head: head };
     group.add(arrow);
 
     // Greatsword single 145° ground cone preview (strictly aligned to +Z, zero circle overlap!)
@@ -530,11 +550,52 @@
     rangeRing.visible = false;
     group.add(rangeRing);
 
+    // Phase 5.1 Shared Cached Target Lock Ring (placed under locked enemy's feet in AUTO / magnetized aim; zero per-room leak!)
+    var lockGroup = new THREE.Group();
+    lockGroup.name = 'aimTargetLockRing';
+    lockGroup.visible = false;
+    var lockOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xf5c542,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    var lockInnerMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.52,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    var lockOuter = new THREE.Mesh(new THREE.RingGeometry(0.86, 1.04, 32), lockOuterMat);
+    lockOuter.rotation.x = -Math.PI * 0.5;
+    lockOuter.position.y = 0.075;
+    var lockInner = new THREE.Mesh(new THREE.RingGeometry(0.54, 0.66, 24), lockInnerMat);
+    lockInner.rotation.x = -Math.PI * 0.5;
+    lockInner.position.y = 0.072;
+    // 4 subtle cardinal reticle ticks on outer ring
+    var tickGeo = new THREE.PlaneGeometry(0.10, 0.30);
+    for (var tk = 0; tk < 4; tk++) {
+      var ta = (tk * Math.PI) * 0.5;
+      var tick = new THREE.Mesh(tickGeo, lockOuterMat);
+      tick.rotation.x = -Math.PI * 0.5;
+      tick.rotation.z = -ta;
+      tick.position.set(Math.sin(ta) * 1.12, 0.078, Math.cos(ta) * 1.12);
+      lockGroup.add(tick);
+    }
+    lockGroup.add(lockOuter, lockInner);
+    _scene.add(lockGroup);
+
     _aimIndicator = group;
     _aimArrow = arrow;
+    _aimArrowMat = arrowMat;
+    _aimArrowCoreMat = arrowCoreMat;
     _aimCone = coneGroup;
     _aimLineRect = lineRectGroup;
     _aimRing = ring;
+    _aimTargetRing = lockGroup;
+    _aimTargetRingOuter = lockOuter;
     _rangeCircle = rangeRing;
     _scene.add(group);
   }
@@ -2995,6 +3056,9 @@
     if (run.clearedNodeIds.indexOf(node.id) === -1) {
       run.clearedNodeIds.push(node.id);
       if (node.counted) run.countedRoomsCleared += 1;
+      if (NS.engine.save && NS.engine.save.markHasPlayed) {
+        NS.engine.save.markHasPlayed(NS.state.meta);
+      }
     }
   }
 
@@ -3968,6 +4032,9 @@
     meta.currencies.crystal = Math.min(999999, (meta.currencies.crystal || 0) + earnedCrystal);
     meta.currencies.melee_seal = Math.min(999999, (meta.currencies.melee_seal || 0) + earnedMeleeSeal);
     meta.currencies.ranged_glyph = Math.min(999999, (meta.currencies.ranged_glyph || 0) + earnedRangedGlyph);
+    if (NS.engine.save && NS.engine.save.markHasPlayed) {
+      NS.engine.save.markHasPlayed(meta);
+    }
 
     // Update persistent combat achievement stats
     meta.stats.totalRuns = (meta.stats.totalRuns || 0) + 1;
@@ -4209,43 +4276,115 @@
     return true;
   }
 
-  // ==================== SINGLE-DIRECTION-VECTOR & MAGIC BOW TARGETING ====================
+  // ==================== PHASE 5.1 AUTO-AIM SCORING, HYSTERESIS & MANUAL MAGNETISM ====================
 
-  function findAutoLockTarget(x, z, maxRange) {
+  function getAutoAimRangeForWeapon(w) {
+    if (w && w.role === 'ranged') {
+      return (NS.config && NS.config.AUTO_AIM_RANGE_RANGED) || 15.5;
+    }
+    return (NS.config && NS.config.AUTO_AIM_RANGE_MELEE) || 7.5;
+  }
+
+  function findAutoLockTarget(x, z, maxRange, actorFacing, prevTargetId) {
+    var effRange = Math.max(1.0, maxRange || 10.0);
+    var hyst = (NS.config && NS.config.AUTO_AIM_HYSTERESIS_BONUS) || 0.15;
+    var hasFacing = (typeof actorFacing === 'number' && Number.isFinite(actorFacing));
     var best = null;
     var bestScore = Infinity;
+
     for (var i = 0; i < NS.state.enemies.length; i++) {
       var en = NS.state.enemies[i];
-      if (en.hp <= 0) continue;
+      if (!en || en.hp <= 0) continue;
       var d = NS.utils.dist2D(x, z, en.x, en.z);
-      if (d <= maxRange + en.radius) {
-        var priorityBias = en.isBoss ? -100 : (en.isElite ? -30 : 0);
-        var score = d + priorityBias;
-        if (score < bestScore) {
-          bestScore = score;
-          best = en;
-        }
+      if (d > effRange + (en.radius || 0.5)) continue;
+
+      // 60% Distance + 25% Facing Angle + 15% Target Priority (Mechanic Core/Crystal > Low-HP > Boss/Elite > Mob)
+      var distNorm = NS.utils.clamp(d / effRange, 0, 1);
+      var angNorm = 0.0;
+      if (hasFacing && d > 0.05) {
+        var toYaw = NS.utils.dirToYaw(en.x - x, en.z - z);
+        var diffRad = Math.abs(Math.atan2(Math.sin(toYaw - actorFacing), Math.cos(toYaw - actorFacing)));
+        angNorm = NS.utils.clamp(diffRad / Math.PI, 0, 1);
+      }
+      var isBossMechanic = (en.defId === 'furnace_core' || en.defId === 'void_crystal' || !!en.isTotem);
+      var hpFrac = en.maxHp > 0 ? (en.hp / en.maxHp) : 1.0;
+      var prioNorm = isBossMechanic ? 0.0 : (hpFrac <= 0.35 ? 0.15 : ((en.isBoss || en.isElite) ? 0.35 : 0.80));
+
+      var score = distNorm * 0.60 + angNorm * 0.25 + prioNorm * 0.15;
+      // 15% Switching Hysteresis: keep current target unless a rival is >15% better
+      if (prevTargetId && en.id === prevTargetId) {
+        score *= (1.0 - hyst);
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        best = en;
       }
     }
     return best;
   }
 
+  function applyManualAimMagnetism(actor, rawDir) {
+    if (!actor || !rawDir) return null;
+    var len = Math.hypot(rawDir.x || 0, rawDir.z || 0);
+    if (len < 0.0001) return null;
+    var nx = rawDir.x / len;
+    var nz = rawDir.z / len;
+    var w = getWeapon(actor.weaponId);
+    var maxRange = getAutoAimRangeForWeapon(w);
+    var rawYaw = NS.utils.dirToYaw(nx, nz);
+    var maxRad = (((NS.config && NS.config.MANUAL_AIM_MAGNETISM_DEG) || 10) * Math.PI) / 180;
+
+    var bestTarget = null;
+    var bestAng = maxRad + 0.0001;
+    var bestDist = Infinity;
+    for (var i = 0; i < NS.state.enemies.length; i++) {
+      var en = NS.state.enemies[i];
+      if (!en || en.hp <= 0) continue;
+      var d = NS.utils.dist2D(actor.x, actor.z, en.x, en.z);
+      if (d < 0.1 || d > maxRange + (en.radius || 0.5)) continue;
+      var tYaw = NS.utils.dirToYaw(en.x - actor.x, en.z - actor.z);
+      var angErr = Math.abs(Math.atan2(Math.sin(tYaw - rawYaw), Math.cos(tYaw - rawYaw)));
+      if (angErr <= maxRad && (angErr < bestAng - 0.015 || (Math.abs(angErr - bestAng) <= 0.015 && d < bestDist))) {
+        bestAng = angErr;
+        bestDist = d;
+        bestTarget = en;
+      }
+    }
+    if (bestTarget) {
+      var tdx = bestTarget.x - actor.x;
+      var tdz = bestTarget.z - actor.z;
+      var td = Math.hypot(tdx, tdz) || 1;
+      return { x: tdx / td, z: tdz / td, magnetized: true, target: bestTarget };
+    }
+    return { x: nx, z: nz, magnetized: false, target: null };
+  }
+
   function getResolvedAimForActor(actor, aimDir, allowAutoLock, range) {
+    var w = getWeapon(actor.weaponId);
+    var effRange = range || getAutoAimRangeForWeapon(w);
     if (aimDir && (Math.abs(aimDir.x) > 0.001 || Math.abs(aimDir.z) > 0.001)) {
+      if (aimDir.manual && actor && actor.isPlayer) {
+        var mag = applyManualAimMagnetism(actor, aimDir);
+        if (mag) return { x: mag.x, z: mag.z, target: mag.target, magnetized: mag.magnetized };
+      }
       var len = Math.sqrt(aimDir.x * aimDir.x + aimDir.z * aimDir.z) || 1;
-      return { x: aimDir.x / len, z: aimDir.z / len, target: null };
+      return { x: aimDir.x / len, z: aimDir.z / len, target: null, magnetized: false };
     }
     if (allowAutoLock) {
-      var target = findAutoLockTarget(actor.x, actor.z, range || 10);
+      var prevId = (actor && actor.isPlayer && NS.state.input) ? NS.state.input.aimLockedTargetId : null;
+      var target = findAutoLockTarget(actor.x, actor.z, Math.max(effRange, getAutoAimRangeForWeapon(w)), actor.facing, prevId);
+      if (actor && actor.isPlayer && NS.state.input) {
+        NS.state.input.aimLockedTargetId = target ? target.id : null;
+      }
       if (target) {
         var dx = target.x - actor.x;
         var dz = target.z - actor.z;
         var d = Math.sqrt(dx * dx + dz * dz) || 1;
-        return { x: dx / d, z: dz / d, target: target };
+        return { x: dx / d, z: dz / d, target: target, magnetized: false };
       }
     }
     var cur = NS.utils.yawToDir(actor.facing);
-    return { x: cur.x, z: cur.z, target: null };
+    return { x: cur.x, z: cur.z, target: null, magnetized: false };
   }
 
   // 1:1 shared target position calculator for Magic Bow Star-Array preview ring & actual deployment
@@ -6437,7 +6576,10 @@
     }
 
     var fallbackDir = NS.utils.yawToDir(actor.facing);
-    var resolved = getResolvedAimForActor(actor, aimDir || fallbackDir, false, 14);
+    var useAutoRelease = (!aimDir && actor.isPlayer && NS.state.input && NS.state.input.aimMode !== 'MANUAL' && !NS.state.input.aimDragged && NS.state.input.activeDevice !== 'keyboard');
+    var resolved = useAutoRelease
+      ? getResolvedAimForActor(actor, null, true, getAutoAimRangeForWeapon(w))
+      : getResolvedAimForActor(actor, aimDir || fallbackDir, false, getAutoAimRangeForWeapon(w));
     actor.facing = NS.utils.dirToYaw(resolved.x, resolved.z);
     actor.pendingAimX = resolved.x;
     actor.pendingAimZ = resolved.z;
@@ -6477,9 +6619,17 @@
     if (actor.cdDodge > 0) return false;
 
     if (actor.isPlayer) {
+      if (actor.actionState === 'CHARGE' || NS.state.input.attackHeld) {
+        NS.state.input.aimCancelByDodge = true;
+      }
       NS.state.input.attackHeld = false;
       NS.state.input.attackHoldSec = 0;
       NS.state.input.isAiming = false;
+      NS.state.input.aimDragged = false;
+      NS.state.input.aimMode = 'AUTO';
+      NS.state.input.aimLockedTargetId = null;
+      if (_aimIndicator) _aimIndicator.visible = false;
+      if (_aimTargetRing) _aimTargetRing.visible = false;
     }
 
     actor.chargeSec = 0;
@@ -7360,11 +7510,26 @@
     var p = NS.state.player;
     inp.attackHeld = true;
     inp.attackHoldSec = 0;
-    // Reset residual aim to current facing on press until player drags or aims cursor
+    inp.aimCancelByDodge = false;
+    if (inp.activeDevice !== 'keyboard') {
+      inp.aimMode = 'AUTO';
+      inp.aimDragged = false;
+    }
     if (p && !inp.aimDragged && inp.activeDevice !== 'keyboard') {
-      var cur = NS.utils.yawToDir(p.facing);
-      inp.aimX = cur.x;
-      inp.aimZ = cur.z;
+      var wDown = getWeapon(p.weaponId);
+      var autoT = findAutoLockTarget(p.x, p.z, getAutoAimRangeForWeapon(wDown), p.facing, inp.aimLockedTargetId);
+      inp.aimLockedTargetId = autoT ? autoT.id : null;
+      if (autoT) {
+        var adx = autoT.x - p.x;
+        var adz = autoT.z - p.z;
+        var ad = Math.hypot(adx, adz) || 1;
+        inp.aimX = adx / ad;
+        inp.aimZ = adz / ad;
+      } else {
+        var cur = NS.utils.yawToDir(p.facing);
+        inp.aimX = cur.x;
+        inp.aimZ = cur.z;
+      }
     }
   }
 
@@ -7372,23 +7537,42 @@
     var p = NS.state.player;
     var inp = NS.state.input;
     if (!p) return;
+    if (inp.aimCancelByDodge) {
+      inp.aimCancelByDodge = false;
+      inp.attackHeld = false;
+      inp.attackHoldSec = 0;
+      inp.isAiming = false;
+      inp.aimDragged = false;
+      inp.aimMode = 'AUTO';
+      inp.aimLockedTargetId = null;
+      if (_aimIndicator) _aimIndicator.visible = false;
+      if (_aimTargetRing) _aimTargetRing.visible = false;
+      return;
+    }
     var wasCharging = p.actionState === 'CHARGE';
     var holdSec = inp.attackHoldSec;
+    var effectiveAim = aimDir;
+    if (effectiveAim && inp.aimMode === 'MANUAL' && effectiveAim.manual === undefined) {
+      effectiveAim = { x: effectiveAim.x, z: effectiveAim.z, manual: true };
+    }
     inp.attackHeld = false;
     inp.attackHoldSec = 0;
     inp.isAiming = false;
 
     if (wasCharging) {
       var snapChargeRatio = p.chargeRatio || 0;
-      if (actorReleaseCharge(p, aimDir) && NS.engine.net && NS.engine.net.isCoopActive()) {
-        NS.engine.net.sendPlayerAction('charge_release', aimDir || NS.utils.yawToDir(p.facing), { chargeRatio: snapChargeRatio });
+      if (actorReleaseCharge(p, effectiveAim) && NS.engine.net && NS.engine.net.isCoopActive()) {
+        NS.engine.net.sendPlayerAction('charge_release', { x: p.pendingAimX, z: p.pendingAimZ }, { chargeRatio: snapChargeRatio });
       }
     } else if (holdSec < NS.config.CHARGE_HOLD_SEC) {
-      if (actorComboAttack(p, aimDir) && NS.engine.net && NS.engine.net.isCoopActive()) {
-        NS.engine.net.sendPlayerAction('combo', aimDir || NS.utils.yawToDir(p.facing), { comboStep: p.activeComboIdx || 0 });
+      if (actorComboAttack(p, effectiveAim) && NS.engine.net && NS.engine.net.isCoopActive()) {
+        NS.engine.net.sendPlayerAction('combo', { x: p.pendingAimX, z: p.pendingAimZ }, { comboStep: p.activeComboIdx || 0 });
       }
     }
     inp.aimDragged = false;
+    inp.aimMode = 'AUTO';
+    inp.aimLockedTargetId = null;
+    if (_aimTargetRing) _aimTargetRing.visible = false;
   }
 
   function onDodge() {
@@ -9590,12 +9774,40 @@
     NS.state.tick += 1;
     NS.state.elapsedSec += dt;
 
+    var liveLockedTarget = null;
+    var wCurP = getWeapon(p.weaponId);
+    var isMobileAutoHold = !!(
+      !p.downed && !p.spectating &&
+      inp.activeDevice !== 'keyboard' &&
+      !inp.aimDragged && inp.aimMode !== 'MANUAL' &&
+      (inp.attackHeld || p.actionState === 'CHARGE')
+    );
+
+    if (isMobileAutoHold) {
+      liveLockedTarget = findAutoLockTarget(p.x, p.z, getAutoAimRangeForWeapon(wCurP), p.facing, inp.aimLockedTargetId);
+      inp.aimLockedTargetId = liveLockedTarget ? liveLockedTarget.id : null;
+      if (liveLockedTarget) {
+        var ldx = liveLockedTarget.x - p.x;
+        var ldz = liveLockedTarget.z - p.z;
+        var ld = Math.hypot(ldx, ldz) || 1;
+        inp.aimX = ldx / ld;
+        inp.aimZ = ldz / ld;
+      }
+    }
+
     if (inp.attackHeld && !p.downed && !p.spectating) {
       inp.attackHoldSec += dt;
       if (inp.attackHoldSec >= NS.config.CHARGE_HOLD_SEC && (p.actionState === 'IDLE' || p.actionState === 'MOVE')) {
-        var initAim = (inp.aimDragged || inp.activeDevice === 'keyboard')
+        var initAim = (inp.aimDragged || inp.activeDevice === 'keyboard' || liveLockedTarget)
           ? { x: inp.aimX, z: inp.aimZ }
           : NS.utils.yawToDir(p.facing);
+        if (inp.aimDragged && inp.aimMode === 'MANUAL') {
+          var initMag = applyManualAimMagnetism(p, initAim);
+          if (initMag) {
+            initAim = { x: initMag.x, z: initMag.z };
+            if (initMag.magnetized) liveLockedTarget = initMag.target;
+          }
+        }
         if (actorStartCharge(p, initAim)) {
           inp.isAiming = true;
           if (net && net.isCoopActive()) net.sendPlayerAction('charge_start', initAim);
@@ -9603,8 +9815,22 @@
       }
     }
 
-    var activeAimX = (inp.aimDragged || inp.activeDevice === 'keyboard') ? inp.aimX : Math.sin(p.facing);
-    var activeAimZ = (inp.aimDragged || inp.activeDevice === 'keyboard') ? inp.aimZ : Math.cos(p.facing);
+    var activeAimX = Math.sin(p.facing);
+    var activeAimZ = Math.cos(p.facing);
+    if (inp.aimDragged && inp.aimMode === 'MANUAL') {
+      var liveMag = applyManualAimMagnetism(p, { x: inp.aimX, z: inp.aimZ });
+      if (liveMag) {
+        activeAimX = liveMag.x;
+        activeAimZ = liveMag.z;
+        if (liveMag.magnetized && p.actionState === 'CHARGE') liveLockedTarget = liveMag.target;
+      } else {
+        activeAimX = inp.aimX;
+        activeAimZ = inp.aimZ;
+      }
+    } else if (inp.aimDragged || inp.activeDevice === 'keyboard' || (isMobileAutoHold && liveLockedTarget)) {
+      activeAimX = inp.aimX;
+      activeAimZ = inp.aimZ;
+    }
 
     // Phase 3C: Decay post-dodge shadow timer & Common T3 Dual Resonance dynamic buff
     if (p.postDodgeShadowTimer > 0) p.postDodgeShadowTimer = Math.max(0, p.postDodgeShadowTimer - dt);
@@ -9653,8 +9879,20 @@
 
         _aimArrow.visible = showChargeAim && !isGsCharge && !isShieldLine;
         if (_aimArrow.visible) {
+          var isManualGuide = !!(inp.aimDragged && inp.aimMode === 'MANUAL');
+          if (_aimArrowMat) _aimArrowMat.color.setHex(isManualGuide ? 0xcbd5e1 : 0xf5c542);
+          if (_aimArrowCoreMat) _aimArrowCoreMat.color.setHex(isManualGuide ? 0xf8fafc : 0xfff8dc);
           _aimArrow.rotation.y = p.facing;
-          _aimArrow.scale.set(1, 1, 0.75 + p.chargeRatio * 0.65);
+          var guideLen = w.role === 'ranged'
+            ? (liveLockedTarget ? NS.utils.clamp(NS.utils.dist2D(p.x, p.z, liveLockedTarget.x, liveLockedTarget.z) - 0.85, 2.2, 14.0) : (5.5 + p.chargeRatio * 5.0))
+            : (liveLockedTarget ? NS.utils.clamp(NS.utils.dist2D(p.x, p.z, liveLockedTarget.x, liveLockedTarget.z) - 0.65, 1.8, 6.5) : (2.6 + p.chargeRatio * 1.8));
+          var udA = _aimArrow.userData;
+          if (udA && udA.shaft && udA.coreBeam && udA.head) {
+            udA.shaft.scale.set(1, guideLen, 1);
+            udA.coreBeam.scale.set(1, guideLen, 1);
+            udA.head.position.z = 0.55 + guideLen + 0.16;
+          }
+          _aimArrow.scale.set(1, 1, 1);
         }
 
         // Greatsword single 145° ground cone preview
@@ -9700,6 +9938,17 @@
                   : (w.id === 'ranged_magicbow' ? (w.charge.range || 11.0) : (w.attackRange || 7.5)));
             _rangeCircle.scale.set(effRange, effRange, 1);
           }
+        }
+      }
+      if (_aimTargetRing) {
+        var showLockRing = !!(showChargeAim && liveLockedTarget && liveLockedTarget.hp > 0);
+        _aimTargetRing.visible = showLockRing;
+        if (showLockRing) {
+          _aimTargetRing.position.set(liveLockedTarget.x, 0, liveLockedTarget.z);
+          var lockSc = Math.max(0.85, (liveLockedTarget.radius || 0.7) * 1.38);
+          var pulseSc = lockSc * (1.0 + Math.sin((NS.state.elapsedSec || 0) * 8.0) * 0.05);
+          _aimTargetRing.scale.set(pulseSc, 1, pulseSc);
+          _aimTargetRing.rotation.y = (NS.state.elapsedSec || 0) * 1.6;
         }
       }
     }
@@ -10651,6 +10900,12 @@
       NS.engine.rig.disposeObject3D(_aimIndicator);
       _aimIndicator = null;
     }
+    if (_aimTargetRing && _scene) {
+      _scene.remove(_aimTargetRing);
+      NS.engine.rig.disposeObject3D(_aimTargetRing);
+      _aimTargetRing = null;
+      _aimTargetRingOuter = null;
+    }
     if (NS.state.player && NS.state.player.rig) {
       if (_scene) _scene.remove(NS.state.player.rig.group);
       NS.state.player.rig.dispose();
@@ -10670,6 +10925,7 @@
     if (_aimCone) _aimCone.visible = !!vis;
     if (_aimLineRect) _aimLineRect.visible = !!vis;
     if (_aimRing) _aimRing.visible = !!vis;
+    if (_aimTargetRing) _aimTargetRing.visible = !!vis;
     if (_rangeCircle) _rangeCircle.visible = !!vis;
   }
 
@@ -10795,6 +11051,18 @@
     startBossChannel: startBossChannel,
     startBossPhase2Transition: startBossPhase2Transition,
     spawnBossSaplingTotems: spawnBossSaplingTotems,
+    findAutoLockTarget: findAutoLockTarget,
+    applyManualAimMagnetism: applyManualAimMagnetism,
+    getAutoAimRangeForWeapon: getAutoAimRangeForWeapon,
+    getAimGuideState: function () {
+      return {
+        aimMode: (NS.state && NS.state.input && NS.state.input.aimMode) || 'AUTO',
+        lockedTargetId: (NS.state && NS.state.input && NS.state.input.aimLockedTargetId) || null,
+        guideVisible: !!(_aimIndicator && _aimIndicator.visible && _aimArrow && _aimArrow.visible),
+        guideColorHex: _aimArrowMat ? _aimArrowMat.color.getHex() : 0,
+        targetRingVisible: !!(_aimTargetRing && _aimTargetRing.visible)
+      };
+    },
     computeMagicBowTargetPos: computeMagicBowTargetPos,
     getAlignmentSnapshot: getAlignmentSnapshot,
     registerCoopEventHandler: registerCoopEventHandler,

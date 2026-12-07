@@ -5945,6 +5945,235 @@
         }
       }
 
+      // === CHECK 36: Phase 5.1 Mobile Auto/Manual Aim Overhaul + SaveEpoch=1 One-Time Reset & Permanent Lossless Migration / Cloud Guard ===
+      var phase51Check = { passed: false };
+      {
+        var mobileAutoTrackOk = false;
+        var manualSnapMagOk = false;
+        var dodgeCancelOk = false;
+        var saveEpochResetOk = false;
+        var losslessMigOk = false;
+        var cloudGuardMergeOk = false;
+
+        // 36a. Dual-Finger pointerId Isolation + <18px AUTO Deadzone + 15.5m Mechanic Crystal Priority + Dynamic Soft-Lock Tracking
+        var savedUnlock51 = NS.state.meta ? NS.state.meta.unlockedChapter : 1;
+        if (NS.state.meta) NS.state.meta.unlockedChapter = 3;
+        combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, matchSeed: 20260511, allowDebugBypass: true });
+        combat.promoteActorWeapon(NS.state.player, 'ranged_longbow');
+        NS.state.run.waveQueue = [];
+        for (var e51i = 0; e51i < NS.state.enemies.length; e51i++) {
+          if (NS.state.enemies[e51i].rig) NS.state.enemies[e51i].rig.dispose();
+        }
+        NS.state.enemies = [];
+        var p51 = NS.state.player;
+        p51.x = 0; p51.z = 5.0; p51.facing = Math.PI; p51.actionState = 'IDLE'; p51.ammo = 6; p51.reloading = false; p51.cdDodge = 0;
+        var farMob51 = combat.spawnEnemyFromDef('rift_stalker', -4.2, -6.5);
+        var cry51 = combat.spawnEnemyFromDef('void_crystal', 3.4, -7.8);
+        if (farMob51) { farMob51.x = -4.2; farMob51.z = -6.5; farMob51.hp = 600; farMob51.maxHp = 600; }
+        if (cry51) { cry51.x = 3.4; cry51.z = -7.8; cry51.hp = 500; cry51.maxHp = 500; }
+
+        var joyZ51 = document.getElementById('touch-left-zone');
+        var atkB51 = document.getElementById('btn-attack');
+        var dodB51 = document.getElementById('btn-dodge');
+        if (joyZ51 && atkB51 && dodB51 && cry51) {
+          var rJ51 = joyZ51.getBoundingClientRect();
+          var rA51 = atkB51.getBoundingClientRect();
+          var rD51 = dodB51.getBoundingClientRect();
+          var jx51 = rJ51.left + 44, jy51 = rJ51.top + rJ51.height * 0.65;
+          var ax51 = rA51.left + rA51.width * 0.5, ay51 = rA51.top + rA51.height * 0.5;
+          // Left finger moves while right finger holds & jitters < 18px (10px) -> MUST stay AUTO & lock crystal within 15.5m!
+          joyZ51.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 501, pointerType: 'touch', clientX: jx51, clientY: jy51, bubbles: true }));
+          joyZ51.dispatchEvent(new PointerEvent('pointermove', { pointerId: 501, pointerType: 'touch', clientX: jx51 - 46, clientY: jy51, bubbles: true }));
+          atkB51.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 601, pointerType: 'touch', clientX: ax51, clientY: ay51, bubbles: true }));
+          atkB51.dispatchEvent(new PointerEvent('pointermove', { pointerId: 601, pointerType: 'touch', clientX: ax51 + 8, clientY: ay51 - 6, bubbles: true }));
+          for (var f51 = 0; f51 < 22; f51++) combat.step(fixedDt);
+          var gsAuto = combat.getAimGuideState();
+          var lockedCrystal = (gsAuto.aimMode === 'AUTO' && !NS.state.input.aimDragged && gsAuto.lockedTargetId === cry51.id && gsAuto.guideVisible && gsAuto.guideColorHex === 0xf5c542 && gsAuto.targetRingVisible);
+          // Move locked target +4.5m to the right during AUTO charge -> verify dynamic soft-lock tracks live position!
+          cry51.x = 7.9; cry51.z = -5.2;
+          for (var f52 = 0; f52 < 18; f52++) combat.step(fixedDt);
+          var wantYaw51 = NS.utils.dirToYaw(cry51.x - p51.x, cry51.z - p51.z);
+          var trackErrDeg = NS.utils.angleDiffDeg(p51.facing, wantYaw51);
+          var leftStillMoving = NS.state.input.moveX < -0.4;
+          mobileAutoTrackOk = lockedCrystal && leftStillMoving && trackErrDeg <= 12.0;
+
+          // 36c. Option A Dodge Cancel during charge -> ZERO projectile fired & guides immediately hidden!
+          var projBefore51 = NS.state.projectiles.length;
+          dodB51.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 701, pointerType: 'touch', clientX: rD51.left + 20, clientY: rD51.top + 20, bubbles: true }));
+          atkB51.dispatchEvent(new PointerEvent('pointerup', { pointerId: 601, pointerType: 'touch', clientX: ax51 + 8, clientY: ay51 - 6, bubbles: true }));
+          joyZ51.dispatchEvent(new PointerEvent('pointerup', { pointerId: 501, pointerType: 'touch', clientX: jx51 - 46, clientY: jy51, bubbles: true }));
+          var gsAfterCancel = combat.getAimGuideState();
+          for (var f53 = 0; f53 < 6; f53++) combat.step(fixedDt);
+          dodgeCancelOk = (p51.actionState === 'DODGE' && NS.state.projectiles.length === projBefore51 && !gsAfterCancel.guideVisible && !gsAfterCancel.targetRingVisible);
+
+          // 36b. Manual Drag >= 18px (Cold Silver Guide) + 60ms Release Snapback Filter + +-10 deg Magnetism vs >15 deg Pure Manual
+          p51.actionState = 'IDLE'; p51.cdDodge = 0; p51.x = 0; p51.z = 4.0; p51.ammo = 6;
+          cry51.x = 0.45; cry51.z = -4.0; // ~3.2 deg off straight north (0, -1)
+          var magIn = combat.applyManualAimMagnetism(p51, { x: 0, z: -1 });
+          var magOut = combat.applyManualAimMagnetism(p51, { x: -0.65, z: -0.76 }); // ~40 deg away
+          var hist51 = [
+            { x: 0, z: -1, dist: 52, ts: 100 },
+            { x: 0.02, z: -0.999, dist: 54, ts: 135 },
+            { x: 0.01, z: -0.999, dist: 53, ts: 158 },
+            { x: 0.86, z: 0.51, dist: 24, ts: 185 } // sudden 30ms lift-off slip!
+          ];
+          var stableRes = NS.engine.ui.resolveStableReleaseAim(hist51, 190);
+          var snapOk51 = !!(stableRes && stableRes.snapbackFiltered && stableRes.z < -0.95);
+
+          atkB51.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 602, pointerType: 'touch', clientX: ax51, clientY: ay51, bubbles: true }));
+          atkB51.dispatchEvent(new PointerEvent('pointermove', { pointerId: 602, pointerType: 'touch', clientX: ax51 - 48, clientY: ay51 - 36, bubbles: true }));
+          for (var f54 = 0; f54 < 20; f54++) combat.step(fixedDt);
+          var gsMan = combat.getAimGuideState();
+          atkB51.dispatchEvent(new PointerEvent('pointerup', { pointerId: 602, pointerType: 'touch', clientX: ax51 - 48, clientY: ay51 - 36, bubbles: true }));
+          manualSnapMagOk = !!(
+            magIn && magIn.magnetized && magIn.target && magIn.target.id === cry51.id &&
+            magOut && !magOut.magnetized &&
+            snapOk51 &&
+            gsMan.aimMode === 'MANUAL' && gsMan.guideVisible && gsMan.guideColorHex === 0xcbd5e1
+          );
+        }
+
+        // 36d. SaveEpoch=1 Pre-Launch One-Time Local Reset + Permanent Additive Migration + Cloud One-Way Protection & Union Merge
+        var sv51 = NS.engine.save;
+        var stKey51 = NS.config.SAVE_STORAGE_KEY || 'duocrypt_meta_save_v1';
+        var bkKey51 = NS.config.SAVE_BACKUP_KEY || 'duocrypt_save_backup';
+        var origRawLs = null;
+        var origBkLs = null;
+        var canLs51 = false;
+        try {
+          if (window.localStorage) {
+            origRawLs = window.localStorage.getItem(stKey51);
+            origBkLs = window.localStorage.getItem(bkKey51);
+            canLs51 = true;
+          }
+        } catch (_eLs51) {}
+
+        if (sv51 && canLs51) {
+          // 1) Fresh blank browser -> strict zero progress (saveEpoch=1, hasPlayed=false)
+          window.localStorage.removeItem(stKey51);
+          window.localStorage.removeItem(bkKey51);
+          var freshRes51 = sv51.loadLocal({ forcePersist: true });
+          var freshOk51 = !!(
+            freshRes51.ok && !freshRes51.resetByEpoch &&
+            freshRes51.meta.currencies.crystal === 0 &&
+            freshRes51.meta.unlockedChapter === 1 &&
+            freshRes51.meta.hasPlayed === false &&
+            freshRes51.meta.saveEpoch === 1
+          );
+
+          // 2) Pre-v0.5.1 local test save lacking saveEpoch -> Option B one-time reset to clean zero + saveEpoch=1!
+          var legacyPreLive = {
+            saveVersion: 2,
+            currencies: { crystal: 8888, melee_seal: 7777, ranged_glyph: 6666 },
+            unlockedChapter: 3,
+            unlockedDifficulty: 3,
+            talents: { com_t1_hp: 5 },
+            clearedChapters: { diff_1: ['ch1_mist', 'ch2_forge', 'ch3_void'], diff_2: [], diff_3: [] }
+          };
+          window.localStorage.setItem(stKey51, JSON.stringify(legacyPreLive));
+          var epochRes51 = sv51.loadLocal({ forcePersist: true });
+          saveEpochResetOk = !!(
+            freshOk51 &&
+            epochRes51.ok && epochRes51.resetByEpoch === true &&
+            epochRes51.meta.currencies.crystal === 0 &&
+            epochRes51.meta.currencies.melee_seal === 0 &&
+            epochRes51.meta.unlockedChapter === 1 &&
+            epochRes51.meta.talents.com_t1_hp === 0 &&
+            epochRes51.meta.saveEpoch === 1 &&
+            epochRes51.meta.hasPlayed === false
+          );
+
+          // 3) saveEpoch=1 & hasPlayed=true future upgrade (saveVersion 2 -> 3) -> 100% lossless + backup written!
+          var livePlayerSave = sv51.createFreshSave();
+          livePlayerSave.saveEpoch = 1;
+          livePlayerSave.saveVersion = 2;
+          livePlayerSave.hasPlayed = true;
+          livePlayerSave.currencies.crystal = 320;
+          livePlayerSave.currencies.melee_seal = 180;
+          livePlayerSave.unlockedChapter = 3;
+          livePlayerSave.unlockedDifficulty = 2;
+          livePlayerSave.talents.com_t1_hp = 3;
+          livePlayerSave.clearedChapters.diff_1 = ['ch1_mist', 'ch2_forge', 'ch3_void'];
+          livePlayerSave.cosmetics.unlockedSkins = ['skin_default', 'skin_sh_t1'];
+          window.localStorage.setItem(stKey51, JSON.stringify(livePlayerSave));
+          var migUpRes = sv51.loadLocal({ targetVersion: 3, forcePersist: true });
+          var bkWritten51 = window.localStorage.getItem(bkKey51);
+          losslessMigOk = !!(
+            migUpRes.ok && !migUpRes.resetByEpoch && migUpRes.migrated && migUpRes.backupWritten &&
+            bkWritten51 && bkWritten51.indexOf('"crystal":320') !== -1 &&
+            migUpRes.meta.saveVersion === 3 &&
+            migUpRes.meta.saveEpoch === 1 &&
+            migUpRes.meta.hasPlayed === true &&
+            migUpRes.meta.currencies.crystal === 320 &&
+            migUpRes.meta.currencies.melee_seal === 180 &&
+            migUpRes.meta.unlockedChapter === 3 &&
+            migUpRes.meta.unlockedDifficulty === 2 &&
+            migUpRes.meta.talents.com_t1_hp === 3 &&
+            migUpRes.meta.clearedChapters.diff_1.length === 3 &&
+            migUpRes.meta.cosmetics.unlockedSkins.indexOf('skin_sh_t1') !== -1
+          );
+
+          // 4) Cloud one-way protection (unplayed local NEVER overwrites cloud!) + dual-played union merge!
+          var unplayedLocal51 = sv51.createFreshSave();
+          var cloudSave51 = sv51.createFreshSave();
+          cloudSave51.hasPlayed = true;
+          cloudSave51.currencies.crystal = 450;
+          cloudSave51.currencies.ranged_glyph = 220;
+          cloudSave51.unlockedChapter = 3;
+          cloudSave51.talents.rng_t1_atk = 4;
+          cloudSave51.clearedChapters.diff_1 = ['ch1_mist', 'ch2_forge'];
+          cloudSave51.cosmetics.unlockedSkins = ['skin_default', 'skin_lb_t1'];
+
+          var decOneWay = sv51.resolveCloudSyncDecision(unplayedLocal51, cloudSave51);
+          var oneWayOk = !!(
+            decOneWay.action === 'download_only' &&
+            decOneWay.allowUploadOverwrite === false &&
+            decOneWay.merged.currencies.crystal === 450 &&
+            decOneWay.merged.unlockedChapter === 3 &&
+            decOneWay.merged.hasPlayed === true &&
+            decOneWay.merged.saveEpoch === 1
+          );
+
+          var decUnion = sv51.resolveCloudSyncDecision(livePlayerSave, cloudSave51);
+          var unionOk = !!(
+            decUnion.action === 'union_merge' &&
+            decUnion.merged.currencies.crystal === 450 &&
+            decUnion.merged.currencies.melee_seal === 180 &&
+            decUnion.merged.currencies.ranged_glyph === 220 &&
+            decUnion.merged.talents.com_t1_hp === 3 &&
+            decUnion.merged.talents.rng_t1_atk === 4 &&
+            decUnion.merged.clearedChapters.diff_1.length === 3 &&
+            decUnion.merged.cosmetics.unlockedSkins.indexOf('skin_sh_t1') !== -1 &&
+            decUnion.merged.cosmetics.unlockedSkins.indexOf('skin_lb_t1') !== -1
+          );
+          cloudGuardMergeOk = oneWayOk && unionOk;
+
+          // Restore original localStorage cleanly
+          if (origRawLs !== null) window.localStorage.setItem(stKey51, origRawLs);
+          else window.localStorage.removeItem(stKey51);
+          if (origBkLs !== null) window.localStorage.setItem(bkKey51, origBkLs);
+          else window.localStorage.removeItem(bkKey51);
+        }
+
+        if (NS.state.meta) NS.state.meta.unlockedChapter = savedUnlock51;
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+
+        phase51Check = {
+          passed: mobileAutoTrackOk && manualSnapMagOk && dodgeCancelOk && saveEpochResetOk && losslessMigOk && cloudGuardMergeOk,
+          mobileAutoTrackOk: mobileAutoTrackOk,
+          manualSnapMagOk: manualSnapMagOk,
+          dodgeCancelOk: dodgeCancelOk,
+          saveEpochResetOk: saveEpochResetOk,
+          losslessMigOk: losslessMigOk,
+          cloudGuardMergeOk: cloudGuardMergeOk
+        };
+        if (!phase51Check.passed) {
+          errors.push('Phase 5.1 MobileAim & SaveEpoch check failed: ' + JSON.stringify(phase51Check));
+        }
+      }
+
       // === CHECK 10: Phase 2.9 All 8 Scenes (Lobby + All 7 Ch1 Variants) Audit: PointLights <= 3, InstancedMesh >= 1, 3-Map PBR >= 1, Ambush Crimson ===
       function auditActiveScene(label) {
         var plCount = 0;
@@ -6289,6 +6518,7 @@
         phase4b6Check.passed &&
         phase4cCheck.passed &&
         phase5Check.passed &&
+        phase51Check.passed &&
         fpsToggleCheck.passed &&
         memDelta.geometries <= 0 &&
         memDelta.textures <= 0 &&
@@ -6339,6 +6569,7 @@
       phase4b6Check: phase4b6Check,
       phase4cCheck: phase4cCheck,
       phase5Check: phase5Check,
+      phase51Check: phase51Check,
       fpsToggleCheck: fpsToggleCheck,
       prngStep: NS.state.prngStep,
       memDelta: memDelta,
@@ -9295,6 +9526,56 @@
       NS.state.run.countedRoomsCleared = 3;
       combat.openRouteMap('readonly');
       advance(6);
+    } else if (captureId === 'p51_01_mobile_auto_aim_lock') {
+      // Phase 5.1 Shot 1 (844x390): Mobile Landscape AUTO Aim Lock (<18px deadzone) with warm-gold ground guide beam & double target lock ring under enemy!
+      if (NS.state.meta) NS.state.meta.unlockedChapter = 3;
+      combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, matchSeed: 20260511, allowDebugBypass: true });
+      combat.debugJumpRoom('ch3_star_vestibule');
+      combat.promoteActorWeapon(p, 'ranged_longbow');
+      NS.state.run.waveQueue = [];
+      for (var ca51 = 0; ca51 < NS.state.enemies.length; ca51++) {
+        if (NS.state.enemies[ca51].rig) NS.state.enemies[ca51].rig.dispose();
+      }
+      NS.state.enemies = [];
+      p.x = -1.6; p.z = 3.2; p.ammo = 6; p.reloading = false; p.actionState = 'IDLE';
+      if (partner) { partner.x = -4.8; partner.z = 4.2; }
+      var t51a = combat.spawnEnemyFromDef('astral_arbiter', 3.4, -2.6);
+      var t51b = combat.spawnEnemyFromDef('rift_stalker', -3.8, -3.2);
+      if (t51a) { t51a.x = 3.4; t51a.z = -2.6; t51a.hp = 680; t51a.maxHp = 800; t51a.facing = NS.utils.dirToYaw(p.x - t51a.x, p.z - t51a.z); }
+      if (t51b) { t51b.x = -3.8; t51b.z = -3.2; t51b.hp = 420; t51b.maxHp = 420; }
+      NS.state.input.activeDevice = 'touch';
+      NS.state.input.aimMode = 'AUTO';
+      NS.state.input.aimDragged = false;
+      NS.state.input.attackHeld = true;
+      NS.state.input.attackHoldSec = 0.35;
+      if (t51a) NS.state.input.aimLockedTargetId = t51a.id;
+      advance(22);
+    } else if (captureId === 'p51_02_mobile_manual_charge_guide') {
+      // Phase 5.1 Shot 2 (844x390): Mobile Landscape MANUAL Charge Aim (>=18px drag) with sharp cold-silver directional ground beam, clean HUD without cancel-zone clutter!
+      if (NS.state.meta) NS.state.meta.unlockedChapter = 3;
+      combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, matchSeed: 20260512, allowDebugBypass: true });
+      combat.debugJumpRoom('ch3_star_vestibule');
+      combat.promoteActorWeapon(p, 'ranged_longbow');
+      NS.state.run.waveQueue = [];
+      for (var cm51 = 0; cm51 < NS.state.enemies.length; cm51++) {
+        if (NS.state.enemies[cm51].rig) NS.state.enemies[cm51].rig.dispose();
+      }
+      NS.state.enemies = [];
+      p.x = 0.6; p.z = 3.4; p.ammo = 6; p.reloading = false; p.actionState = 'IDLE';
+      if (partner) { partner.x = 4.2; partner.z = 4.4; }
+      var tm51a = combat.spawnEnemyFromDef('astral_arbiter', 3.8, -2.2);
+      var tm51b = combat.spawnEnemyFromDef('rift_stalker', -4.2, -2.8);
+      if (tm51a) { tm51a.x = 3.8; tm51a.z = -2.2; tm51a.hp = 720; tm51a.maxHp = 800; }
+      if (tm51b) { tm51b.x = -4.2; tm51b.z = -2.8; tm51b.hp = 420; tm51b.maxHp = 420; }
+      var manDx = -0.36, manDz = -0.933; // aimed intentionally between enemies (>15 deg away -> pure manual lead!)
+      NS.state.input.activeDevice = 'touch';
+      NS.state.input.aimMode = 'MANUAL';
+      NS.state.input.aimDragged = true;
+      NS.state.input.aimX = manDx;
+      NS.state.input.aimZ = manDz;
+      NS.state.input.attackHeld = true;
+      NS.state.input.attackHoldSec = 0.45;
+      advance(24);
     }
 
     var camTarget = (captureId === 'p4a4_01_ch2_portcullis_states')
@@ -9315,8 +9596,8 @@
         ? { x: 0, z: 1.55 }
       : (captureId === 'p4b6_02_weaver_robes_plasma_lasers')
         ? { x: 0, z: -1.4 }
-      : (captureId === 'p4b6_04_mobile_high_quality_sharpness')
-        ? { x: 0, z: -0.9 }
+      : (captureId === 'p4b6_04_mobile_high_quality_sharpness' || captureId === 'p51_01_mobile_auto_aim_lock' || captureId === 'p51_02_mobile_manual_charge_guide')
+        ? { x: 0, z: 0.4 }
       : (captureId === 'p4b5_02_ch1_mobs_and_forest_overhaul' || captureId === 'p4b5_04_ch2_bulwark_contrast_armor' || captureId === 'p4b5_05_ch3_3_mobs_and_arc_tether')
         ? { x: 0, z: -0.6 }
       : (captureId === 'p4b5_03_ch1_7_ancient_treant_visual')

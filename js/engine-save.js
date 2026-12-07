@@ -11,6 +11,8 @@
   var BACKUP_PREFIX = 'DC2:';
   var LEGACY_BACKUP_PREFIX = 'DC1:';
   var TARGET_SAVE_VERSION = (NS.config && NS.config.SAVE_VERSION) || 2;
+  var LIVE_SAVE_EPOCH = (NS.config && NS.config.LIVE_SAVE_EPOCH) || 1;
+  var LEGACY_TEST_KEYS = ['duocrypt_meta_save_v0', 'duocrypt_debug_save', 'duocrypt_test_save', 'duocrypt_save_legacy'];
   var ALL_WEAPON_IDS = ['melee_shield', 'melee_greatsword', 'melee_dualblade', 'ranged_longbow', 'ranged_crossbow', 'ranged_magicbow'];
 
   var _memoryStore = null;
@@ -219,15 +221,65 @@
     return cleanArr;
   }
 
-  function sanitizeMetaSave(raw) {
-    var base = NS.createDefaultMetaSave();
+  function createFreshSave() {
+    var fresh = NS.createDefaultMetaSave();
+    fresh.saveVersion = TARGET_SAVE_VERSION;
+    fresh.saveEpoch = LIVE_SAVE_EPOCH;
+    fresh.hasPlayed = false;
+    return fresh;
+  }
+
+  function isDebugSaveIsolated() {
+    var cfg = NS.config;
+    if (!cfg || !cfg.IS_LOCAL_DEV || !cfg.flags) return false;
+    return !!(cfg.flags.debug && !cfg.flags.smoketest && !cfg.flags.layoutaudit);
+  }
+
+  function hasMeaningfulProgress(meta) {
+    if (!meta || typeof meta !== 'object') return false;
+    var cur = meta.currencies || {};
+    if ((cur.crystal || 0) > 0 || (cur.melee_seal || 0) > 0 || (cur.ranged_glyph || 0) > 0) return true;
+    if ((meta.unlockedChapter || 1) > 1 || (meta.unlockedDifficulty || 1) > 1) return true;
+    var cc = meta.clearedChapters || {};
+    if ((cc.diff_1 && cc.diff_1.length > 0) || (cc.diff_2 && cc.diff_2.length > 0) || (cc.diff_3 && cc.diff_3.length > 0)) return true;
+    var st = meta.stats || {};
+    if ((st.totalRuns || 0) > 0 || (st.totalClears || 0) > 0 || (st.totalKills || 0) > 0) return true;
+    if (Array.isArray(meta.achievements) && meta.achievements.length > 0) return true;
+    var tals = meta.talents || {};
+    var tKeys = Object.keys(tals);
+    for (var ti = 0; ti < tKeys.length; ti++) {
+      if ((tals[tKeys[ti]] || 0) > 0) return true;
+    }
+    var cos = meta.cosmetics || {};
+    if (Array.isArray(cos.unlockedSkins) && cos.unlockedSkins.length > 1) return true;
+    return false;
+  }
+
+  function markHasPlayed(metaOverride) {
+    var m = metaOverride || NS.state.meta;
+    if (m && typeof m === 'object') {
+      m.hasPlayed = true;
+      if (!Number.isFinite(Number(m.saveEpoch)) || Math.floor(Number(m.saveEpoch)) < LIVE_SAVE_EPOCH) {
+        m.saveEpoch = LIVE_SAVE_EPOCH;
+      }
+    }
+    return m;
+  }
+
+  function sanitizeMetaSave(raw, opts) {
+    var o = opts || {};
+    var base = createFreshSave();
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       return base;
     }
 
     var metaData = NS.data && NS.data.meta;
     var rawVer = Number(raw.saveVersion);
-    var isLegacyV1 = (!Number.isFinite(rawVer) || Math.floor(rawVer) < TARGET_SAVE_VERSION);
+    var isLegacyV1 = (!Number.isFinite(rawVer) || Math.floor(rawVer) < 2);
+    var rawEpoch = Number(raw.saveEpoch);
+    base.saveEpoch = (Number.isFinite(rawEpoch) && Math.floor(rawEpoch) >= LIVE_SAVE_EPOCH)
+      ? Math.floor(rawEpoch)
+      : LIVE_SAVE_EPOCH;
 
     // Always preserve playerHandle, displayName, cloudUpdatedAt, basic appearance colors & control/audio settings
     if (typeof raw.playerHandle === 'string' && HANDLE_RE.test(raw.playerHandle.trim())) {
@@ -247,9 +299,11 @@
     base.cosmetics.hairColor = (typeof rCos.hairColor === 'string' && HEX_COLOR_RE.test(rCos.hairColor)) ? rCos.hairColor : base.cosmetics.hairColor;
     base.cosmetics.outfitColor = (typeof rCos.outfitColor === 'string' && HEX_COLOR_RE.test(rCos.outfitColor)) ? rCos.outfitColor : base.cosmetics.outfitColor;
 
-    // Phase 3C Clean Migration: saveVersion < 2 cleanly resets currencies, talents, skins & chapter/diff unlocks to v2 defaults!
-    base.saveVersion = TARGET_SAVE_VERSION;
-    if (isLegacyV1) {
+    // Preserve target saveVersion (additive-only for all saveVersion >= 2; legacy v1 resets obsolete dust/core/coin fields)
+    base.saveVersion = Math.max(TARGET_SAVE_VERSION, Number.isFinite(rawVer) ? Math.floor(rawVer) : TARGET_SAVE_VERSION);
+    if (isLegacyV1 && !o.forceAdditive) {
+      base.saveVersion = TARGET_SAVE_VERSION;
+      base.hasPlayed = false;
       return base;
     }
 
@@ -381,8 +435,165 @@
 
     base.weaponAuraUnlocked = !!raw.weaponAuraUnlocked || (base.clearedChapters.diff_3.length >= 3);
     base.weaponAuraEnabled = base.weaponAuraUnlocked && !!raw.weaponAuraEnabled;
+    base.hasPlayed = !!raw.hasPlayed || hasMeaningfulProgress(base);
 
     return base;
+  }
+
+  // ==================== 2B. PERMANENT ADDITIVE-ONLY MIGRATION & UNION MERGE ENGINE ====================
+  function getBackupKey() {
+    return (NS.config && NS.config.SAVE_BACKUP_KEY) || 'duocrypt_save_backup';
+  }
+
+  function writeSaveBackup(rawSerialized) {
+    if (!rawSerialized) return false;
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(getBackupKey(), String(rawSerialized));
+        return true;
+      }
+    } catch (_e) {}
+    return false;
+  }
+
+  function migrateSaveData(raw, opts) {
+    var o = opts || {};
+    var targetVer = (typeof o.targetVersion === 'number' && o.targetVersion >= TARGET_SAVE_VERSION)
+      ? Math.floor(o.targetVersion)
+      : TARGET_SAVE_VERSION;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { meta: createFreshSave(), migrated: false, backupWritten: false };
+    }
+    var oldVer = Number(raw.saveVersion);
+    var needsUpgrade = (!Number.isFinite(oldVer) || Math.floor(oldVer) < targetVer);
+    var backupWritten = false;
+    if (needsUpgrade && !o.skipBackup) {
+      backupWritten = writeSaveBackup(o.rawSerialized || JSON.stringify(raw));
+    }
+    // Strictly additive-only migration for all saveEpoch >= 1 saves: NEVER drops currencies, talents, clears, skins, or prefs!
+    var clean = sanitizeMetaSave(raw, { forceAdditive: (Number(raw.saveEpoch) >= LIVE_SAVE_EPOCH) });
+    clean.saveVersion = Math.max(targetVer, clean.saveVersion || TARGET_SAVE_VERSION);
+    clean.saveEpoch = Math.max(LIVE_SAVE_EPOCH, Number.isFinite(Number(raw.saveEpoch)) ? Math.floor(Number(raw.saveEpoch)) : LIVE_SAVE_EPOCH);
+    clean.hasPlayed = !!raw.hasPlayed || hasMeaningfulProgress(clean);
+    return { meta: clean, migrated: needsUpgrade, backupWritten: backupWritten };
+  }
+
+  function unionStrings(a, b) {
+    var out = [];
+    var lists = [Array.isArray(a) ? a : [], Array.isArray(b) ? b : []];
+    for (var li = 0; li < lists.length; li++) {
+      for (var i = 0; i < lists[li].length; i++) {
+        var v = lists[li][i];
+        if (typeof v === 'string' && out.indexOf(v) === -1) out.push(v);
+      }
+    }
+    return out;
+  }
+
+  function mergeCloudAndLocalSaves(localRaw, cloudRaw) {
+    var loc = sanitizeMetaSave(localRaw);
+    var cld = sanitizeMetaSave(cloudRaw);
+    var locPlayed = !!loc.hasPlayed || hasMeaningfulProgress(loc);
+    var cldPlayed = !!cld.hasPlayed || hasMeaningfulProgress(cld);
+
+    // Cloud one-way protection: unplayed fresh local NEVER overwrites non-empty cloud!
+    if (!locPlayed && cldPlayed) {
+      cld.saveEpoch = Math.max(LIVE_SAVE_EPOCH, cld.saveEpoch || LIVE_SAVE_EPOCH);
+      cld.hasPlayed = true;
+      return cld;
+    }
+    if (locPlayed && !cldPlayed) {
+      loc.saveEpoch = Math.max(LIVE_SAVE_EPOCH, loc.saveEpoch || LIVE_SAVE_EPOCH);
+      loc.hasPlayed = true;
+      return loc;
+    }
+    if (!locPlayed && !cldPlayed) {
+      var zeroBase = createFreshSave();
+      zeroBase.playerHandle = cld.playerHandle || loc.playerHandle;
+      zeroBase.displayName = loc.displayName !== '無名旅人' ? loc.displayName : cld.displayName;
+      return zeroBase;
+    }
+
+    // Both played: strict monotonic union merge!
+    var merged = sanitizeMetaSave(loc);
+    merged.saveVersion = Math.max(TARGET_SAVE_VERSION, loc.saveVersion || 2, cld.saveVersion || 2);
+    merged.saveEpoch = Math.max(LIVE_SAVE_EPOCH, loc.saveEpoch || LIVE_SAVE_EPOCH, cld.saveEpoch || LIVE_SAVE_EPOCH);
+    merged.hasPlayed = true;
+    merged.playerHandle = cld.playerHandle || loc.playerHandle;
+    merged.displayName = (loc.displayName && loc.displayName !== '無名旅人') ? loc.displayName : cld.displayName;
+    merged.cloudUpdatedAt = cld.cloudUpdatedAt || loc.cloudUpdatedAt;
+
+    merged.currencies.crystal = Math.max(loc.currencies.crystal || 0, cld.currencies.crystal || 0);
+    merged.currencies.melee_seal = Math.max(loc.currencies.melee_seal || 0, cld.currencies.melee_seal || 0);
+    merged.currencies.ranged_glyph = Math.max(loc.currencies.ranged_glyph || 0, cld.currencies.ranged_glyph || 0);
+    merged.unlockedChapter = Math.max(loc.unlockedChapter || 1, cld.unlockedChapter || 1);
+    merged.unlockedDifficulty = Math.max(loc.unlockedDifficulty || 1, cld.unlockedDifficulty || 1);
+
+    var dKeys = ['diff_1', 'diff_2', 'diff_3'];
+    for (var di = 0; di < dKeys.length; di++) {
+      var dk = dKeys[di];
+      merged.clearedChapters[dk] = unionStrings(loc.clearedChapters[dk], cld.clearedChapters[dk]);
+      for (var wi = 0; wi < ALL_WEAPON_IDS.length; wi++) {
+        var wid = ALL_WEAPON_IDS[wi];
+        merged.weaponClears[wid][dk] = unionStrings(loc.weaponClears[wid][dk], cld.weaponClears[wid][dk]);
+      }
+    }
+
+    var tKeys = Object.keys(merged.talents);
+    for (var ti = 0; ti < tKeys.length; ti++) {
+      var tk = tKeys[ti];
+      merged.talents[tk] = Math.max(loc.talents[tk] || 0, cld.talents[tk] || 0);
+    }
+
+    merged.achievements = unionStrings(loc.achievements, cld.achievements);
+    merged.cosmetics.unlockedSkins = unionStrings(loc.cosmetics.unlockedSkins, cld.cosmetics.unlockedSkins);
+    if (merged.cosmetics.unlockedSkins.indexOf('skin_default') === -1) merged.cosmetics.unlockedSkins.unshift('skin_default');
+    merged.weaponAuraUnlocked = !!(loc.weaponAuraUnlocked || cld.weaponAuraUnlocked || merged.clearedChapters.diff_3.length >= 3);
+    merged.weaponAuraEnabled = merged.weaponAuraUnlocked && !!(loc.weaponAuraEnabled || cld.weaponAuraEnabled);
+
+    var statKeys = Object.keys(merged.stats);
+    for (var si = 0; si < statKeys.length; si++) {
+      var sk = statKeys[si];
+      merged.stats[sk] = Math.max(loc.stats[sk] || 0, cld.stats[sk] || 0);
+    }
+
+    return sanitizeMetaSave(merged);
+  }
+
+  function resolveCloudSyncDecision(localRaw, cloudRaw) {
+    var loc = sanitizeMetaSave(localRaw);
+    var cld = cloudRaw ? sanitizeMetaSave(cloudRaw) : null;
+    var locPlayed = !!loc.hasPlayed || hasMeaningfulProgress(loc);
+    var cldPlayed = !!(cld && (cld.hasPlayed || hasMeaningfulProgress(cld)));
+
+    if (!locPlayed && cldPlayed) {
+      return {
+        action: 'download_only',
+        allowUploadOverwrite: false,
+        merged: mergeCloudAndLocalSaves(loc, cld)
+      };
+    }
+    if (locPlayed && cldPlayed) {
+      return {
+        action: 'union_merge',
+        allowUploadOverwrite: true,
+        merged: mergeCloudAndLocalSaves(loc, cld)
+      };
+    }
+    if (locPlayed) {
+      loc.saveEpoch = Math.max(LIVE_SAVE_EPOCH, loc.saveEpoch || LIVE_SAVE_EPOCH);
+      loc.hasPlayed = true;
+      return {
+        action: 'upload_local',
+        allowUploadOverwrite: true,
+        merged: loc
+      };
+    }
+    return {
+      action: 'noop_fresh',
+      allowUploadOverwrite: false,
+      merged: createFreshSave()
+    };
   }
 
   // ==================== 3. LOCAL-FIRST STORAGE ENGINE ====================
@@ -416,37 +627,72 @@
     return false;
   }
 
-  function loadLocal() {
+  function clearLegacyTestKeys() {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        for (var i = 0; i < LEGACY_TEST_KEYS.length; i++) {
+          window.localStorage.removeItem(LEGACY_TEST_KEYS[i]);
+        }
+      }
+    } catch (_e) {}
+  }
+
+  function loadLocal(opts) {
+    var o = opts || {};
     var rawStr = readRawLocal();
     if (!rawStr) {
-      var fresh = NS.createDefaultMetaSave();
+      var fresh = createFreshSave();
       NS.state.meta = fresh;
-      return { ok: true, recovered: false, migrated: false, mode: _storageMode, meta: fresh };
+      return { ok: true, recovered: false, resetByEpoch: false, migrated: false, mode: _storageMode, meta: fresh };
     }
     try {
       var parsed = JSON.parse(rawStr);
-      var wasLegacy = !parsed || !Number.isFinite(Number(parsed.saveVersion)) || Math.floor(Number(parsed.saveVersion)) < TARGET_SAVE_VERSION;
-      var clean = sanitizeMetaSave(parsed);
-      NS.state.meta = clean;
-      if (wasLegacy) saveLocal(clean);
-      return { ok: true, recovered: false, migrated: wasLegacy, mode: _storageMode, meta: clean };
+      var rawEpoch = Number(parsed && parsed.saveEpoch);
+      // Option B Pre-Launch One-Time Local Legacy Reset: any pre-v0.5.1 local test save lacking saveEpoch >= 1 resets ONCE to clean zero progress!
+      if (!Number.isFinite(rawEpoch) || Math.floor(rawEpoch) < LIVE_SAVE_EPOCH) {
+        clearLegacyTestKeys();
+        var cleanFresh = createFreshSave();
+        NS.state.meta = cleanFresh;
+        saveLocal(cleanFresh, { forcePersist: !!o.forcePersist });
+        return { ok: true, recovered: false, resetByEpoch: true, migrated: true, mode: _storageMode, meta: cleanFresh };
+      }
+      // Permanent Additive-Only Migration for all saveEpoch >= 1 saves (never wipes progress!)
+      var migRes = migrateSaveData(parsed, { rawSerialized: rawStr, targetVersion: o.targetVersion });
+      NS.state.meta = migRes.meta;
+      if (migRes.migrated) {
+        saveLocal(migRes.meta, { forcePersist: !!o.forcePersist });
+      }
+      return {
+        ok: true,
+        recovered: false,
+        resetByEpoch: false,
+        migrated: migRes.migrated,
+        backupWritten: migRes.backupWritten,
+        mode: _storageMode,
+        meta: migRes.meta
+      };
     } catch (_err) {
-      var reset = NS.createDefaultMetaSave();
+      var reset = createFreshSave();
       NS.state.meta = reset;
-      saveLocal(reset);
-      return { ok: true, recovered: true, migrated: false, mode: _storageMode, meta: reset };
+      saveLocal(reset, { forcePersist: !!o.forcePersist });
+      return { ok: true, recovered: true, resetByEpoch: false, migrated: false, mode: _storageMode, meta: reset };
     }
   }
 
-  function saveLocal(metaOverride) {
+  function saveLocal(metaOverride, opts) {
+    var o = opts || {};
     var target = sanitizeMetaSave(metaOverride || NS.state.meta);
     NS.state.meta = target;
+    // Phase 5.1 Debug Isolation: manual ?debug=1 sessions NEVER pollute real localStorage!
+    if (isDebugSaveIsolated() && !o.forcePersist) {
+      return { ok: true, mode: 'debug_memory_isolated', isolated: true, bytes: 0 };
+    }
     try {
       var json = JSON.stringify(target);
       writeRawLocal(json);
-      return { ok: true, mode: _storageMode, bytes: json.length };
+      return { ok: true, mode: _storageMode, isolated: false, bytes: json.length };
     } catch (_err) {
-      return { ok: false, mode: _storageMode, bytes: 0 };
+      return { ok: false, mode: _storageMode, isolated: false, bytes: 0 };
     }
   }
 
@@ -494,6 +740,7 @@
     var curLv = (meta.talents && meta.talents[talentId]) || 0;
     meta.currencies[def.currencyId] = ((meta.currencies && meta.currencies[def.currencyId]) || 0) - chk.cost;
     meta.talents[talentId] = curLv + 1;
+    markHasPlayed(meta);
 
     // Auto-select keystone when unlocking or upgrading it so player immediately sees it active!
     if (def.keystoneGroup) {
@@ -710,6 +957,9 @@
   }
 
   function syncUpload(handle, passcode) {
+    if (isDebugSaveIsolated()) {
+      return Promise.resolve({ ok: false, error: '本機除錯模式已隔離，禁止上傳覆蓋雲端存檔' });
+    }
     var rem = getCooldownRemainingMs();
     if (rem > 0) {
       return Promise.resolve({ ok: false, error: '同步冷卻中，請於 ' + Math.ceil(rem / 1000) + ' 秒後再試', remainingMs: rem });
@@ -718,25 +968,47 @@
     if (!chk.ok) return Promise.resolve(chk);
 
     _lastSyncTs = Date.now();
-    _lastSyncStatus = '正在上傳至雲端...';
+    _lastSyncStatus = '正在檢核雲端進度並安全同步...';
     return hashPasscode(chk.handle, chk.passcode).then(function (passHash) {
-      var payload = sanitizeMetaSave(NS.state.meta);
-      payload.playerHandle = chk.handle;
-      return callSupabaseRpc('rpc_upsert_profile', {
+      var localClean = sanitizeMetaSave(NS.state.meta);
+      localClean.playerHandle = chk.handle;
+      // Cloud One-Way Protection: check existing cloud save first so zero-progress local NEVER overwrites cloud!
+      return callSupabaseRpc('rpc_load_profile', {
         p_handle: chk.handle,
-        p_pass_hash: passHash,
-        p_save_version: payload.saveVersion,
-        p_payload: payload
-      }).then(function (res) {
-        if (!res || !res.ok) {
-          _lastSyncStatus = (res && res.error) || '上傳失敗（保留本機存檔）';
-          return { ok: false, error: _lastSyncStatus };
+        p_pass_hash: passHash
+      }).then(function (existing) {
+        var cloudPayload = (existing && existing.ok && existing.payload) ? existing.payload : null;
+        var decision = resolveCloudSyncDecision(localClean, cloudPayload);
+        if (decision.action === 'download_only') {
+          var restored = decision.merged;
+          restored.playerHandle = chk.handle;
+          restored.cloudUpdatedAt = (existing && existing.updated_at) || new Date().toISOString();
+          NS.state.meta = restored;
+          saveLocal(restored);
+          refreshLivePlayerFromMeta();
+          _lastSyncStatus = '偵測到本機為初始進度，已改為安全下載還原雲端存檔：' + chk.handle;
+          return { ok: true, restoredFromCloud: true, updatedAt: restored.cloudUpdatedAt, message: _lastSyncStatus };
         }
-        NS.state.meta.playerHandle = chk.handle;
-        NS.state.meta.cloudUpdatedAt = res.updated_at || new Date().toISOString();
-        saveLocal(NS.state.meta);
-        _lastSyncStatus = (res.created ? '已建立雲端檔並同步：' : '已上傳最新存檔：') + chk.handle;
-        return { ok: true, created: !!res.created, updatedAt: NS.state.meta.cloudUpdatedAt, message: _lastSyncStatus };
+        var payload = decision.merged;
+        payload.playerHandle = chk.handle;
+        payload.saveEpoch = LIVE_SAVE_EPOCH;
+        return callSupabaseRpc('rpc_upsert_profile', {
+          p_handle: chk.handle,
+          p_pass_hash: passHash,
+          p_save_version: payload.saveVersion,
+          p_payload: payload
+        }).then(function (res) {
+          if (!res || !res.ok) {
+            _lastSyncStatus = (res && res.error) || '上傳失敗（保留本機存檔）';
+            return { ok: false, error: _lastSyncStatus };
+          }
+          payload.cloudUpdatedAt = res.updated_at || new Date().toISOString();
+          NS.state.meta = payload;
+          saveLocal(payload);
+          refreshLivePlayerFromMeta();
+          _lastSyncStatus = (res.created ? '已建立雲端檔並同步：' : (decision.action === 'union_merge' ? '已聯集合併並上傳最新存檔：' : '已上傳最新存檔：')) + chk.handle;
+          return { ok: true, created: !!res.created, merged: decision.action === 'union_merge', updatedAt: payload.cloudUpdatedAt, message: _lastSyncStatus };
+        });
       });
     });
   }
@@ -760,14 +1032,18 @@
           _lastSyncStatus = (res && res.error) || '下載失敗（保留本機存檔）';
           return { ok: false, error: _lastSyncStatus };
         }
-        var clean = sanitizeMetaSave(res.payload);
-        clean.playerHandle = chk.handle;
-        clean.cloudUpdatedAt = res.updated_at || new Date().toISOString();
-        NS.state.meta = clean;
-        saveLocal(clean);
+        // Always preserve cloud progress (stamp saveEpoch=1 & hasPlayed=true) and union-merge if local also played!
+        var cloudClean = sanitizeMetaSave(res.payload);
+        cloudClean.saveEpoch = LIVE_SAVE_EPOCH;
+        cloudClean.hasPlayed = !!cloudClean.hasPlayed || hasMeaningfulProgress(cloudClean);
+        var merged = mergeCloudAndLocalSaves(NS.state.meta, cloudClean);
+        merged.playerHandle = chk.handle;
+        merged.cloudUpdatedAt = res.updated_at || new Date().toISOString();
+        NS.state.meta = merged;
+        saveLocal(merged);
         refreshLivePlayerFromMeta();
         _lastSyncStatus = '已自雲端還原存檔（v2）：' + chk.handle;
-        return { ok: true, meta: clean, updatedAt: clean.cloudUpdatedAt, message: _lastSyncStatus };
+        return { ok: true, meta: merged, updatedAt: merged.cloudUpdatedAt, message: _lastSyncStatus };
       });
     });
   }
@@ -791,7 +1067,15 @@
     isValidHandle: isValidHandle,
     sanitizeDisplayName: sanitizeDisplayName,
     setDisplayName: setDisplayName,
+    createFreshSave: createFreshSave,
+    isDebugSaveIsolated: isDebugSaveIsolated,
+    hasMeaningfulProgress: hasMeaningfulProgress,
+    markHasPlayed: markHasPlayed,
     sanitizeMetaSave: sanitizeMetaSave,
+    migrateSaveData: migrateSaveData,
+    mergeCloudAndLocalSaves: mergeCloudAndLocalSaves,
+    resolveCloudSyncDecision: resolveCloudSyncDecision,
+    LIVE_SAVE_EPOCH: LIVE_SAVE_EPOCH,
     loadLocal: loadLocal,
     saveLocal: saveLocal,
     selectKeystone: selectKeystone,

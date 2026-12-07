@@ -3,7 +3,7 @@
 
   var NS = window.__DUOCRYPT__ = window.__DUOCRYPT__ || {};
 
-  NS.VERSION = '0.5.0';
+  NS.VERSION = '0.5.1';
 
   // Strict local-only dev guard: public domains (e.g. Vercel) ALWAYS lock out ?debug=1 & scene jump tools!
   function detectLocalDev() {
@@ -127,8 +127,18 @@
     SUPABASE_ANON_KEY: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVjcWN6bHhwdXhjd2F6c2Z3Z2hqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIyNTM0NTQsImV4cCI6MjEwNzgyOTQ1NH0.yH4NydV9wbjzGw_rGUFrSeGODJlUvBckUmiZFvJynU0',
     SUPABASE_PUBLISHABLE_KEY: 'sb_publishable__XTchO2omp2TcKXAR4gAFA_XFcPLGA5',
     SAVE_STORAGE_KEY: 'duocrypt_meta_save_v1',
+    SAVE_BACKUP_KEY: 'duocrypt_save_backup',
     SAVE_VERSION: 2,
+    LIVE_SAVE_EPOCH: 1,
     CLOUD_SYNC_COOLDOWN_MS: 5000,
+
+    // Phase 5.1 Mobile Auto-Aim, Manual Charge Deadzone, Magnetism & Release Snapback Guard
+    AIM_MANUAL_DEADZONE_PX: 18,
+    AUTO_AIM_RANGE_MELEE: 7.5,
+    AUTO_AIM_RANGE_RANGED: 15.5,
+    AUTO_AIM_HYSTERESIS_BONUS: 0.15,
+    MANUAL_AIM_MAGNETISM_DEG: 10,
+    AIM_RELEASE_BUFFER_MS: 60,
 
     flags: parseQueryFlags()
   };
@@ -161,6 +171,8 @@
   function createDefaultMetaSave() {
     return {
       saveVersion: 2,
+      saveEpoch: (NS.config && NS.config.LIVE_SAVE_EPOCH) || 1,
+      hasPlayed: false,
       playerHandle: '',
       displayName: '無名旅人',
       cloudUpdatedAt: null,
@@ -334,6 +346,7 @@
   }
 
   NS.createDefaultMetaSave = createDefaultMetaSave;
+  NS.createFreshSave = createDefaultMetaSave;
   NS.createEmptyRunState = createEmptyRunState;
 
   NS.state = {
@@ -357,6 +370,9 @@
       aimZ: 1,
       aimDist: 5.5,
       aimDragged: false,
+      aimMode: 'AUTO',
+      aimLockedTargetId: null,
+      aimCancelByDodge: false,
       isAiming: false,
       attackHeld: false,
       attackHoldSec: 0,

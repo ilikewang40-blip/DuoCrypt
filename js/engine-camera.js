@@ -160,6 +160,39 @@
     return { x: _hitVec.x, z: _hitVec.z };
   }
 
+  // Phase 5.1: Project screen 2D touch drag (dx right, dy down) onto ground XZ plane using live camera basis
+  function screenDragToGroundDir(dx, dy) {
+    var mag = Math.sqrt(dx * dx + dy * dy);
+    if (mag < 0.0001) return null;
+    var nx = dx / mag;
+    var ny = dy / mag;
+    var rx = 1, rz = 0, fx = 0, fz = -1;
+    if (_camera && window.THREE) {
+      _camera.updateMatrixWorld();
+      var m = _camera.matrixWorld.elements;
+      // Camera local +X (screen right) projected onto XZ plane
+      var crx = m[0], crz = m[2];
+      var crLen = Math.hypot(crx, crz);
+      if (crLen > 0.001) {
+        rx = crx / crLen;
+        rz = crz / crLen;
+      }
+      // Camera local -Z (look forward / screen up) projected onto XZ plane
+      var cfx = -m[8], cfz = -m[10];
+      var cfLen = Math.hypot(cfx, cfz);
+      if (cfLen > 0.001) {
+        fx = cfx / cfLen;
+        fz = cfz / cfLen;
+      }
+    }
+    // Screen +dx -> +right; screen -dy (up) -> +forward (so +dy down -> -forward)
+    var gx = rx * nx - fx * ny;
+    var gz = rz * nx - fz * ny;
+    var gLen = Math.hypot(gx, gz);
+    if (gLen < 0.0001) return { x: nx, z: ny };
+    return { x: gx / gLen, z: gz / gLen };
+  }
+
   function registerOccluders(meshes) {
     _occluders = Array.isArray(meshes) ? meshes.slice() : [];
   }
@@ -176,6 +209,7 @@
     worldToScreen: worldToScreen,
     computeOffscreenIndicator: computeOffscreenIndicator,
     screenToGroundPoint: screenToGroundPoint,
+    screenDragToGroundDir: screenDragToGroundDir,
     registerOccluders: registerOccluders,
     getOccluders: getOccluders
   };
