@@ -39,6 +39,7 @@
   var _draftLockRemainMs = 0;
   var _draftLockTimerId = 0;
   var _customizeOpen = false;
+  var _customizeTab = 'weapons';
   var _buildDrawerOpen = false;
   var _metaModalKind = null;
   var _talentActiveTree = 'common';
@@ -50,6 +51,8 @@
   var _coopStatusMsg = '';
   var _coopStatusTone = '';
   var _coopJoinCodeVal = '';
+  var _routePreviewNodeId = null;
+  var _routeLastRenderedKey = '';
   var _listeners = [];
 
   function on(el, type, fn, opts) {
@@ -73,6 +76,18 @@
 
   function showStage1Hint() {
     if (!_els.stage1Hint) return;
+    // Phase 4B.3: Never overlap non-combat top bar (#noncombat-bar) or modal states!
+    var m = NS.state && NS.state.mode;
+    if (m && m !== 'dungeon' && m !== 'lobby') {
+      _els.stage1Hint.classList.remove('is-visible');
+      _hintTimer = 0;
+      return;
+    }
+    if (_els.noncombatBar && _els.noncombatBar.classList.contains('is-visible')) {
+      _els.stage1Hint.classList.remove('is-visible');
+      _hintTimer = 0;
+      return;
+    }
     _els.stage1Hint.classList.add('is-visible');
     _hintTimer = 7.5;
   }
@@ -137,10 +152,115 @@
     return dir;
   }
 
+  function createSvgIcon(kind) {
+    var SVG_NS = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '22');
+    svg.setAttribute('height', '22');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.9');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+
+    function addPath(d, fillCol) {
+      var p = document.createElementNS(SVG_NS, 'path');
+      p.setAttribute('d', d);
+      if (fillCol) p.setAttribute('fill', fillCol);
+      svg.appendChild(p);
+    }
+
+    if (kind === 'crossed_swords') {
+      addPath('M5 19 L19 5 M15 5 L19 5 L19 9 M7 13 L11 17 M4 16 L8 20');
+      addPath('M19 19 L5 5 M9 5 L5 5 L5 9 M17 13 L13 17 M20 16 L16 20');
+    } else if (kind === 'melee_shield') {
+      addPath('M12 3 L19 6 V12 C19 16.4 15.9 19.6 12 21 C8.1 19.6 5 16.4 5 12 V6 Z', 'rgba(245,197,66,0.14)');
+      addPath('M12 7 V16 M8.5 11.5 H15.5');
+    } else if (kind === 'melee_greatsword') {
+      addPath('M18 3 L20 5 L10 15 L8 13 Z', 'rgba(245,197,66,0.18)');
+      addPath('M6 11 L13 18 M4 20 L8.5 15.5');
+    } else if (kind === 'melee_dualblade') {
+      addPath('M6 4 L17 15 M15 17 L19 20 M14 14 L18 12');
+      addPath('M18 4 L7 15 M9 17 L5 20 M10 14 L6 12');
+    } else if (kind === 'ranged_longbow') {
+      addPath('M15 4 C19.5 8 19.5 16 15 20');
+      addPath('M15 4 L15 20');
+      addPath('M5 12 H18 M15 9 L18.5 12 L15 15');
+    } else if (kind === 'ranged_crossbow') {
+      addPath('M5 12 H19 M12 5 V19');
+      addPath('M6 7 C10 10 14 10 18 7');
+      addPath('M16 9.5 L19.5 12 L16 14.5');
+    } else if (kind === 'ranged_magicbow') {
+      addPath('M14 4 C19 7.5 19 16.5 14 20');
+      addPath('M14 4 L14 20');
+      addPath('M7 12 L10 9 L13 12 L10 15 Z', 'rgba(245,197,66,0.22)');
+      addPath('M4 12 H7');
+    } else if (kind === 'route_map') {
+      addPath('M3 6.5 L9 4 L15 6.5 L21 4 V17.5 L15 20 L9 17.5 L3 20 Z', 'rgba(245,197,66,0.14)');
+      addPath('M9 4 V17.5 M15 6.5 V20');
+    } else if (kind === 'node_combat') {
+      addPath('M5 19 L19 5 M15 5 L19 5 L19 9 M7 13 L11 17 M4 16 L8 20');
+      addPath('M19 19 L5 5 M9 5 L5 5 L5 9 M17 13 L13 17 M20 16 L16 20');
+    } else if (kind === 'node_elite') {
+      addPath('M6 9 L8 5 L12 7.5 L16 5 L18 9', 'rgba(248,113,113,0.22)');
+      addPath('M7 10 C7 7.5 17 7.5 17 10 V14.5 C17 16.5 15.2 18 14 18.4 V20 H10 V18.4 C8.8 18 7 16.5 7 14.5 Z', 'rgba(248,113,113,0.16)');
+      addPath('M9.5 13 H10.2 M13.8 13 H14.5 M11.5 15.5 H12.5');
+    } else if (kind === 'node_shop') {
+      addPath('M8.5 7 L10 4 H14 L15.5 7', 'rgba(245,197,66,0.18)');
+      addPath('M6 12 C6 9 8.5 7 12 7 C15.5 7 18 9 18 12 C18 16.5 15.8 20 12 20 C8.2 20 6 16.5 6 12 Z', 'rgba(245,197,66,0.20)');
+      addPath('M12 10.5 V16.5 M10 12.2 H14 M10 15 H14');
+    } else if (kind === 'node_camp') {
+      addPath('M12 4 C14.5 7 16 9.5 16 12.5 C16 15 14.2 17 12 17 C9.8 17 8 15 8 12.5 C8 10.5 9.2 8.6 10.5 7.4 C10.6 9.2 11.4 9.8 12 10.5 C12.4 8.5 12.8 6.5 12 4 Z', 'rgba(52,211,153,0.22)');
+      addPath('M5 20 L19 17 M5 17 L19 20');
+    } else if (kind === 'node_event') {
+      addPath('M3 12 C5.8 7.5 8.8 6 12 6 C15.2 6 18.2 7.5 21 12 C18.2 16.5 15.2 18 12 18 C8.8 18 5.8 16.5 3 12 Z', 'rgba(167,139,250,0.18)');
+      addPath('M12 9 L14.5 12 L12 15 L9.5 12 Z', 'rgba(245,197,66,0.26)');
+    } else if (kind === 'node_boss') {
+      addPath('M4 17 L6 7 L10 11 L12 5 L14 11 L18 7 L20 17 Z', 'rgba(245,197,66,0.26)');
+      addPath('M5 20 H19 M9 14 H15');
+    }
+    return svg;
+  }
+
+  function isCustomizeOpen() {
+    return !!_customizeOpen;
+  }
+
+  function setCustomizeTab(tab) {
+    _customizeTab = (tab === 'style') ? 'style' : 'weapons';
+    var isStyle = (_customizeTab === 'style');
+    if (_els.tabCustWeapons) {
+      _els.tabCustWeapons.classList.toggle('is-active', !isStyle);
+      _els.tabCustWeapons.setAttribute('aria-selected', isStyle ? 'false' : 'true');
+    }
+    if (_els.tabCustStyle) {
+      _els.tabCustStyle.classList.toggle('is-active', isStyle);
+      _els.tabCustStyle.setAttribute('aria-selected', isStyle ? 'true' : 'false');
+    }
+    if (_els.paneCustWeapons) _els.paneCustWeapons.classList.toggle('is-active', !isStyle);
+    if (_els.paneCustStyle) _els.paneCustStyle.classList.toggle('is-active', isStyle);
+  }
+
+  function getCustomizeTab() {
+    return _customizeTab;
+  }
+
   function setCustomizeOpen(open) {
-    _customizeOpen = !!open;
+    _customizeOpen = !!open && !(NS.state && NS.state.run && NS.state.run.active);
     if (_els.customizeDrawer) {
       _els.customizeDrawer.classList.toggle('is-open', _customizeOpen);
+    }
+    if (_els.btnCustomize) {
+      _els.btnCustomize.classList.toggle('is-open', _customizeOpen);
+      _els.btnCustomize.setAttribute('aria-expanded', _customizeOpen ? 'true' : 'false');
+    }
+    if (document.body) {
+      document.body.classList.toggle('lobby-drawer-open', _customizeOpen);
+    }
+    if (_customizeOpen) {
+      refreshCustomizeSelection();
     }
   }
 
@@ -432,7 +552,7 @@
     _draftLockRemainMs = 0;
     if (_els.runModal) _els.runModal.classList.remove('is-visible');
     if (_els.runModalCard) {
-      _els.runModalCard.classList.remove('dc-card-modal-upgrade', 'dc-card-modal-stage', 'is-draft-locked', 'is-draft-unlocked');
+      _els.runModalCard.classList.remove('dc-card-modal-upgrade', 'dc-card-modal-stage', 'is-draft-locked', 'is-draft-unlocked', 'is-glory-clear');
     }
     if (_els.runModalLock) _els.runModalLock.classList.remove('is-visible', 'is-locking', 'is-unlocked');
   }
@@ -442,7 +562,7 @@
     if (_draftLockTimerId) { clearTimeout(_draftLockTimerId); _draftLockTimerId = 0; }
     _draftLockRemainMs = 0;
     if (_els.runModalCard) {
-      _els.runModalCard.classList.remove('dc-card-modal-upgrade', 'dc-card-modal-stage', 'is-draft-locked', 'is-draft-unlocked');
+      _els.runModalCard.classList.remove('dc-card-modal-upgrade', 'dc-card-modal-stage', 'is-draft-locked', 'is-draft-unlocked', 'is-glory-clear');
     }
     if (_els.runModalSub) _els.runModalSub.textContent = '';
     if (_els.runModalLock) _els.runModalLock.classList.remove('is-visible', 'is-locking', 'is-unlocked');
@@ -462,7 +582,7 @@
     // Reward queue progress pill (e.g. 獎勵 1/2 · 升級卡 -> 獎勵 2/2 · 通關卡)
     if (_els.runModalSub && draft.queueTotal >= 1) {
       var qBadge = document.createElement('span');
-      var qTypeLabel = draft.type === 'upgrade' ? '升級卡' : (draft.type === 'stage' ? '通關卡' : (draft.type === 'class_change' ? '轉職覺醒' : '遺物抉擇'));
+      var qTypeLabel = draft.type === 'upgrade' ? '升級卡' : (draft.type === 'stage' ? '通關卡' : (draft.type === 'elite_relic' ? '菁英遺物' : (draft.type === 'class_change' ? '轉職覺醒' : '遺物抉擇')));
       qBadge.className = 'dc-queue-badge' + (draft.type === 'upgrade' ? ' is-upgrade' : (draft.type === 'stage' ? ' is-stage' : ''));
       qBadge.textContent = '獎勵 ' + (draft.queueIndex || 1) + '/' + (draft.queueTotal || 1) + ' · ' + qTypeLabel;
       _els.runModalSub.appendChild(qBadge);
@@ -505,6 +625,40 @@
           });
           grid.appendChild(btn);
         })(draft.choices[c]);
+      }
+      _els.modalBody.appendChild(grid);
+      return;
+    }
+
+    if (draft.type === 'elite_relic') {
+      for (var er = 0; er < draft.choices.length; er++) {
+        (function (rel) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'dc-choice-card is-tier-relic' + (rel.rarity ? (' is-' + rel.rarity) : '');
+          btn.dataset.relicChoiceId = rel.id;
+
+          var tag = document.createElement('span');
+          tag.className = 'dc-choice-tag';
+          tag.textContent = '菁英戰利 · 遺物三選一';
+
+          var title = document.createElement('div');
+          title.className = 'dc-choice-title';
+          title.textContent = rel.name;
+
+          var desc = document.createElement('div');
+          desc.className = 'dc-choice-desc';
+          desc.textContent = rel.desc;
+
+          btn.appendChild(tag);
+          btn.appendChild(title);
+          btn.appendChild(desc);
+          btn.addEventListener('click', function () {
+            if (isDraftLocked()) return;
+            NS.engine.combat.pickEliteRelic(rel.id);
+          });
+          grid.appendChild(btn);
+        })(draft.choices[er]);
       }
       _els.modalBody.appendChild(grid);
       return;
@@ -674,55 +828,452 @@
     }
   }
 
-  function renderMapModal(run) {
-    if (!openRunModal('第一章大地圖：迷霧遺跡（已通關計數房 ' + run.countedRoomsCleared + ' / 5～7）')) return;
-    var isGuestWait = !!(run.mode === 'coop' && NS.engine.net && NS.engine.net.isGuest && NS.engine.net.isGuest());
-    if (isGuestWait) {
-      var notice = document.createElement('div');
-      notice.className = 'dc-map-guest-notice';
-      notice.textContent = '雙人連線模式：等待房主選擇下一關節點，確認後將自動同步進入…';
-      _els.modalBody.appendChild(notice);
+  function hideRouteMapModal() {
+    if (_els.routeMapModal) _els.routeMapModal.classList.remove('is-visible');
+    if (_els.wavePill) _els.wavePill.classList.remove('is-open');
+    _routeLastRenderedKey = '';
+  }
+
+  function buildRouteMapBackdropSvg(themeKey, canvasW, canvasH) {
+    var SVG_NS = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + canvasW + ' ' + canvasH);
+    svg.setAttribute('preserveAspectRatio', 'none');
+
+    function mk(tag, attrs) {
+      var el = document.createElementNS(SVG_NS, tag);
+      var ks = Object.keys(attrs);
+      for (var i = 0; i < ks.length; i++) el.setAttribute(ks[i], String(attrs[ks[i]]));
+      svg.appendChild(el);
+      return el;
     }
-    var cur = null;
-    for (var i = 0; i < run.mapNodes.length; i++) {
-      if (run.mapNodes[i].id === run.currentNodeId) cur = run.mapNodes[i];
+
+    if (themeKey === 'forge_blueprint') {
+      // Thermal isotherms around forge heart (right) & blueprint drafting arcs
+      var cxF = Math.round(canvasW * 0.88);
+      var cyF = Math.round(canvasH * 0.50);
+      var radii = [46, 86, 134, 194, 268];
+      for (var fi = 0; fi < radii.length; fi++) {
+        mk('circle', {
+          cx: cxF, cy: cyF, r: radii[fi],
+          fill: 'none',
+          stroke: 'rgba(234,132,58,' + (0.20 - fi * 0.03).toFixed(2) + ')',
+          'stroke-width': fi === 0 ? 1.5 : 1.0,
+          'stroke-dasharray': fi % 2 === 1 ? '6 5' : 'none'
+        });
+      }
+      // Left industrial gear compass rose
+      var gx = 68;
+      var gy = Math.round(canvasH * 0.50);
+      mk('circle', { cx: gx, cy: gy, r: 34, fill: 'none', stroke: 'rgba(217,146,74,0.22)', 'stroke-width': 1.2 });
+      mk('circle', { cx: gx, cy: gy, r: 24, fill: 'none', stroke: 'rgba(217,146,74,0.16)', 'stroke-width': 1.0, 'stroke-dasharray': '4 4' });
+      mk('line', { x1: gx - 42, y1: gy, x2: gx + 42, y2: gy, stroke: 'rgba(217,146,74,0.18)', 'stroke-width': 1 });
+      mk('line', { x1: gx, y1: gy - 42, x2: gx, y2: gy + 42, stroke: 'rgba(217,146,74,0.18)', 'stroke-width': 1 });
+      // Corner drafting brackets
+      mk('path', { d: 'M14 28 V14 H28 M' + (canvasW - 28) + ' 14 H' + (canvasW - 14) + ' V28 M14 ' + (canvasH - 28) + ' V' + (canvasH - 14) + ' H28 M' + (canvasW - 28) + ' ' + (canvasH - 14) + ' H' + (canvasW - 14) + ' V' + (canvasH - 28), fill: 'none', stroke: 'rgba(245,197,66,0.34)', 'stroke-width': 1.5 });
+    } else if (themeKey === 'void_starchart') {
+      // Celestial constellation arcs + brushed cold-silver astrolabe degree ring + star dots
+      var sx = Math.round(canvasW * 0.50);
+      var sy = Math.round(canvasH * 0.50);
+      mk('ellipse', { cx: sx, cy: sy, rx: Math.round(canvasW * 0.44), ry: Math.round(canvasH * 0.43), fill: 'none', stroke: 'rgba(196,210,232,0.14)', 'stroke-width': 1.1 });
+      mk('ellipse', { cx: sx, cy: sy, rx: Math.round(canvasW * 0.31), ry: Math.round(canvasH * 0.34), fill: 'none', stroke: 'rgba(167,139,250,0.16)', 'stroke-width': 1.0, 'stroke-dasharray': '5 6' });
+      mk('circle', { cx: Math.round(canvasW * 0.90), cy: sy, r: 54, fill: 'none', stroke: 'rgba(192,132,252,0.22)', 'stroke-width': 1.3 });
+      mk('circle', { cx: Math.round(canvasW * 0.90), cy: sy, r: 74, fill: 'none', stroke: 'rgba(196,210,232,0.14)', 'stroke-width': 1.0, 'stroke-dasharray': '3 5' });
+      mk('path', { d: 'M 40 ' + Math.round(canvasH * 0.22) + ' Q ' + Math.round(canvasW * 0.48) + ' ' + Math.round(canvasH * 0.04) + ', ' + (canvasW - 40) + ' ' + Math.round(canvasH * 0.30), fill: 'none', stroke: 'rgba(186,206,236,0.14)', 'stroke-width': 1 });
+      mk('path', { d: 'M 40 ' + Math.round(canvasH * 0.78) + ' Q ' + Math.round(canvasW * 0.52) + ' ' + Math.round(canvasH * 0.96) + ', ' + (canvasW - 40) + ' ' + Math.round(canvasH * 0.70), fill: 'none', stroke: 'rgba(186,206,236,0.14)', 'stroke-width': 1 });
+      // Deterministic decorative starfield points (zero Math.random!)
+      var starPts = [
+        [0.09, 0.16, 1.5], [0.15, 0.82, 1.2], [0.22, 0.24, 1.8], [0.29, 0.76, 1.3],
+        [0.37, 0.14, 1.4], [0.43, 0.86, 1.6], [0.51, 0.20, 1.2], [0.59, 0.80, 1.7],
+        [0.66, 0.15, 1.4], [0.74, 0.85, 1.3], [0.81, 0.22, 1.8], [0.94, 0.18, 1.5], [0.93, 0.82, 1.5]
+      ];
+      for (var si = 0; si < starPts.length; si++) {
+        mk('circle', {
+          cx: Math.round(canvasW * starPts[si][0]),
+          cy: Math.round(canvasH * starPts[si][1]),
+          r: starPts[si][2],
+          fill: si % 3 === 0 ? 'rgba(192,132,252,0.55)' : 'rgba(226,232,240,0.48)'
+        });
+      }
+    } else {
+      // Chapter 1: Mist Ancient Parchment topographic contour curves + compass rose
+      mk('path', { d: 'M 10 ' + Math.round(canvasH * 0.26) + ' C ' + Math.round(canvasW * 0.25) + ' ' + Math.round(canvasH * 0.08) + ', ' + Math.round(canvasW * 0.62) + ' ' + Math.round(canvasH * 0.42) + ', ' + (canvasW - 10) + ' ' + Math.round(canvasH * 0.18), fill: 'none', stroke: 'rgba(196,162,92,0.15)', 'stroke-width': 1.2 });
+      mk('path', { d: 'M 10 ' + Math.round(canvasH * 0.74) + ' C ' + Math.round(canvasW * 0.30) + ' ' + Math.round(canvasH * 0.92) + ', ' + Math.round(canvasW * 0.66) + ' ' + Math.round(canvasH * 0.58) + ', ' + (canvasW - 10) + ' ' + Math.round(canvasH * 0.82), fill: 'none', stroke: 'rgba(196,162,92,0.15)', 'stroke-width': 1.2 });
+      mk('path', { d: 'M 10 ' + Math.round(canvasH * 0.50) + ' C ' + Math.round(canvasW * 0.36) + ' ' + Math.round(canvasH * 0.34) + ', ' + Math.round(canvasW * 0.68) + ' ' + Math.round(canvasH * 0.66) + ', ' + (canvasW - 10) + ' ' + Math.round(canvasH * 0.48), fill: 'none', stroke: 'rgba(122,172,118,0.12)', 'stroke-width': 1.0, 'stroke-dasharray': '6 6' });
+      // Subtle antique compass rose at left-bottom
+      var rx = 64;
+      var ry = Math.round(canvasH * 0.50);
+      mk('circle', { cx: rx, cy: ry, r: 36, fill: 'none', stroke: 'rgba(212,169,89,0.20)', 'stroke-width': 1.1 });
+      mk('path', { d: 'M ' + rx + ' ' + (ry - 32) + ' L ' + (rx + 7) + ' ' + ry + ' L ' + rx + ' ' + (ry + 32) + ' L ' + (rx - 7) + ' ' + ry + ' Z', fill: 'rgba(212,169,89,0.10)', stroke: 'rgba(212,169,89,0.22)', 'stroke-width': 1 });
+      mk('path', { d: 'M ' + (rx - 32) + ' ' + ry + ' L ' + rx + ' ' + (ry - 7) + ' L ' + (rx + 32) + ' ' + ry + ' L ' + rx + ' ' + (ry + 7) + ' Z', fill: 'rgba(212,169,89,0.08)', stroke: 'rgba(212,169,89,0.18)', 'stroke-width': 1 });
+      // Boss ancient sanctuary ring at far right
+      mk('circle', { cx: Math.round(canvasW * 0.91), cy: Math.round(canvasH * 0.50), r: 48, fill: 'none', stroke: 'rgba(134,239,172,0.18)', 'stroke-width': 1.2, 'stroke-dasharray': '5 4' });
     }
-    var nextIds = cur ? cur.next : ['n_start'];
-    var list = document.createElement('div');
-    list.className = 'dc-map-list';
+    return svg;
+  }
 
-    for (var n = 0; n < run.mapNodes.length; n++) {
-      (function (node) {
-        var isCleared = run.clearedNodeIds.indexOf(node.id) !== -1;
-        var isNext = nextIds.indexOf(node.id) !== -1;
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'dc-map-node' + (isCleared ? ' is-cleared' : '') + (isNext ? ' is-next' : '');
-        btn.disabled = !isNext || isGuestWait;
+  function updateRouteMapFooterLive(run) {
+    if (!run || !run.routeMapOpen || !_els.routeMapModal || !_els.routeMapModal.classList.contains('is-visible')) return;
+    var nodes = run.mapNodes || [];
+    var nodeMap = {};
+    for (var i = 0; i < nodes.length; i++) nodeMap[nodes[i].id] = nodes[i];
 
-        var st = document.createElement('strong');
-        st.textContent = node.label;
+    var isReadonly = (run.routeMapMode === 'readonly');
+    var isCoopConsensus = !isReadonly && !!(NS.engine.combat && NS.engine.combat.isCoopRouteConsensusActive && NS.engine.combat.isCoopRouteConsensusActive());
+    var validNext = (NS.engine.combat && NS.engine.combat.getValidNextNodeIds) ? NS.engine.combat.getValidNextNodeIds() : [];
+    var focusId = _routePreviewNodeId || run.routeSelectedNodeId || validNext[0] || run.currentNodeId;
+    var focusNode = nodeMap[focusId] || nodeMap[run.currentNodeId] || nodes[0];
 
-        var sm = document.createElement('small');
-        var sceneTag = node.sceneName ? (node.sceneName + ' · ') : '';
-        sm.textContent = sceneTag + (node.counted ? '計入關數' : '不計關數') + (isCleared ? ' · 已通關' : (isNext ? (isGuestWait ? ' · 待房主選擇' : ' · 可出發') : ''));
+    var TYPE_LABEL = { combat: '戰鬥', elite: '菁英', shop: '行商', camp: '營地', event: '奇遇', boss: '首領' };
+    if (focusNode) {
+      if (_els.routePreviewBadge) {
+        _els.routePreviewBadge.className = 'dc-route-type-badge type-' + (focusNode.type || 'combat');
+        _els.routePreviewBadge.textContent = TYPE_LABEL[focusNode.type] || '戰鬥';
+      }
+      if (_els.routePreviewName) {
+        _els.routePreviewName.textContent = focusNode.roomName || focusNode.sceneName || focusNode.label || '未知房間';
+      }
+      if (_els.routePreviewTier) {
+        _els.routePreviewTier.textContent = '第 ' + (focusNode.layer || 1) + ' 層 · ' + (focusNode.difficultyTier || '標準強度');
+      }
+      if (_els.routePreviewReward) {
+        _els.routePreviewReward.textContent = focusNode.rewardTag || '通關技能卡';
+      }
+    }
 
-        btn.appendChild(st);
-        btn.appendChild(sm);
-        if (isNext && !isGuestWait) {
-          btn.addEventListener('click', function () {
-            NS.engine.combat.enterMapNode(node.id);
-          });
+    var isSelectableTarget = !isReadonly && focusNode && validNext.indexOf(focusNode.id) !== -1;
+    var isClearedTarget = !!(focusNode && run.clearedNodeIds && run.clearedNodeIds.indexOf(focusNode.id) !== -1);
+
+    if (_els.routeMapStatus) {
+      _els.routeMapStatus.classList.remove('is-consensus');
+      if (isReadonly) {
+        _els.routeMapStatus.textContent = '唯讀預覽';
+      } else if (isCoopConsensus) {
+        var v1 = run.routeVotes ? run.routeVotes.P1 : null;
+        var v2 = run.routeVotes ? run.routeVotes.P2 : null;
+        if (v1 && v2 && v1 === v2 && (run.routeConsensusTimer || 0) > 0) {
+          _els.routeMapStatus.textContent = '共識達成 · ' + run.routeConsensusTimer.toFixed(1) + 's';
+          _els.routeMapStatus.classList.add('is-consensus');
+        } else {
+          _els.routeMapStatus.textContent = '等待雙人選擇同一路線';
         }
-        list.appendChild(btn);
-      })(run.mapNodes[n]);
+      } else if (isSelectableTarget) {
+        _els.routeMapStatus.textContent = '已選取下一關';
+      } else if (isClearedTarget || (focusNode && focusNode.id === run.currentNodeId)) {
+        _els.routeMapStatus.textContent = '已通過區域';
+      } else {
+        _els.routeMapStatus.textContent = '前方路線預覽';
+      }
     }
-    _els.modalBody.appendChild(list);
+
+    if (_els.btnRouteAction) {
+      _els.btnRouteAction.classList.toggle('is-readonly', isReadonly);
+      if (isReadonly) {
+        _els.btnRouteAction.disabled = false;
+        _els.btnRouteAction.textContent = '返回戰場';
+      } else if (isCoopConsensus) {
+        _els.btnRouteAction.disabled = true;
+        var hasCons = !!(run.routeVotes && run.routeVotes.P1 && run.routeVotes.P1 === run.routeVotes.P2 && (run.routeConsensusTimer || 0) > 0);
+        _els.btnRouteAction.textContent = hasCons ? ('共識 ' + run.routeConsensusTimer.toFixed(1) + 's') : '等待共識';
+      } else if (isSelectableTarget) {
+        _els.btnRouteAction.disabled = false;
+        _els.btnRouteAction.textContent = '啟程';
+      } else {
+        _els.btnRouteAction.disabled = true;
+        _els.btnRouteAction.textContent = isClearedTarget ? '已通過' : '前方預覽';
+      }
+    }
+  }
+
+  function renderRouteMapModal(run, opts) {
+    if (!run || !run.active || !run.routeMapOpen || !_els.routeMapModal) {
+      hideRouteMapModal();
+      return;
+    }
+    var o = opts || {};
+    hideRunModal();
+    _els.routeMapModal.classList.add('is-visible');
+    if (_els.wavePill) _els.wavePill.classList.add('is-open');
+
+    var nodes = run.mapNodes || [];
+    var nodeMap = {};
+    for (var i = 0; i < nodes.length; i++) nodeMap[nodes[i].id] = nodes[i];
+
+    var chData = (NS.data.chapters && NS.data.chapters.chapters && NS.data.chapters.chapters[run.chapterId]) || { name: '第一章：迷霧遺跡' };
+    var chTagMap = { ch1_mist: '第一章', ch2_forge: '第二章', ch3_void: '第三章' };
+    var chTitleMap = { ch1_mist: '迷霧遺跡 · 探險路線圖', ch2_forge: '熔岩工坊 · 鍛造藍圖', ch3_void: '虛空聖殿 · 星界星圖' };
+    var themeKey = run.routeThemeKey || (run.chapterId === 'ch3_void' ? 'void_starchart' : (run.chapterId === 'ch2_forge' ? 'forge_blueprint' : 'mist_parchment'));
+    var isReadonly = (run.routeMapMode === 'readonly');
+    var isCoopConsensus = !isReadonly && !!(NS.engine.combat && NS.engine.combat.isCoopRouteConsensusActive && NS.engine.combat.isCoopRouteConsensusActive());
+
+    if (_els.routeMapChapterTag) _els.routeMapChapterTag.textContent = chTagMap[run.chapterId] || '第一章';
+    if (_els.routeMapTitle) _els.routeMapTitle.textContent = chTitleMap[run.chapterId] || (chData.name + ' · 路線圖');
+    if (_els.routeMapProgress) {
+      _els.routeMapProgress.textContent = '第 ' + (run.currentLayer || 1) + '/' + (run.totalLayers || 9) + ' 層 · 已戰 ' + (run.countedRoomsCleared || 0) + ' 場';
+    }
+    if (_els.routeMapModePill) {
+      _els.routeMapModePill.className = 'dc-route-mode-pill' + (isReadonly ? ' is-readonly' : (isCoopConsensus ? ' is-coop' : ''));
+      _els.routeMapModePill.textContent = isReadonly ? '唯讀預覽' : (isCoopConsensus ? '雙人共識投票' : '選擇下一關');
+    }
+    if (_els.btnRouteCloseX) _els.btnRouteCloseX.classList.toggle('is-visible', isReadonly);
+
+    var validNext = (NS.engine.combat && NS.engine.combat.getValidNextNodeIds) ? NS.engine.combat.getValidNextNodeIds() : [];
+    var visited = Array.isArray(run.visitedNodeIds) && run.visitedNodeIds.length > 0 ? run.visitedNodeIds : [run.currentNodeId || 'n_start'];
+    var visitedSet = {};
+    for (var vi = 0; vi < visited.length; vi++) visitedSet[visited[vi]] = true;
+    var visitedEdgeSet = {};
+    for (var ve = 0; ve < visited.length - 1; ve++) {
+      visitedEdgeSet[visited[ve] + '->' + visited[ve + 1]] = true;
+    }
+
+    // BFS forward from currentNodeId to separate reachable future nodes vs missed branches!
+    var reachableForward = {};
+    var queue = [run.currentNodeId || 'n_start'];
+    reachableForward[queue[0]] = true;
+    while (queue.length > 0) {
+      var qid = queue.shift();
+      var qn = nodeMap[qid];
+      if (!qn) continue;
+      var nx = qn.nextIds || qn.next || [];
+      for (var ni = 0; ni < nx.length; ni++) {
+        if (!reachableForward[nx[ni]]) {
+          reachableForward[nx[ni]] = true;
+          queue.push(nx[ni]);
+        }
+      }
+    }
+
+    var vh = window.innerHeight || (NS.state && NS.state.renderer && NS.state.renderer.height) || 720;
+    var vw = window.innerWidth || (NS.state && NS.state.renderer && NS.state.renderer.width) || 1280;
+    var isCompactH = (vh <= 440 || vw <= 920);
+    var canvasW = isCompactH ? 960 : 1040;
+    var canvasH = isCompactH ? 190 : 278;
+    var startX = isCompactH ? 62 : 70;
+    var colGap = isCompactH ? 104 : 112;
+    var topY = isCompactH ? 32 : 46;
+    var botY = isCompactH ? 142 : 204;
+    var midY = Math.round((topY + botY) * 0.5);
+
+    if (_els.routeMapCanvas) {
+      _els.routeMapCanvas.className = 'dc-route-canvas theme-' + themeKey + (isCompactH ? ' is-compact' : '');
+      _els.routeMapCanvas.style.width = canvasW + 'px';
+      _els.routeMapCanvas.style.height = canvasH + 'px';
+    }
+
+    // Compute deterministic organic (x, y) for every node
+    var coords = {};
+    for (var ci = 0; ci < nodes.length; ci++) {
+      var nd = nodes[ci];
+      var layerIdx = Math.max(1, Math.min(9, nd.layer || 1)) - 1;
+      var laneCnt = Math.max(1, nd.laneCount || 1);
+      var laneIdx = Math.max(0, Math.min(laneCnt - 1, nd.lane || 0));
+      var baseY = midY;
+      if (laneCnt === 2) {
+        baseY = laneIdx === 0 ? (topY + (botY - topY) * 0.16) : (topY + (botY - topY) * 0.84);
+      } else if (laneCnt >= 3) {
+        baseY = topY + (botY - topY) * (laneIdx / (laneCnt - 1));
+      }
+      var jxNorm = NS.utils.clamp((nd.jitterX || 0) / 12, -1, 1);
+      var jyNorm = NS.utils.clamp((nd.jitterY || 0) / 13, -1, 1);
+      var jxAmp = (nd.layer === 1 || nd.layer === 9) ? 0 : (isCompactH ? 9 : 13);
+      var jyAmp = (nd.layer === 9) ? 0 : (laneCnt >= 3 ? (isCompactH ? 4 : 8) : (isCompactH ? 7 : 11));
+      var px = Math.round(startX + layerIdx * colGap + jxNorm * jxAmp);
+      var py = Math.round(NS.utils.clamp(baseY + jyNorm * jyAmp, isCompactH ? 30 : 38, isCompactH ? 152 : 212));
+      coords[nd.id] = { x: px, y: py };
+    }
+
+    // 1. Decorative cartographic SVG backdrop
+    if (_els.routeMapBgLayer) {
+      _els.routeMapBgLayer.textContent = '';
+      _els.routeMapBgLayer.appendChild(buildRouteMapBackdropSvg(themeKey, canvasW, canvasH));
+    }
+
+    // 2. Smooth Cubic Bezier SVG edges
+    if (_els.routeMapEdgesLayer) {
+      _els.routeMapEdgesLayer.textContent = '';
+      var SVG_NS = 'http://www.w3.org/2000/svg';
+      var edgeSvg = document.createElementNS(SVG_NS, 'svg');
+      edgeSvg.setAttribute('viewBox', '0 0 ' + canvasW + ' ' + canvasH);
+      edgeSvg.setAttribute('preserveAspectRatio', 'none');
+
+      // Draw missed/future first, then available, then cleared on top so golden trail shines cleanly
+      var edgeBuckets = { missed: [], future: [], available: [], cleared: [] };
+      for (var ei = 0; ei < nodes.length; ei++) {
+        var src = nodes[ei];
+        var p1 = coords[src.id];
+        var nexts = src.nextIds || src.next || [];
+        for (var nj = 0; nj < nexts.length; nj++) {
+          var dstId = nexts[nj];
+          var p2 = coords[dstId];
+          if (!p1 || !p2) continue;
+          var eKey = src.id + '->' + dstId;
+          var bucket = 'future';
+          if (visitedEdgeSet[eKey]) {
+            bucket = 'cleared';
+          } else if (src.id === run.currentNodeId && validNext.indexOf(dstId) !== -1) {
+            bucket = 'available';
+          } else if (!reachableForward[src.id] || !reachableForward[dstId]) {
+            bucket = 'missed';
+          }
+          edgeBuckets[bucket].push({ p1: p1, p2: p2, cls: 'dc-route-edge is-' + bucket });
+        }
+      }
+
+      var drawOrder = ['missed', 'future', 'available', 'cleared'];
+      for (var oi = 0; oi < drawOrder.length; oi++) {
+        var list = edgeBuckets[drawOrder[oi]];
+        for (var li = 0; li < list.length; li++) {
+          var seg = list[li];
+          var dx = seg.p2.x - seg.p1.x;
+          var cx1 = Math.round(seg.p1.x + dx * 0.48);
+          var cx2 = Math.round(seg.p2.x - dx * 0.48);
+          var pathEl = document.createElementNS(SVG_NS, 'path');
+          pathEl.setAttribute('d', 'M ' + seg.p1.x + ' ' + seg.p1.y + ' C ' + cx1 + ' ' + seg.p1.y + ', ' + cx2 + ' ' + seg.p2.y + ', ' + seg.p2.x + ' ' + seg.p2.y);
+          pathEl.setAttribute('class', seg.cls);
+          edgeSvg.appendChild(pathEl);
+        }
+      }
+      _els.routeMapEdgesLayer.appendChild(edgeSvg);
+    }
+
+    // 3. Layer axis markers along bottom edge
+    if (_els.routeMapLayersAxis) {
+      _els.routeMapLayersAxis.textContent = '';
+      for (var ly = 1; ly <= 9; ly++) {
+        var tick = document.createElement('span');
+        tick.className = 'dc-route-layer-tick' + (ly === (run.currentLayer || 1) ? ' is-current-layer' : '');
+        tick.style.left = Math.round(startX + (ly - 1) * colGap) + 'px';
+        tick.textContent = ly === 9 ? '首領' : ('L' + ly);
+        _els.routeMapLayersAxis.appendChild(tick);
+      }
+    }
+
+    // 4. Node medallions + 1P / 2P co-op vote badges
+    var TYPE_SHORT = { combat: '戰鬥', elite: '菁英', shop: '行商', camp: '營地', event: '奇遇', boss: '首領' };
+    var votes = run.routeVotes || { P1: null, P2: null };
+    var activeFocusId = _routePreviewNodeId || run.routeSelectedNodeId || (!isReadonly ? validNext[0] : run.currentNodeId) || run.currentNodeId;
+    if (!nodeMap[activeFocusId]) activeFocusId = run.currentNodeId;
+    _routePreviewNodeId = activeFocusId;
+
+    if (_els.routeMapNodesLayer) {
+      _els.routeMapNodesLayer.textContent = '';
+      for (var k = 0; k < nodes.length; k++) {
+        (function (node) {
+          var pos = coords[node.id];
+          if (!pos) return;
+          var isCurrent = (node.id === run.currentNodeId);
+          var isCleared = !isCurrent && (visitedSet[node.id] || (run.clearedNodeIds && run.clearedNodeIds.indexOf(node.id) !== -1));
+          var isAvailable = !isReadonly && validNext.indexOf(node.id) !== -1;
+          var isMissed = !isCurrent && !isCleared && !reachableForward[node.id];
+          var isFuture = !isCurrent && !isCleared && !isAvailable && !isMissed;
+          var isSelected = (node.id === activeFocusId);
+          var hasP1 = !isReadonly && isCoopConsensus && votes.P1 === node.id;
+          var hasP2 = !isReadonly && isCoopConsensus && votes.P2 === node.id;
+          var isConsensusNode = !!(hasP1 && hasP2 && (run.routeConsensusTimer || 0) > 0);
+
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.dataset.nodeId = node.id;
+          btn.dataset.nodeType = node.type;
+          btn.dataset.nodeLayer = String(node.layer || 1);
+          btn.className = 'dc-route-node type-' + node.type +
+            (isCurrent ? ' is-current' : '') +
+            (isCleared ? ' is-cleared' : '') +
+            (isAvailable ? ' is-available' : '') +
+            (isFuture ? ' is-future' : '') +
+            (isMissed ? ' is-missed' : '') +
+            (isSelected ? ' is-selected' : '') +
+            (isConsensusNode ? ' is-consensus' : '');
+          btn.style.left = pos.x + 'px';
+          btn.style.top = pos.y + 'px';
+          btn.setAttribute('aria-label', '第' + (node.layer || 1) + '層 ' + (TYPE_SHORT[node.type] || '戰鬥') + ' ' + (node.roomName || node.sceneName || ''));
+          btn.appendChild(createSvgIcon('node_' + node.type));
+
+          if (isCleared) {
+            var chk = document.createElement('span');
+            chk.className = 'dc-route-node-check';
+            chk.textContent = '✓';
+            btn.appendChild(chk);
+          }
+
+          var lbl = document.createElement('span');
+          lbl.className = 'dc-route-node-label';
+          lbl.textContent = TYPE_SHORT[node.type] || '戰鬥';
+          btn.appendChild(lbl);
+
+          if (hasP1 || hasP2) {
+            var vRow = document.createElement('span');
+            vRow.className = 'dc-route-vote-row';
+            if (hasP1) {
+              var p1b = document.createElement('span');
+              p1b.className = 'dc-vote-pill is-p1';
+              p1b.textContent = '1P';
+              vRow.appendChild(p1b);
+            }
+            if (hasP2) {
+              var p2b = document.createElement('span');
+              p2b.className = 'dc-vote-pill is-p2';
+              p2b.textContent = '2P';
+              vRow.appendChild(p2b);
+            }
+            btn.appendChild(vRow);
+          }
+
+          btn.addEventListener('click', function () {
+            unlockAudioOnGesture();
+            var wasAlreadyFocused = (_routePreviewNodeId === node.id && run.routeSelectedNodeId === node.id);
+            _routePreviewNodeId = node.id;
+            if (isAvailable) {
+              NS.engine.combat.voteRouteNode(node.id, { quickDepart: !isCoopConsensus && wasAlreadyFocused });
+            } else {
+              if (NS.engine.audio) NS.engine.audio.playUiClick();
+              renderRouteMapModal(NS.state.run, { skipAutoScroll: true });
+            }
+          });
+          _els.routeMapNodesLayer.appendChild(btn);
+        })(nodes[k]);
+      }
+    }
+
+    updateRouteMapFooterLive(run);
+
+    // Smooth auto-scroll centering current + next layer on initial open
+    var renderKey = run.chapterId + ':' + run.currentNodeId + ':' + run.routeMapMode;
+    if (!o.skipAutoScroll && _els.routeMapScroll && _routeLastRenderedKey !== renderKey) {
+      _routeLastRenderedKey = renderKey;
+      var curPos = coords[run.currentNodeId] || { x: startX };
+      var targetCenterX = curPos.x + colGap * 0.65;
+      var viewW = _els.routeMapScroll.clientWidth || 760;
+      var targetLeft = Math.max(0, Math.round(targetCenterX - viewW * 0.5));
+      _els.routeMapScroll.scrollLeft = targetLeft;
+    }
+  }
+
+  function onRouteMapStateChanged() {
+    var run = NS.state && NS.state.run;
+    if (run && run.active && run.routeMapOpen) {
+      if (run.routeSelectedNodeId && run.routeMapMode === 'select') {
+        _routePreviewNodeId = run.routeSelectedNodeId;
+      }
+      renderRouteMapModal(run, { skipAutoScroll: true });
+    } else {
+      hideRouteMapModal();
+    }
+  }
+
+  function renderMapModal(run) {
+    _routePreviewNodeId = null;
+    renderRouteMapModal(run);
   }
 
   function renderShopModal(run) {
     var p = NS.state.player;
-    if (!openRunModal('遺跡行商（持有金幣：' + p.gold + 'G）')) return;
+    var shopTitle = (run && run.chapterId === 'ch3_void')
+      ? ('星界行商（持有金幣：' + p.gold + 'G）')
+      : ((run && run.chapterId === 'ch2_forge')
+          ? ('熔爐行商（持有金幣：' + p.gold + 'G）')
+          : ('遺跡行商（持有金幣：' + p.gold + 'G）'));
+    if (!openRunModal(shopTitle)) return;
     var grid = document.createElement('div');
     grid.className = 'dc-modal-grid';
 
@@ -769,8 +1320,13 @@
   }
 
   function renderCampModal() {
-    var isCh2Camp = !!(NS.state.run && NS.state.run.chapterId === 'ch2_forge');
-    if (!openRunModal(isCh2Camp ? '淬火冷泉站（Boss 前二選一抉擇）' : '休整營地（Boss 前二選一抉擇）')) return;
+    var chIdCamp = NS.state.run && NS.state.run.chapterId;
+    var isCh3Camp = chIdCamp === 'ch3_void';
+    var isCh2Camp = chIdCamp === 'ch2_forge';
+    var campTitle = isCh3Camp
+      ? '星輝靜修壇（Boss 前二選一抉擇）'
+      : (isCh2Camp ? '淬火冷泉站（Boss 前二選一抉擇）' : '休整營地（Boss 前二選一抉擇）');
+    if (!openRunModal(campTitle)) return;
     var grid = document.createElement('div');
     grid.className = 'dc-modal-grid';
 
@@ -779,7 +1335,7 @@
     opt1.className = 'dc-choice-card is-rare';
     var t1 = document.createElement('div');
     t1.className = 'dc-choice-title';
-    t1.textContent = isCh2Camp ? '💧 冷泉休整' : '營火休整';
+    t1.textContent = isCh3Camp ? '✨ 星輝冥想' : (isCh2Camp ? '💧 冷泉休整' : '營火休整');
     var d1 = document.createElement('div');
     d1.className = 'dc-choice-desc';
     d1.textContent = '全隊回復 60% 最大生命值並將藥水充能補滿至 2 次。';
@@ -792,7 +1348,7 @@
     opt2.className = 'dc-choice-card is-epic';
     var t2 = document.createElement('div');
     t2.className = 'dc-choice-title';
-    t2.textContent = isCh2Camp ? '⚒️ 淬火鍛造' : '營火鍛造';
+    t2.textContent = isCh3Camp ? '✦ 星鍛重鑄' : (isCh2Camp ? '⚒️ 淬火鍛造' : '營火鍛造');
     var d2 = document.createElement('div');
     d2.className = 'dc-choice-desc';
     d2.textContent = '隨機強化 1 張既有升級卡（若無可強化升級卡則獲得 1 件隨機遺物）。';
@@ -852,7 +1408,52 @@
   }
 
   function renderSummaryModal(summary) {
-    if (!summary || !openRunModal(summary.victory ? '第一章通關 · 雙人數據對比戰報' : '探索結算 · 雙人數據對比戰報')) return;
+    var isGlory = !!(summary && summary.isCh3GloryClear);
+    var sumTitle = !summary ? '' : (isGlory
+      ? '✦ 全三章遠征制霸'
+      : (summary.victory
+          ? ((summary.chapterName || '關卡') + '通關 · 雙人數據對比戰報')
+          : '探索結算 · 雙人數據對比戰報'));
+    if (!summary || !openRunModal(sumTitle)) return;
+    if (_els.runModalCard) _els.runModalCard.classList.toggle('is-glory-clear', isGlory);
+
+    if (isGlory) {
+      var gloryBox = document.createElement('div');
+      gloryBox.id = 'glory-clear-banner';
+      gloryBox.className = 'dc-glory-banner';
+
+      var gSub = document.createElement('div');
+      gSub.className = 'dc-glory-headline';
+      gSub.textContent = '虛空聖殿已淨化 · 難度 ' + (summary.difficulty || 1) + ' 終局制霸達成！';
+      gloryBox.appendChild(gSub);
+
+      var gChips = document.createElement('div');
+      gChips.className = 'dc-glory-chips';
+
+      if (summary.unlockedNextDiff >= 2) {
+        var dChip = document.createElement('span');
+        dChip.className = 'dc-glory-chip is-gold';
+        dChip.textContent = '🔓 解鎖難度 ' + (summary.unlockedNextDiff === 3 ? 'III' : 'II');
+        gChips.appendChild(dChip);
+      }
+      if (summary.newlyUnlockedSkins && summary.newlyUnlockedSkins.length > 0) {
+        var skChip = document.createElement('span');
+        skChip.className = 'dc-glory-chip is-violet';
+        skChip.textContent = '✨ 新解鎖專精外觀：' + summary.newlyUnlockedSkins.map(function (s) { return s.name; }).join('、');
+        gChips.appendChild(skChip);
+      }
+      var auraChip = document.createElement('span');
+      auraChip.className = 'dc-glory-chip' + (summary.weaponAuraUnlocked ? ' is-gold' : '');
+      auraChip.textContent = summary.weaponAuraNewlyUnlocked
+        ? '🌟 新解鎖通用光效：星輝聖焰流光！'
+        : (summary.weaponAuraUnlocked
+            ? '🌟 通用光效「星輝聖焰流光」已解鎖'
+            : ('🌟 星輝聖焰流光進度：難度 III 通關 ' + (summary.diff3ClearedCount || 0) + '/3 章'));
+      gChips.appendChild(auraChip);
+
+      gloryBox.appendChild(gChips);
+      _els.modalBody.appendChild(gloryBox);
+    }
 
     var curBox = document.createElement('div');
     curBox.className = 'dc-currency-banner';
@@ -926,6 +1527,19 @@
       grid.appendChild(col);
     }
     _els.modalBody.appendChild(grid);
+
+    if (isGlory || (summary.newlyUnlockedSkins && summary.newlyUnlockedSkins.length > 0)) {
+      var skinJumpBtn = document.createElement('button');
+      skinJumpBtn.type = 'button';
+      skinJumpBtn.className = 'dc-top-btn is-accent';
+      skinJumpBtn.textContent = '前往造型與成就';
+      skinJumpBtn.addEventListener('click', function () {
+        hideRunModal();
+        NS.engine.combat.returnToLobby();
+        openMetaModal('ach_skin', 'skins');
+      });
+      _els.modalFooter.appendChild(skinJumpBtn);
+    }
 
     var backBtn = document.createElement('button');
     backBtn.type = 'button';
@@ -1692,6 +2306,7 @@
       : { maxChapter: (NS.state.meta && NS.state.meta.unlockedChapter) || 1, maxDifficulty: (NS.state.meta && NS.state.meta.unlockedDifficulty) || 1, isCoopIntersection: false };
     var isLocalDebugUi = !!(NS.config && NS.config.IS_LOCAL_DEV && NS.config.flags && NS.config.flags.debug);
     if (!isLocalDebugUi) {
+      if (selState.chapterId === 'ch3_void' && unlockCaps.maxChapter < 3) selState.chapterId = 'ch1_mist';
       if (selState.chapterId === 'ch2_forge' && unlockCaps.maxChapter < 2) selState.chapterId = 'ch1_mist';
       if (selState.difficulty > unlockCaps.maxDifficulty) selState.difficulty = unlockCaps.maxDifficulty;
     }
@@ -1709,7 +2324,7 @@
     var chDefs = [
       { id: 'ch1_mist', num: 1, name: '第 1 章 迷霧遺跡', ready: true },
       { id: 'ch2_forge', num: 2, name: '第 2 章 熔岩工坊', ready: true },
-      { id: 'ch3_void', num: 3, name: '第 3 章 虛空聖殿（籌備中）', ready: false }
+      { id: 'ch3_void', num: 3, name: '第 3 章 虛空聖殿', ready: true }
     ];
     var lockReasons = [];
     for (var chi = 0; chi < chDefs.length; chi++) {
@@ -1776,10 +2391,10 @@
     if (lockReasons.length > 0) {
       unlockNote.textContent = (unlockCaps.isCoopIntersection ? '雙人嚴格交集上限：' : '目前解鎖上限：') +
         '第 ' + unlockCaps.maxChapter + ' 章 / 難度 ' + unlockCaps.maxDifficulty + ' ｜ ' + lockReasons[0];
-    } else if (isLocalDebugUi && unlockCaps.maxChapter < 2) {
-      unlockNote.textContent = '本機除錯模式：已開放第 1、2 章測試切換';
+    } else if (isLocalDebugUi && unlockCaps.maxChapter < 3) {
+      unlockNote.textContent = '本機除錯模式：已開放第 1～3 章測試切換';
     } else {
-      unlockNote.textContent = '第 1、2 章已解鎖出戰，第 3 章籌備中';
+      unlockNote.textContent = '全三章已解鎖，可自由選擇章節與難度出戰';
     }
     unlockBar.appendChild(unlockNote);
     _els.metaModalBody.appendChild(unlockBar);
@@ -2235,36 +2850,95 @@
     _els.metaModalFooter.appendChild(closeBtn);
   }
 
+  function refreshLobbyStatusUI() {
+    var meta = NS.state && NS.state.meta;
+    var coop = (NS.state && NS.state.coop) || {};
+    var roman = ['I', 'II', 'III'];
+
+    // 1. Standalone Embark War-Banner dynamic target subtitle (e.g. 第 I 章 · 難度 I)
+    if (_els.embarkTargetSub) {
+      var selRun = NS.state && NS.state.lobbySelection;
+      var chIdx = 1;
+      if (selRun && selRun.chapterId === 'ch3_void') chIdx = 3;
+      else if (selRun && selRun.chapterId === 'ch2_forge') chIdx = 2;
+      var diffIdx = NS.utils.clamp((selRun && selRun.difficulty) || 1, 1, 3);
+      _els.embarkTargetSub.textContent = '第 ' + roman[chIdx - 1] + ' 章 · 難度 ' + roman[diffIdx - 1];
+    }
+
+    // 2. Talent affordable warm-gold pulsing micro-dot
+    var hasAffordableTalent = false;
+    if (meta && NS.data && NS.data.meta && NS.data.meta.talentIds && NS.data.meta.canUpgradeNode) {
+      var ids = NS.data.meta.talentIds;
+      for (var ti = 0; ti < ids.length; ti++) {
+        if (NS.data.meta.canUpgradeNode(meta, ids[ti]).ok) {
+          hasAffordableTalent = true;
+          break;
+        }
+      }
+    }
+    if (_els.dotMetaTalent) _els.dotMetaTalent.classList.toggle('is-active', hasAffordableTalent);
+
+    // 3. Co-op emerald micro-dot + minimal 1/2 or 2/2 count badge (preserves child spans!)
+    var isConn = !!(coop.connected || coop.roomCode);
+    if (_els.btnMetaCoop) _els.btnMetaCoop.classList.toggle('is-connected', isConn);
+    if (_els.dotMetaCoop) _els.dotMetaCoop.classList.toggle('is-active', isConn);
+    if (_els.badgeMetaCoop) {
+      _els.badgeMetaCoop.classList.toggle('is-active', isConn);
+      _els.badgeMetaCoop.textContent = isConn ? (coop.peerPresent ? '2/2' : '1/2') : '';
+    }
+
+    // 4. Cloud signed-in / synced status micro-dot
+    var isCloudLinked = !!(meta && meta.playerHandle && meta.cloudUpdatedAt);
+    if (_els.dotMetaCloud) _els.dotMetaCloud.classList.toggle('is-active', isCloudLinked);
+  }
+
   function onModeChanged(mode) {
     var inRun = NS.state.run.active;
     if (_els.btnStartRun) _els.btnStartRun.classList.toggle('dc-hidden', inRun);
     if (_els.btnRetreat) _els.btnRetreat.classList.toggle('dc-hidden', !inRun);
     if (_els.btnCustomize) _els.btnCustomize.classList.toggle('dc-hidden', inRun);
-    if (_els.btnTestDmg) _els.btnTestDmg.classList.toggle('dc-hidden', inRun);
+    if (_els.btnBuild) _els.btnBuild.classList.toggle('dc-hidden', !inRun);
     if (_els.lobbyMetaBar) _els.lobbyMetaBar.classList.toggle('is-visible', !inRun);
+    if (_els.lobbyVerTag) _els.lobbyVerTag.classList.toggle('is-visible', !inRun);
     if (_els.wavePill) _els.wavePill.classList.toggle('is-visible', inRun);
     if (_els.noncombatBar) _els.noncombatBar.classList.toggle('is-visible', mode === 'noncombat');
+    if (_els.stage1Hint && mode !== 'dungeon' && mode !== 'lobby') {
+      _els.stage1Hint.classList.remove('is-visible');
+      _hintTimer = 0;
+    }
 
+    // Always collapse loadout drawer on mode transition (including returning to Lobby!)
+    setCustomizeOpen(false);
     if (inRun) {
-      setCustomizeOpen(false);
       closeMetaModal();
     }
     if (_buildDrawerOpen) renderBuildDrawer();
+    refreshLobbyStatusUI();
 
     if (mode === 'reward' && NS.state.run.activeDraft) {
+      hideRouteMapModal();
       renderDraftModal(NS.state.run.activeDraft);
     } else if (mode === 'map') {
       renderMapModal(NS.state.run);
     } else if (mode === 'shop') {
+      hideRouteMapModal();
       renderShopModal(NS.state.run);
     } else if (mode === 'camp') {
+      hideRouteMapModal();
       renderCampModal();
     } else if (mode === 'event') {
+      hideRouteMapModal();
       renderEventModal(NS.state.run);
     } else if (mode === 'summary' && NS.state.run.summary) {
+      hideRouteMapModal();
       renderSummaryModal(NS.state.run.summary);
     } else {
       hideRunModal();
+      if (NS.state.run && NS.state.run.active && NS.state.run.routeMapOpen) {
+        renderRouteMapModal(NS.state.run);
+      } else {
+        hideRouteMapModal();
+      }
     }
     refreshDebugSceneBar();
     if (NS.engine.net && NS.engine.net.syncLocalProfile) {
@@ -2285,7 +2959,15 @@
 
   function buildCustomizeDrawerUI() {
     var data = NS.data;
-    if (!_els.genderGroup || !_els.hairGroup || !_els.outfitGroup || !_els.weaponGroup) return;
+    if (_els.embarkIconSlot) {
+      _els.embarkIconSlot.textContent = '';
+      _els.embarkIconSlot.appendChild(createSvgIcon('crossed_swords'));
+    }
+    if (_els.waveIcon) {
+      _els.waveIcon.textContent = '';
+      _els.waveIcon.appendChild(createSvgIcon('route_map'));
+    }
+    if (!_els.genderGroup || !_els.hairGroup || !_els.outfitGroup || !_els.weaponMeleeGroup || !_els.weaponRangedGroup) return;
 
     _els.genderGroup.textContent = '';
     for (var g = 0; g < data.appearance.genders.length; g++) {
@@ -2305,47 +2987,50 @@
       })(data.appearance.genders[g]);
     }
 
+    function buildBeadButton(sw, kindLabel, onPick) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'dc-swatch';
+      btn.dataset.color = sw.hex;
+      btn.title = sw.name;
+      btn.setAttribute('aria-label', kindLabel + ' ' + sw.name);
+      var core = document.createElement('span');
+      core.className = 'dc-bead-core';
+      core.style.backgroundColor = sw.hex;
+      btn.appendChild(core);
+      on(btn, 'click', function () {
+        unlockAudioOnGesture();
+        onPick(sw.hex);
+        refreshCustomizeSelection();
+        if (NS.engine.audio) NS.engine.audio.playUiClick();
+      });
+      return btn;
+    }
+
     _els.hairGroup.textContent = '';
     for (var h = 0; h < data.appearance.hairColors.length; h++) {
-      (function (sw) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'dc-swatch';
-        btn.dataset.color = sw.hex;
-        btn.title = sw.name;
-        btn.setAttribute('aria-label', '髮色 ' + sw.name);
-        btn.style.backgroundColor = sw.hex;
-        on(btn, 'click', function () {
-          unlockAudioOnGesture();
-          NS.engine.combat.updateAppearance({ hairColor: sw.hex });
-          refreshCustomizeSelection();
-          if (NS.engine.audio) NS.engine.audio.playUiClick();
-        });
-        _els.hairGroup.appendChild(btn);
-      })(data.appearance.hairColors[h]);
+      _els.hairGroup.appendChild(buildBeadButton(data.appearance.hairColors[h], '髮色', function (hex) {
+        NS.engine.combat.updateAppearance({ hairColor: hex });
+      }));
     }
 
     _els.outfitGroup.textContent = '';
     for (var o = 0; o < data.appearance.outfitColors.length; o++) {
-      (function (sw) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'dc-swatch';
-        btn.dataset.color = sw.hex;
-        btn.title = sw.name;
-        btn.setAttribute('aria-label', '服裝色 ' + sw.name);
-        btn.style.backgroundColor = sw.hex;
-        on(btn, 'click', function () {
-          unlockAudioOnGesture();
-          NS.engine.combat.updateAppearance({ outfitColor: sw.hex });
-          refreshCustomizeSelection();
-          if (NS.engine.audio) NS.engine.audio.playUiClick();
-        });
-        _els.outfitGroup.appendChild(btn);
-      })(data.appearance.outfitColors[o]);
+      _els.outfitGroup.appendChild(buildBeadButton(data.appearance.outfitColors[o], '服裝色', function (hex) {
+        NS.engine.combat.updateAppearance({ outfitColor: hex });
+      }));
     }
 
-    _els.weaponGroup.textContent = '';
+    var shortNameMap = {
+      melee_shield: '劍盾',
+      melee_greatsword: '大劍',
+      melee_dualblade: '雙刀',
+      ranged_longbow: '長弓',
+      ranged_crossbow: '連弩',
+      ranged_magicbow: '魔弓'
+    };
+    _els.weaponMeleeGroup.textContent = '';
+    _els.weaponRangedGroup.textContent = '';
     for (var i = 0; i < data.weaponList.length; i++) {
       (function (wId) {
         var w = data.weapons[wId];
@@ -2354,17 +3039,17 @@
         btn.className = 'dc-weapon-btn';
         btn.dataset.weaponId = wId;
 
-        var tag = document.createElement('span');
-        tag.className = 'dc-role-tag ' + (w.role === 'melee' ? 'is-melee' : 'is-ranged');
-        tag.textContent = w.role === 'melee' ? '近戰' : '遠程';
+        var icoWrap = document.createElement('span');
+        icoWrap.className = 'dc-wep-ico';
+        icoWrap.appendChild(createSvgIcon(wId));
 
         var title = document.createElement('strong');
-        title.textContent = w.name;
+        title.textContent = shortNameMap[wId] || w.name;
 
         var sub = document.createElement('small');
         sub.textContent = w.subtitle;
 
-        btn.appendChild(tag);
+        btn.appendChild(icoWrap);
         btn.appendChild(title);
         btn.appendChild(sub);
 
@@ -2374,10 +3059,12 @@
           refreshCustomizeSelection();
           showToast('切換武器：' + w.name);
         });
-        _els.weaponGroup.appendChild(btn);
+        if (w.role === 'melee') _els.weaponMeleeGroup.appendChild(btn);
+        else _els.weaponRangedGroup.appendChild(btn);
       })(data.weaponList[i]);
     }
 
+    setCustomizeTab('weapons');
     refreshCustomizeSelection();
   }
 
@@ -2398,8 +3085,10 @@
       var oBtns = _els.outfitGroup.querySelectorAll('.dc-swatch');
       for (var o = 0; o < oBtns.length; o++) oBtns[o].classList.toggle('is-active', oBtns[o].dataset.color === cos.outfitColor);
     }
-    if (_els.weaponGroup) {
-      var wBtns = _els.weaponGroup.querySelectorAll('.dc-weapon-btn');
+    var wepContainers = [_els.weaponMeleeGroup, _els.weaponRangedGroup];
+    for (var wc = 0; wc < wepContainers.length; wc++) {
+      if (!wepContainers[wc]) continue;
+      var wBtns = wepContainers[wc].querySelectorAll('.dc-weapon-btn');
       for (var w = 0; w < wBtns.length; w++) wBtns[w].classList.toggle('is-active', wBtns[w].dataset.weaponId === p.weaponId);
     }
   }
@@ -2408,6 +3097,7 @@
     if (!_els.debugPanel) return;
     var allowDebug = !!(NS.config.IS_LOCAL_DEV && NS.state.debug.enabled);
     _els.debugPanel.classList.toggle('is-visible', allowDebug);
+    if (document.body) document.body.classList.toggle('is-debug-mode', allowDebug);
     if (!allowDebug) return;
 
     if (_els.debugSceneBar) {
@@ -2742,6 +3432,33 @@
       setBuildDrawerOpen(true);
     });
 
+    on(_els.wavePill, 'click', function () {
+      unlockAudioOnGesture();
+      var run = NS.state && NS.state.run;
+      if (!run || !run.active) return;
+      if (run.routeMapOpen && run.routeMapMode === 'readonly') {
+        NS.engine.combat.closeRouteMap();
+      } else if (!run.routeMapOpen) {
+        NS.engine.combat.openRouteMap('readonly');
+      }
+    });
+
+    on(_els.btnRouteCloseX, 'click', function () {
+      unlockAudioOnGesture();
+      NS.engine.combat.closeRouteMap();
+    });
+
+    on(_els.btnRouteAction, 'click', function () {
+      unlockAudioOnGesture();
+      var run = NS.state && NS.state.run;
+      if (!run || !run.active || !run.routeMapOpen) return;
+      if (run.routeMapMode === 'readonly') {
+        NS.engine.combat.closeRouteMap();
+      } else {
+        NS.engine.combat.commitSoloRouteNode(_routePreviewNodeId || run.routeSelectedNodeId);
+      }
+    });
+
     on(_els.btnBuild, 'click', function () {
       unlockAudioOnGesture();
       setBuildDrawerOpen(!_buildDrawerOpen);
@@ -2775,32 +3492,121 @@
       if (NS.engine.audio) NS.engine.audio.playUiClick();
     });
     on(_els.btnCloseCustomize, 'click', function () { setCustomizeOpen(false); });
-    on(_els.btnTestDmg, 'click', function () {
-      unlockAudioOnGesture();
-      NS.engine.combat.applySelfTestDamage(0.3);
-    });
+    if (_els.tabCustWeapons) {
+      on(_els.tabCustWeapons, 'click', function () {
+        unlockAudioOnGesture();
+        setCustomizeTab('weapons');
+        if (NS.engine.audio) NS.engine.audio.playUiClick();
+      });
+    }
+    if (_els.tabCustStyle) {
+      on(_els.tabCustStyle, 'click', function () {
+        unlockAudioOnGesture();
+        setCustomizeTab('style');
+        if (NS.engine.audio) NS.engine.audio.playUiClick();
+      });
+    }
+    if (_els.btnDrawerAchSkins) {
+      on(_els.btnDrawerAchSkins, 'click', function () {
+        unlockAudioOnGesture();
+        setCustomizeOpen(false);
+        openMetaModal('ach_skin', 'skins');
+        if (NS.engine.audio) NS.engine.audio.playUiClick();
+      });
+    }
     on(_els.btnFullscreen, 'click', toggleFullscreen);
-    on(_els.btnFpsToggle, 'click', function () {
+    on(_els.btnFpsToggle, 'click', function (e) {
+      e.stopPropagation();
       unlockAudioOnGesture();
-      if (!NS.engine.boot || !NS.engine.boot.toggleTargetFps) return;
-      var nextFps = NS.engine.boot.toggleTargetFps();
-      refreshFpsToggleUI();
+      setDisplayPopoverOpen(!isDisplayPopoverOpen());
       if (NS.engine.audio) NS.engine.audio.playUiClick();
-      showToast(nextFps <= 30 ? '畫面幀率：30 FPS（省電模式｜物理維持 60Hz）' : '畫面幀率：60 FPS（流暢模式）');
     });
-    on(_els.btnMute, 'click', function () {
+    if (_els.displayPopover) {
+      on(_els.displayPopover, 'pointerdown', function (e) { e.stopPropagation(); });
+      on(_els.displayPopover, 'click', function (e) { e.stopPropagation(); });
+    }
+    if (_els.btnGfxHigh) {
+      on(_els.btnGfxHigh, 'click', function () {
+        unlockAudioOnGesture();
+        if (NS.engine.setGraphicsQuality) NS.engine.setGraphicsQuality('high');
+        refreshFpsToggleUI();
+        if (NS.engine.audio) NS.engine.audio.playUiClick();
+      });
+    }
+    if (_els.btnGfxStd) {
+      on(_els.btnGfxStd, 'click', function () {
+        unlockAudioOnGesture();
+        if (NS.engine.setGraphicsQuality) NS.engine.setGraphicsQuality('standard');
+        refreshFpsToggleUI();
+        if (NS.engine.audio) NS.engine.audio.playUiClick();
+      });
+    }
+    if (_els.btnFps60) {
+      on(_els.btnFps60, 'click', function () {
+        unlockAudioOnGesture();
+        if (NS.engine.boot && NS.engine.boot.setTargetFps) NS.engine.boot.setTargetFps(60);
+        refreshFpsToggleUI();
+        if (NS.engine.audio) NS.engine.audio.playUiClick();
+      });
+    }
+    if (_els.btnFps30) {
+      on(_els.btnFps30, 'click', function () {
+        unlockAudioOnGesture();
+        if (NS.engine.boot && NS.engine.boot.setTargetFps) NS.engine.boot.setTargetFps(30);
+        refreshFpsToggleUI();
+        if (NS.engine.audio) NS.engine.audio.playUiClick();
+      });
+    }
+    on(_els.btnMute, 'click', function (e) {
+      e.stopPropagation();
       unlockAudioOnGesture();
-      if (!NS.engine.audio) return;
-      var cur = NS.engine.audio.getState();
-      NS.engine.audio.setMuted(!cur.muted);
-      _els.btnMute.textContent = !cur.muted ? '靜音' : '音效';
+      setAudioPopoverOpen(!isAudioPopoverOpen());
+      if (NS.engine.audio) NS.engine.audio.playUiClick();
     });
+    if (_els.audioPopover) {
+      on(_els.audioPopover, 'pointerdown', function (e) { e.stopPropagation(); });
+      on(_els.audioPopover, 'click', function (e) { e.stopPropagation(); });
+    }
+    if (_els.btnAudioMuteToggle) {
+      on(_els.btnAudioMuteToggle, 'click', function () {
+        unlockAudioOnGesture();
+        if (!NS.engine.audio) return;
+        var cur = NS.engine.audio.getState();
+        NS.engine.audio.setMuted(!cur.muted);
+        refreshAudioPopoverUI();
+      });
+    }
     if (_els.volSlider) {
       on(_els.volSlider, 'input', function (e) {
         unlockAudioOnGesture();
-        if (NS.engine.audio) NS.engine.audio.setMasterVolume(Number(e.target.value) / 100);
+        var pctVal = NS.utils.clamp(Math.round(Number(e.target.value) || 0), 0, 100);
+        if (NS.engine.audio) {
+          NS.engine.audio.setMasterVolume(pctVal / 100);
+          if (pctVal > 0 && NS.engine.audio.getState().muted) {
+            NS.engine.audio.setMuted(false);
+          }
+        }
+        refreshAudioPopoverUI();
       });
     }
+    on(document, 'pointerdown', function (e) {
+      var t = e.target;
+      if (isDisplayPopoverOpen()) {
+        var inDisp = (_els.displayPopover && _els.displayPopover.contains(t)) || (_els.btnFpsToggle && _els.btnFpsToggle.contains(t));
+        if (!inDisp) setDisplayPopoverOpen(false);
+      }
+      if (isAudioPopoverOpen()) {
+        var inAud = (_els.audioPopover && _els.audioPopover.contains(t)) || (_els.btnMute && _els.btnMute.contains(t));
+        if (!inAud) setAudioPopoverOpen(false);
+      }
+    });
+    on(window, 'keydown', function (e) {
+      if (e.key === 'Escape') {
+        if (isDisplayPopoverOpen()) setDisplayPopoverOpen(false);
+        if (isAudioPopoverOpen()) setAudioPopoverOpen(false);
+        if (isCustomizeOpen()) setCustomizeOpen(false);
+      }
+    });
     on(_els.stage1Hint, 'click', function () {
       _els.stage1Hint.classList.remove('is-visible');
       _hintTimer = 0;
@@ -2857,6 +3663,10 @@
           NS.engine.combat.openRoomInteractModal();
         } else {
           handleToggleAiMode();
+        }
+      } else if (e.code === 'Escape' && !e.repeat) {
+        if (NS.state.run && NS.state.run.routeMapOpen && NS.state.run.routeMapMode === 'readonly') {
+          NS.engine.combat.closeRouteMap();
         }
       } else if (e.code === 'Tab') {
         e.preventDefault();
@@ -2936,12 +3746,17 @@
       _els.xpFill.style.width = xpPct.toFixed(1) + '%';
     }
 
-    // Top-left Run Scene/Wave Pill
+    // Top-left Run Layer / Route Map Preview Capsule Button
     if (state.run.active && _els.waveText) {
-      var shortScene = state.run.currentSceneName ? state.run.currentSceneName.slice(0, 4) : '';
-      _els.waveText.textContent = state.mode === 'dungeon'
-        ? ((shortScene ? shortScene + ' ' : '') + state.run.currentWave + '/' + state.run.totalWaves)
-        : (shortScene || (state.run.countedRoomsCleared + '/5~7'));
+      var curLayer = state.run.currentLayer || 1;
+      var totLayers = state.run.totalLayers || 9;
+      var vwHud = (state.renderer && state.renderer.width) || window.innerWidth || 1280;
+      _els.waveText.textContent = vwHud <= 760
+        ? (curLayer + '/' + totLayers)
+        : ('第 ' + curLayer + '/' + totLayers + ' 層');
+    }
+    if (state.run && state.run.active && state.run.routeMapOpen) {
+      updateRouteMapFooterLive(state.run);
     }
 
     // Phase 3B.1 Anti-Misclick 0.8s Lock Countdown & Proximity Room Interaction CTA
@@ -2977,10 +3792,8 @@
         ? '須為 1 近戰＋1 遠程才可出戰'
         : (duoLiveLobby && coopState.role === 'guest' ? '等待房主啟動雙人出戰' : '出發進入地城');
     }
-    if (_els.btnMetaCoop) {
-      var isConn = !!coopState.connected;
-      _els.btnMetaCoop.classList.toggle('is-connected', isConn);
-      _els.btnMetaCoop.textContent = isConn ? ('房間 ' + coopState.roomCode) : '雙人連線';
+    if (!state.run.active) {
+      refreshLobbyStatusUI();
     }
     if (_els.coopStatusBanner) {
       // Phase 3B.3 Strict Slot Isolation + Phase 3B.4 Lobby Duo Comp Conflict / Swap Alert
@@ -3094,12 +3907,56 @@
           if (!edge.onScreen && !partner.spectating) {
             var vwEdge = state.renderer.width || window.innerWidth || 1280;
             var vhEdge = state.renderer.height || window.innerHeight || 720;
-            // Clamp cleanly inside safe corridor (never colliding with 44px top HUD, bottom-center HP bar, or right MOBA pad)
-            var safeX = NS.utils.clamp(edge.x, 78, Math.max(78, vwEdge - 78));
-            var safeY = NS.utils.clamp(edge.y, 64, Math.max(64, vhEdge - 78));
             var distM = Math.max(1, Math.round(NS.utils.dist2D(p.x, p.z, partner.x, partner.z)));
             _els.partnerEdge.classList.add('is-visible');
             _els.partnerEdge.classList.toggle('is-downed', !!partner.downed);
+            if (_els.partnerEdgeText) {
+              _els.partnerEdgeText.textContent = partner.downed
+                ? ('✚ 隊友求救 ' + distM + 'm')
+                : ('隊友 ' + distM + 'm');
+            }
+            // Clamp cleanly inside safe corridor + dynamically avoid top #boss-hud (including #boss-interrupt-wrap) with 10px margin!
+            var indHalfW = Math.max(60, (_els.partnerEdge.offsetWidth || 120) * 0.5);
+            var indHalfH = Math.max(18, (_els.partnerEdge.offsetHeight || 34) * 0.5);
+            var safeX = NS.utils.clamp(edge.x, Math.max(78, indHalfW + 8), Math.max(78, vwEdge - Math.max(78, indHalfW + 8)));
+            var safeY = NS.utils.clamp(edge.y, 64, Math.max(64, vhEdge - 78));
+            var hasBossActive = !!(document.body && document.body.classList.contains('has-boss-hud'));
+            if (!hasBossActive && state.enemies && state.enemies.length) {
+              for (var bchk = 0; bchk < state.enemies.length; bchk++) {
+                if (state.enemies[bchk] && state.enemies[bchk].isBoss && state.enemies[bchk].hp > 0) { hasBossActive = true; break; }
+              }
+            }
+            if (hasBossActive) {
+              var bRect = (_els.bossHud && _els.bossHud.getBoundingClientRect) ? _els.bossHud.getBoundingClientRect() : null;
+              var exLeft, exRight, exTop, exBottom;
+              if (bRect && bRect.width > 0 && bRect.height > 0) {
+                exLeft = bRect.left - 10;
+                exRight = bRect.right + 10;
+                exTop = bRect.top - 10;
+                exBottom = bRect.bottom + 10;
+              } else {
+                var estHalf = Math.min(240, vwEdge * 0.36);
+                var hasInt = !!(document.body && document.body.classList.contains('has-boss-interrupt'));
+                exLeft = vwEdge * 0.5 - estHalf - 10;
+                exRight = vwEdge * 0.5 + estHalf + 10;
+                exTop = 44;
+                exBottom = (hasInt ? 160 : 134) + 10;
+              }
+              var overlapsBoss = (safeX + indHalfW > exLeft) && (safeX - indHalfW < exRight) && (safeY - indHalfH < exBottom) && (safeY + indHalfH > exTop);
+              if (overlapsBoss) {
+                // Slide cleanly beneath #boss-hud (+10px gap) or into left/right safe flank if vertical space is tight
+                var pushedY = exBottom + indHalfH;
+                if (pushedY <= vhEdge - 84) {
+                  safeY = pushedY;
+                } else if (safeX < vwEdge * 0.5 && exLeft - indHalfW >= 68) {
+                  safeX = exLeft - indHalfW;
+                } else if (exRight + indHalfW <= vwEdge - 68) {
+                  safeX = exRight + indHalfW;
+                } else {
+                  safeY = Math.min(vhEdge - 78, pushedY);
+                }
+              }
+            }
             _els.partnerEdge.style.transform = 'translate(' + safeX.toFixed(1) + 'px, ' + safeY.toFixed(1) + 'px) translate(-50%, -50%)';
             if (_els.partnerEdgeArrow) _els.partnerEdgeArrow.style.transform = 'rotate(' + edge.angleDeg.toFixed(1) + 'deg)';
             if (_els.partnerEdgeHp) {
@@ -3107,11 +3964,6 @@
                 ? NS.utils.clamp(((partner.bleedTimer || 0) / Math.max(1, NS.config.DOWNED_BLEED_SEC)) * 100, 0, 100)
                 : pHpPct;
               _els.partnerEdgeHp.style.width = barPct.toFixed(1) + '%';
-            }
-            if (_els.partnerEdgeText) {
-              _els.partnerEdgeText.textContent = partner.downed
-                ? ('✚ 隊友求救 ' + distM + 'm')
-                : ('隊友 ' + distM + 'm');
             }
           } else {
             _els.partnerEdge.classList.remove('is-visible', 'is-downed');
@@ -3188,17 +4040,21 @@
         if (_els.stage1Hint) _els.stage1Hint.classList.remove('is-visible');
         var liveTotemCnt = 0;
         var hasFurnaceCore = false;
+        var hasVoidCrystal = false;
         for (var lti = 0; lti < state.enemies.length; lti++) {
           if (state.enemies[lti].isTotem && state.enemies[lti].hp > 0) {
             liveTotemCnt += 1;
             if (state.enemies[lti].defId === 'furnace_core') hasFurnaceCore = true;
+            if (state.enemies[lti].defId === 'void_crystal') hasVoidCrystal = true;
           }
         }
         _els.bossHud.classList.add('is-visible');
-        var isTwoBarBoss = !!(boss.hasTwoBarPhase2 || boss.defId === 'molten_colossus');
+        var isVoidBoss = (boss.defId === 'void_weaver');
+        var isTwoBarBoss = !!(boss.hasTwoBarPhase2 || boss.defId === 'molten_colossus' || isVoidBoss);
         var isBossP2 = !!(isTwoBarBoss && (boss.phase || 1) >= 2);
         var isBossTrans = !!(isTwoBarBoss && (boss.phaseTransitionTimer || 0) > 0);
         _els.bossHud.classList.toggle('is-phase2', isBossP2);
+        _els.bossHud.classList.toggle('is-void-boss', isVoidBoss);
         _els.bossHud.classList.toggle('is-overheated', !!boss.hammerOverheated);
         if (_els.bossPhasePips) {
           _els.bossPhasePips.classList.toggle('is-visible', isTwoBarBoss);
@@ -3216,12 +4072,17 @@
         if (_els.bossPhaseTag) {
           _els.bossPhaseTag.classList.toggle('is-visible', isTwoBarBoss);
           _els.bossPhaseTag.classList.toggle('is-p2', isBossP2);
-          _els.bossPhaseTag.textContent = isBossP2 ? '階段 II · 熔核覺醒' : '階段 I · 鍛造巨像';
+          _els.bossPhaseTag.textContent = isVoidBoss
+            ? (isBossP2 ? '階段 II · 織命覺醒' : '階段 I · 星界法師')
+            : (isBossP2 ? '階段 II · 熔核覺醒' : '階段 I · 鍛造巨像');
         }
         if (_els.bossOverheatBadge) {
           _els.bossOverheatBadge.classList.toggle('is-visible', !!boss.hammerOverheated);
+          _els.bossOverheatBadge.textContent = isVoidBoss ? '✦ 虛空過載' : '🔥 熔核過熱';
         }
-        var totemTag = liveTotemCnt > 0 ? (hasFurnaceCore ? (' · 🔥爐芯×' + liveTotemCnt) : (' · 🌱圖騰×' + liveTotemCnt)) : '';
+        var totemTag = liveTotemCnt > 0
+          ? (hasVoidCrystal ? (' · ✦水晶×' + liveTotemCnt) : (hasFurnaceCore ? (' · 🔥爐芯×' + liveTotemCnt) : (' · 🌱圖騰×' + liveTotemCnt)))
+          : '';
         _els.bossName.textContent = boss.name + totemTag;
         _els.bossHpVal.textContent = Math.round(boss.hp) + ' / ' + Math.round(boss.maxHp);
         _els.bossHpFill.style.width = ((boss.hp / Math.max(1, boss.maxHp)) * 100).toFixed(1) + '%';
@@ -3233,7 +4094,7 @@
           _els.bossArmorBadge.classList.toggle('is-broken', boss.stunTimer > 0);
           _els.bossArmorBadge.textContent = boss.stunTimer > 0
             ? '⚡ 破防易傷 +50%'
-            : (liveTotemCnt > 0 ? (hasFurnaceCore ? '🛡 爐芯過載' : '🛡 圖騰減傷') : '🛡 韌性護甲 -35%');
+            : (liveTotemCnt > 0 ? (hasVoidCrystal ? '🛡 水晶過載' : (hasFurnaceCore ? '🛡 爐芯過載' : '🛡 圖騰減傷')) : '🛡 韌性護甲 -35%');
         }
 
         var isChann = !!(boss.aiState === 'CHANNELING' && boss.channelTimer > 0);
@@ -3264,18 +4125,18 @@
         }
 
         _els.bossStatus.textContent = isBossTrans
-          ? '🔥 熔核覺醒中（階段轉換無敵）'
+          ? (isVoidBoss ? '✦ 織命覺醒中（階段轉換無敵）' : '🔥 熔核覺醒中（階段轉換無敵）')
           : (isChann
               ? ('⚡ 集中削韌打斷！剩餘 ' + Math.round(boss.interruptPoise) + '/' + Math.round(boss.interruptMaxPoise || 140) + ' 韌性')
               : (boss.stunTimer > 0
                   ? ('破防易傷 ' + boss.stunTimer.toFixed(1) + 's (+50% 爆發)')
                   : (boss.shockVulnTimer > 0
                       ? ('雷電易傷 ' + boss.shockVulnTimer.toFixed(1) + 's')
-                      : ((boss.hammerOverheated ? '🔥 巨錘過熱（命中附帶4s熔核燃燒） · ' : (boss.poiseArmorActive ? '🛡 韌性護甲 ' : '韌性 ')) + Math.round(boss.poise) + '/' + boss.maxPoise))));
+                      : ((boss.hammerOverheated ? (isVoidBoss ? '✦ 虛空過載（三束光輪＋4s虛空侵蝕） · ' : '🔥 巨錘過熱（命中附帶4s熔核燃燒） · ') : (boss.poiseArmorActive ? '🛡 韌性護甲 ' : '韌性 ')) + Math.round(boss.poise) + '/' + boss.maxPoise))));
         _els.bossStatus.classList.toggle('is-stun', isBossTrans || isChann || boss.stunTimer > 0 || boss.shockVulnTimer > 0 || !!boss.hammerOverheated);
       } else {
         if (document.body) document.body.classList.remove('has-boss-interrupt');
-        _els.bossHud.classList.remove('is-visible', 'is-phase2', 'is-overheated');
+        _els.bossHud.classList.remove('is-visible', 'is-phase2', 'is-overheated', 'is-void-boss');
         if (_els.bossPhasePips) _els.bossPhasePips.classList.remove('is-visible');
         if (_els.bossPhaseTag) _els.bossPhaseTag.classList.remove('is-visible');
         if (_els.bossOverheatBadge) _els.bossOverheatBadge.classList.remove('is-visible');
@@ -3333,21 +4194,82 @@
       _toastTimer = Math.max(0, _toastTimer - stepDt);
       if (_toastTimer <= 0 && _els.toast) _els.toast.classList.remove('is-visible');
     }
+    if (_els.stage1Hint && (_els.noncombatBar && _els.noncombatBar.classList.contains('is-visible') || (state.mode && state.mode !== 'dungeon' && state.mode !== 'lobby'))) {
+      _els.stage1Hint.classList.remove('is-visible');
+      _hintTimer = 0;
+    }
     if (_hintTimer > 0) {
       _hintTimer = Math.max(0, _hintTimer - stepDt);
       if (_hintTimer <= 0 && _els.stage1Hint) _els.stage1Hint.classList.remove('is-visible');
     }
   }
 
+  function isDisplayPopoverOpen() {
+    return !!(_els.displayPopover && _els.displayPopover.classList.contains('is-open'));
+  }
+
+  function isAudioPopoverOpen() {
+    return !!(_els.audioPopover && _els.audioPopover.classList.contains('is-open'));
+  }
+
+  function setDisplayPopoverOpen(open) {
+    if (!_els.displayPopover) return;
+    var next = !!open;
+    if (next && isAudioPopoverOpen()) setAudioPopoverOpen(false);
+    _els.displayPopover.classList.toggle('is-open', next);
+    if (_els.btnFpsToggle) {
+      _els.btnFpsToggle.classList.toggle('is-open', next);
+      _els.btnFpsToggle.setAttribute('aria-expanded', next ? 'true' : 'false');
+    }
+    if (next) refreshFpsToggleUI();
+  }
+
+  function setAudioPopoverOpen(open) {
+    if (!_els.audioPopover) return;
+    var next = !!open;
+    if (next && isDisplayPopoverOpen()) setDisplayPopoverOpen(false);
+    _els.audioPopover.classList.toggle('is-open', next);
+    if (_els.btnMute) {
+      _els.btnMute.classList.toggle('is-open', next);
+      _els.btnMute.setAttribute('aria-expanded', next ? 'true' : 'false');
+    }
+    if (next) refreshAudioPopoverUI();
+  }
+
+  function refreshAudioPopoverUI() {
+    var st = (NS.engine.audio && NS.engine.audio.getState) ? NS.engine.audio.getState() : { muted: false, masterVolume: 0.72 };
+    var pct = Math.round(NS.utils.clamp(st.masterVolume || 0, 0, 1) * 100);
+    if (_els.btnMute) {
+      _els.btnMute.textContent = st.muted ? '靜音' : '音效';
+      _els.btnMute.classList.toggle('is-accent', !!st.muted);
+    }
+    if (_els.btnAudioMuteToggle) {
+      _els.btnAudioMuteToggle.textContent = st.muted ? '已靜音' : '音效：開啟';
+      _els.btnAudioMuteToggle.classList.toggle('is-active', !st.muted);
+    }
+    if (_els.audioVolPct) {
+      _els.audioVolPct.textContent = (st.muted ? 0 : pct) + '%';
+    }
+    if (_els.volSlider) {
+      _els.volSlider.value = String(pct);
+      _els.volSlider.style.setProperty('--vol-pct', (st.muted ? 0 : pct) + '%');
+    }
+  }
+
   function refreshFpsToggleUI() {
-    if (!_els.btnFpsToggle) return;
     var fps = (NS.state.perf && NS.state.perf.targetFps) || 60;
+    var quality = (NS.state.perf && NS.state.perf.graphicsQuality) || 'high';
     var isSaver = fps <= 30;
-    _els.btnFpsToggle.textContent = isSaver ? '30FPS' : '60FPS';
-    _els.btnFpsToggle.classList.toggle('is-accent', isSaver);
-    _els.btnFpsToggle.title = isSaver
-      ? '畫面幀率：30 FPS（省電） / 點擊切換 60 FPS 流暢'
-      : '畫面幀率：60 FPS（流暢） / 點擊切換 30 FPS 省電';
+    var isHigh = quality !== 'standard';
+    if (_els.btnFpsToggle) {
+      _els.btnFpsToggle.textContent = (isHigh ? '高' : '標') + '·' + (isSaver ? '30' : '60');
+      _els.btnFpsToggle.classList.toggle('is-accent', isSaver || !isHigh);
+      _els.btnFpsToggle.title = '畫質：' + (isHigh ? '高畫質' : '標準') + ' · 幀率：' + (isSaver ? '30FPS' : '60FPS');
+    }
+    if (_els.btnGfxHigh) _els.btnGfxHigh.classList.toggle('is-active', isHigh);
+    if (_els.btnGfxStd) _els.btnGfxStd.classList.toggle('is-active', !isHigh);
+    if (_els.btnFps60) _els.btnFps60.classList.toggle('is-active', !isSaver);
+    if (_els.btnFps30) _els.btnFps30.classList.toggle('is-active', isSaver);
   }
 
   function updateDebugPanel(info) {
@@ -3375,7 +4297,7 @@
   function showSmokeTestReport(report) {
     if (!_els.smokeOverlay || !_els.smokeBody) return;
     _els.smokeOverlay.classList.add('is-visible');
-    _els.smokeStatus.textContent = report.passed ? 'PHASE 4A.4 SMOKE TEST PASSED' : 'PHASE 4A.4 SMOKE TEST FAILED';
+    _els.smokeStatus.textContent = report.passed ? 'PHASE 5 SMOKE TEST PASSED' : 'PHASE 5 SMOKE TEST FAILED';
     _els.smokeStatus.className = 'dc-smoke-badge ' + (report.passed ? 'is-pass' : 'is-fail');
 
     var wa = report.weaponWorldAlign || {};
@@ -3397,8 +4319,18 @@
     var p4a2 = report.phase4a2Check || {};
     var p4a3 = report.phase4a3Check || {};
     var p4a4 = report.phase4a4Check || {};
+    var p4b = report.phase4bCheck || {};
+    var p4b1 = report.phase4b1Check || {};
+    var p4b2 = report.phase4b2Check || {};
+    var p4b3 = report.phase4b3Check || {};
+    var p4b4 = report.phase4b4Check || {};
+    var p4b5 = report.phase4b5Check || {};
+    var p4b6 = report.phase4b6Check || {};
+    var p4c = report.phase4cCheck || {};
+    var p5 = report.phase5Check || {};
     var cr = report.crossRoomMemDelta || { geometries: 0, textures: 0 };
     var cr2 = (p4a && p4a.cross8RoomsCh2) || { geometries: 0, textures: 0 };
+    var cr3 = (p4b && p4b.cross8RoomsCh3) || { geometries: 0, textures: 0 };
     var lines = [
       'Frames Simulated : ' + report.frames + ' (dt = 1/60s)',
       'Elapsed Real ms  : ' + report.elapsedMs.toFixed(2) + ' ms',
@@ -3509,6 +4441,66 @@
         ', axe=' + (p4a4.bulwarkAxeOk ? ('OK [err=' + (p4a4.axeAngleErrDeg || 0).toFixed(1) + '°,off=' + (p4a4.axeGripOffset || 0).toFixed(2) + 'm]') : 'FAIL') +
         ', ch1LobShad=' + (p4a4.ch1LobbyShadowOk ? 'OK' : 'FAIL') +
         ', dcLob/Ch1=' + (p4a4.lobbyDC || 0) + '/' + (p4a4.maxCh1CombatDC || 0) + '<=220)',
+      'Phase 4B Ch3 Void : ' + (p4b.passed ? 'PASS' : 'FAIL') +
+        ' (glory=' + (p4b.unlockAndGloryOk ? ('OK [ch3=' + (p4b.ch3ClearReward || 0) + ']') : 'FAIL') +
+        ', scenes=' + (p4b.ch3ScenesOk ? ('OK [flr=' + (p4b.distinctFloorTexCount || 0) + ',DC=' + (p4b.maxCh3NormalDC || 0) + '<=220]') : ('FAIL [flr=' + (p4b.distinctFloorTexCount || 0) + ',DC=' + (p4b.maxCh3NormalDC || 0) + ']')) +
+        ', gate=' + (p4b.stargateOk ? 'OK' : 'FAIL') +
+        ', trapsPOnly=' + (p4b.ch3TrapsPlayerOnlyOk ? 'OK' : 'FAIL') +
+        ', mobs=' + (p4b.ch3MobsOk ? ('OK [halb=' + (p4b.halberdAngleErrDeg || 0).toFixed(1) + '°,flip=' + (p4b.arcanistYawFlips || 0) + ']') : 'FAIL') +
+        ', rel4=' + (p4b.ch3RelicsOk ? 'OK' : 'FAIL') +
+        ', weaver=' + (p4b.weaverBossOk ? ('OK [' + (p4b.soloP1Hp || 0) + '->' + (p4b.soloP2Hp || 0) + ',coop=' + (p4b.coopP1Hp || 0) + '->' + (p4b.coopP2Hp || 0) + ',scy=' + (p4b.scytheAngleErrDeg || 0).toFixed(1) + '°,DC=' + (p4b.bossP2DC || 0) + '<=260]') : ('FAIL [DC=' + (p4b.bossP2DC || 0) + ']')) + ')',
+      'Phase 4B.1 Overhl : ' + (p4b1.passed ? 'PASS' : 'FAIL') +
+        ' (octGrates=' + (p4b1.octGrateCount !== undefined ? p4b1.octGrateCount : 99) +
+        ', traps6=' + (p4b1.traps6Ok ? 'OK' : 'FAIL') +
+        ', mobs4=' + (p4b1.mobs4Ok ? ('OK [lance=' + (p4b1.lanceAngleErrDeg || 0).toFixed(1) + '°,sickle=' + (p4b1.sickleAngleErrDeg || 0).toFixed(1) + '°,wings=' + (p4b1.arbiterWingsCount || 0) + ']') : 'FAIL') +
+        ', shipCamp=' + (p4b1.shipAndSanctumOk ? 'OK' : 'FAIL') +
+        ', bhCalmQ=' + (p4b1.gravityVfxOk ? 'OK' : 'FAIL') +
+        ', arrowSafe=' + (p4b1.arrowAvoidBossOk ? 'OK [0-ovlp]' : 'FAIL') + ')',
+      'Phase 4B.2 Polish : ' + (p4b2.passed ? 'PASS' : 'FAIL') +
+        ' (diagIsles=' + (p4b2.diagIslandsOk ? '3-ZigZag' : 'FAIL') +
+        ', turrets=' + (p4b2.turretsRotateOk ? ('OK [dYaw=' + (p4b2.minTurretDelta || 0).toFixed(2) + ']') : 'FAIL') +
+        ', outerCut=' + (p4b2.outerTetherDodgeOk ? ('OK [r>=' + (p4b2.obeliskMinR || 0).toFixed(1) + 'm,len=' + (p4b2.maxTetherLen || 0).toFixed(1) + 'm,iFrame=0dmg]') : 'FAIL') +
+        ', arbP2=' + (p4b2.arbiterP2AnimOk ? ('OK [bld=' + (p4b2.bladeErrDeg || 0).toFixed(1) + '°,xDel=' + (p4b2.maxArmCrossDelta || 0).toFixed(2) + ',wing=' + (p4b2.maxWingSpread || 0).toFixed(2) + 'x]') : 'FAIL') +
+        ', ch3R1DC=' + (p4b2.ch3Room1CombatDC || 0) + '<=220)',
+      'Phase 4B.3 Audit  : ' + (p4b3.passed ? 'PASS' : 'FAIL') +
+        ' (obs1to1=' + (p4b3.allChaptersObsOk ? ('OK [' + (p4b3.totalObsTested || 0) + ' obs,maxPen=' + (p4b3.maxPenetration || 0).toFixed(3) + 'm]') : ('FAIL [maxPen=' + (p4b3.maxPenetration || 0).toFixed(3) + 'm,fail=' + (p4b3.failedObsId || '?') + ']')) +
+        ', dynCore=' + (p4b3.dynamicBossCoreOk ? 'OK' : 'FAIL') +
+        ', steam180=' + (p4b3.ch2SteamAlignOk ? ('OK [dot=' + (p4b3.steamDirDot || 0).toFixed(3) + ',err=' + (p4b3.steamCenterErr || 0).toFixed(3) + 'm]') : 'FAIL') +
+        ', islTop=' + (p4b3.ch3IslandTrapTopOk ? ('OK [y=' + (p4b3.ch3FissureY || 0).toFixed(3) + '>' + (p4b3.ch3IslandTopY || 0).toFixed(3) + ']') : 'FAIL') +
+        ', clearStop=' + (p4b3.trapClearStopOk ? 'OK [0dmg/3ch]' : 'FAIL') +
+        ', mirrorB=' + (p4b3.ch3MirrorStyleBOk ? 'OK' : 'FAIL') +
+        ', hud0Ovlp=' + (p4b3.noncombatHudNoOverlapOk ? 'OK' : 'FAIL') +
+        ', dc24/25=' + (p4b3.ch24CombatDC || 0) + '/' + (p4b3.ch25CombatDC || 0) + '<=230)',
+      'Phase 4B.4 Final  : ' + (p4b4.passed ? 'PASS' : 'FAIL') +
+        ' (fwCore=' + (p4b4.ch25FirewallCoreOk ? 'OK' : 'FAIL') +
+        ', dc25=' + (p4b4.ch25PeakDC || 0) + '<=240' +
+        ', beamOrb=' + (p4b4.ch34BeamOrbitOk ? ('OK [y>=' + (p4b4.minPlanetY || 0).toFixed(1) + 'm,r>=' + (p4b4.minPlanetR || 0).toFixed(1) + 'm]') : 'FAIL') +
+        ', mobs4=' + (p4b4.ch3MobsHalberdCoverOk ? ('OK [p1Halb=' + (p4b4.arbiterP1HalberdErrDeg || 0).toFixed(1) + '°]') : 'FAIL') +
+        ', dc33=' + (p4b4.ch33PeakDC || 0) + '<=220' +
+        ', rings9=' + (p4b4.allRingsTopOk ? 'OK' : 'FAIL') +
+        ', ch1Shop=' + (p4b4.ch1ShopUpgradeOk ? 'OK' : 'FAIL') +
+        ', prox=' + (p4b4.allProximityOk ? ('OK [min=' + (p4b4.minProxVal || 0).toFixed(2) + ']') : 'FAIL') + ')',
+      'Phase 4B.5 Rig    : ' + (p4b5.passed ? 'PASS' : 'FAIL') +
+        ' (hero=' + (p4b5.heroSculptOk ? ('OK [cape=' + (p4b5.capeSwingIdle || 0).toFixed(2) + '->' + (p4b5.capeSwingMove || 0).toFixed(2) + '->' + (p4b5.capeSwingDodge || 0).toFixed(2) + ']') : 'FAIL') +
+        ', ch1=' + (p4b5.ch1OverhaulOk ? ('OK [bow=' + (p4b5.vineBowErrDeg || 0).toFixed(1) + '°,draw=' + (p4b5.vineBowDrawPeak || 0).toFixed(2) + ',tiers=' + (p4b5.treantTiers || 0) + ']') : 'FAIL') +
+        ', ch23=' + (p4b5.ch23PolishOk ? ('OK [tethR=' + (p4b5.tetherCoreR || 0).toFixed(3) + ',dash0=' + (p4b5.tetherDashSafe ? 'OK' : 'FAIL') + ']') : 'FAIL') +
+        ', dcLob/1/2/3/B=' + (p4b5.lobbyDC || 0) + '/' + (p4b5.ch1CombatDC || 0) + '/' + (p4b5.ch2CombatDC || 0) + '/' + (p4b5.ch33CombatDC || 0) + '/' + (p4b5.ch1BossDC || 0) + ')',
+      'Phase 4B.6 Polish : ' + (p4b6.passed ? 'PASS' : 'FAIL') +
+        ' (hood=' + (p4b6.rangedHoodContrastOk ? ('OK [z=' + (p4b6.hoodBrimZ || 0).toFixed(3) + ']') : 'FAIL') +
+        ', weaver=' + (p4b6.weaverRobePlasmaOk ? ('OK [panels=' + (p4b6.robePanelCount || 0) + ',coreR=' + (p4b6.laserCoreRadius || 0).toFixed(3) + ',DC=' + (p4b6.weaverP2DC || 0) + '<=260]') : 'FAIL') +
+        ', gfx=' + (p4b6.mobileGfxSharpOk ? ('OK [aniso=' + (p4b6.highAnisotropy || 0) + ',dprCap=' + (p4b6.mobileDprCap || 0) + ',leak=' + (p4b6.qualityToggleGeoDelta || 0) + '/' + (p4b6.qualityToggleTexDelta || 0) + ']') : 'FAIL') +
+        ', menu=' + (p4b6.displayPopoverOk ? ('OK [' + (p4b6.labelHigh60 || '') + '->' + (p4b6.labelStd30 || '') + ']') : 'FAIL') + ')',
+      'Phase 4C LobbyUI  : ' + (p4c.passed ? 'PASS' : 'FAIL') +
+        ' (collapsed=' + (p4c.collapsedAndBannerOk ? ('OK [CTA=' + (p4c.bannerW || 0) + 'x' + (p4c.bannerH || 0) + 'px]') : 'FAIL') +
+        ', drawer2Tab=' + (p4c.drawerTwoTabsOk ? 'OK [0-ovlp]' : 'FAIL') +
+        ', audioPop=' + (p4c.audioPopoverOk ? 'OK [mutex+LS]' : 'FAIL') +
+        ', dots=' + (p4c.statusDotsOk ? 'OK' : 'FAIL') + ')',
+      'Phase 5 RouteMap  : ' + (p5.passed ? 'PASS' : 'FAIL') +
+        ' (dag120=' + (p5.dag120SeedsOk ? ('OK [120/120,combat=' + (p5.minCombatSeen || 0) + '-' + (p5.maxCombatSeen || 0) + ']') : ('FAIL [' + (p5.dagFailReason || '?') + ']')) +
+        ', portal=' + (p5.portalFlowOk ? 'OK' : 'FAIL') +
+        ', elite=' + (p5.eliteRelicDraftOk ? 'OK' : 'FAIL') +
+        ', ro=' + (p5.readonlyPreviewOk ? 'OK' : 'FAIL') +
+        ', coopVote=' + (p5.coopConsensusOk ? 'OK' : 'FAIL') + ')',
       'Additive & Curve : ' + (report.additiveAndScalingOk ? 'PASS (Additive pool, Ch1-Ch3 continuous, Lv.5-6 XP)' : 'FAIL'),
       '10-Mob & Promo   : ' + (report.swarmSeparationOk && report.lv4PromoOrderOk ? 'PASS' : 'FAIL'),
       'Boss & Summary   : ' + (report.bossDefeated && report.summaryReturned ? ('PASS (PoiseBreaks=' + report.poiseBreaks + ')') : 'FAIL'),
@@ -3518,7 +4510,7 @@
         ' (overlaps=' + (oc.overlapCount || 0) + ', slide=' + (oc.slideMoved || 0).toFixed(2) + 'm, tallBlkP=' + (oc.tallBlocksPlayer ? 'OK' : 'FAIL') + ', tallBlkE=' + (oc.tallBlocksEnemy ? 'OK' : 'FAIL') + ', lowPass=' + (oc.lowAllowsArrow ? 'OK' : 'FAIL') + ', mobSteer=' + (oc.mobSteerMoved || 0).toFixed(2) + 'm, spawnClear=' + (oc.spawnClearOk ? 'OK' : 'FAIL') + ')',
       'FPS 30/60 Toggle : ' + (fc.passed ? 'PASS' : 'FAIL') +
         ' (30FPS: ' + (fc.sim30 || 0) + 'sim/' + (fc.rnd30 || 0) + 'rnd, 60FPS: ' + (fc.sim60 || 0) + 'sim/' + (fc.rnd60 || 0) + 'rnd, fixed 1/60s)',
-      'Memory Delta     : total(geo=' + report.memDelta.geometries + ', tex=' + report.memDelta.textures + ') | cross8Rooms(geo=' + cr.geometries + ', tex=' + cr.textures + ') | cross8RoomsCh2(geo=' + cr2.geometries + ', tex=' + cr2.textures + ')'
+      'Memory Delta     : total(geo=' + report.memDelta.geometries + ', tex=' + report.memDelta.textures + ') | cross8Rooms(geo=' + cr.geometries + ', tex=' + cr.textures + ') | cross8RoomsCh2(geo=' + cr2.geometries + ', tex=' + cr2.textures + ') | cross8RoomsCh3(geo=' + cr3.geometries + ', tex=' + cr3.textures + ')'
     ];
     if (report.errors.length > 0) {
       lines.push('--- Errors ---');
@@ -3555,6 +4547,7 @@
       lvText: document.getElementById('hud-lv-text'),
       goldText: document.getElementById('hud-gold-text'),
       wavePill: document.getElementById('hud-wave-pill'),
+      waveIcon: document.getElementById('hud-wave-icon'),
       waveText: document.getElementById('hud-wave-text'),
       partnerMini: document.getElementById('partner-mini'),
       partnerMiniText: document.getElementById('partner-mini-text'),
@@ -3613,11 +4606,25 @@
       btnAiToggle: document.getElementById('btn-ai-toggle'),
       aiModeLabel: document.getElementById('ai-mode-label'),
       btnStartRun: document.getElementById('btn-start-run'),
+      embarkIconSlot: document.getElementById('embark-icon-slot'),
+      embarkTargetSub: document.getElementById('embark-target-sub'),
       btnRetreat: document.getElementById('btn-retreat'),
       btnCustomize: document.getElementById('btn-customize'),
       btnCloseCustomize: document.getElementById('btn-close-customize'),
-      btnTestDmg: document.getElementById('btn-test-dmg'),
+      tabCustWeapons: document.getElementById('tab-cust-weapons'),
+      tabCustStyle: document.getElementById('tab-cust-style'),
+      paneCustWeapons: document.getElementById('pane-cust-weapons'),
+      paneCustStyle: document.getElementById('pane-cust-style'),
+      btnDrawerAchSkins: document.getElementById('btn-drawer-ach-skins'),
       btnFpsToggle: document.getElementById('btn-fps-toggle'),
+      displayPopover: document.getElementById('display-popover'),
+      audioPopover: document.getElementById('audio-popover'),
+      btnAudioMuteToggle: document.getElementById('btn-audio-mute-toggle'),
+      audioVolPct: document.getElementById('audio-vol-pct'),
+      btnGfxHigh: document.getElementById('btn-gfx-high'),
+      btnGfxStd: document.getElementById('btn-gfx-std'),
+      btnFps60: document.getElementById('btn-fps-60'),
+      btnFps30: document.getElementById('btn-fps-30'),
       btnFullscreen: document.getElementById('btn-fullscreen'),
       btnMute: document.getElementById('btn-mute'),
       volSlider: document.getElementById('vol-slider'),
@@ -3629,7 +4636,8 @@
       genderGroup: document.getElementById('gender-group'),
       hairGroup: document.getElementById('hair-group'),
       outfitGroup: document.getElementById('outfit-group'),
-      weaponGroup: document.getElementById('weapon-group'),
+      weaponMeleeGroup: document.getElementById('weapon-melee-group'),
+      weaponRangedGroup: document.getElementById('weapon-ranged-group'),
       runModal: document.getElementById('run-modal'),
       runModalCard: document.getElementById('run-modal-card'),
       modalTitle: document.getElementById('run-modal-title'),
@@ -3638,11 +4646,36 @@
       runModalLockText: document.getElementById('run-modal-lock-text'),
       modalBody: document.getElementById('run-modal-body'),
       modalFooter: document.getElementById('run-modal-footer'),
+      routeMapModal: document.getElementById('route-map-modal'),
+      routeMapCard: document.getElementById('route-map-card'),
+      routeMapChapterTag: document.getElementById('route-map-chapter-tag'),
+      routeMapTitle: document.getElementById('route-map-title'),
+      routeMapProgress: document.getElementById('route-map-progress'),
+      routeMapModePill: document.getElementById('route-map-mode-pill'),
+      btnRouteCloseX: document.getElementById('btn-route-close-x'),
+      routeMapScroll: document.getElementById('route-map-scroll'),
+      routeMapCanvas: document.getElementById('route-map-canvas'),
+      routeMapBgLayer: document.getElementById('route-map-bg-layer'),
+      routeMapEdgesLayer: document.getElementById('route-map-edges-layer'),
+      routeMapLayersAxis: document.getElementById('route-map-layers-axis'),
+      routeMapNodesLayer: document.getElementById('route-map-nodes-layer'),
+      routeMapFooter: document.getElementById('route-map-footer'),
+      routePreviewBadge: document.getElementById('route-preview-badge'),
+      routePreviewName: document.getElementById('route-preview-name'),
+      routePreviewTier: document.getElementById('route-preview-tier'),
+      routePreviewReward: document.getElementById('route-preview-reward'),
+      routeMapStatus: document.getElementById('route-map-status'),
+      btnRouteAction: document.getElementById('btn-route-action'),
       lobbyMetaBar: document.getElementById('lobby-meta-bar'),
+      lobbyVerTag: document.getElementById('lobby-ver-tag'),
       btnMetaTalent: document.getElementById('btn-meta-talent'),
+      dotMetaTalent: document.getElementById('dot-meta-talent'),
       btnMetaAch: document.getElementById('btn-meta-ach'),
       btnMetaCoop: document.getElementById('btn-meta-coop'),
+      dotMetaCoop: document.getElementById('dot-meta-coop'),
+      badgeMetaCoop: document.getElementById('badge-meta-coop'),
       btnMetaCloud: document.getElementById('btn-meta-cloud'),
+      dotMetaCloud: document.getElementById('dot-meta-cloud'),
       coopStatusBanner: document.getElementById('coop-status-banner'),
       levelupBanner: document.getElementById('levelup-banner'),
       btnRoomInteract: document.getElementById('btn-room-interact'),
@@ -3687,6 +4720,8 @@
     buildDebugPanelUI();
     bindInputs();
     refreshFpsToggleUI();
+    refreshAudioPopoverUI();
+    refreshLobbyStatusUI();
     onModeChanged(NS.state.mode);
 
     if (NS.engine.net && NS.engine.net.setOnUiUpdate) {
@@ -3724,11 +4759,23 @@
     isDraftLocked: isDraftLocked,
     advanceDraftLockForTest: advanceDraftLockForTest,
     setCustomizeOpen: setCustomizeOpen,
+    isCustomizeOpen: isCustomizeOpen,
+    setCustomizeTab: setCustomizeTab,
+    getCustomizeTab: getCustomizeTab,
     setBuildDrawerOpen: setBuildDrawerOpen,
     openMetaModal: openMetaModal,
     closeMetaModal: closeMetaModal,
     hideRunModal: hideRunModal,
+    hideRouteMapModal: hideRouteMapModal,
+    onRouteMapStateChanged: onRouteMapStateChanged,
     refreshCustomizeSelection: refreshCustomizeSelection,
+    refreshFpsToggleUI: refreshFpsToggleUI,
+    setDisplayPopoverOpen: setDisplayPopoverOpen,
+    isDisplayPopoverOpen: isDisplayPopoverOpen,
+    setAudioPopoverOpen: setAudioPopoverOpen,
+    isAudioPopoverOpen: isAudioPopoverOpen,
+    refreshAudioPopoverUI: refreshAudioPopoverUI,
+    refreshLobbyStatusUI: refreshLobbyStatusUI,
     updateDebugPanel: updateDebugPanel,
     showSmokeTestReport: showSmokeTestReport,
     showLayoutAuditReport: showLayoutAuditReport,

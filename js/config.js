@@ -3,7 +3,7 @@
 
   var NS = window.__DUOCRYPT__ = window.__DUOCRYPT__ || {};
 
-  NS.VERSION = '0.4.4';
+  NS.VERSION = '0.5.0';
 
   // Strict local-only dev guard: public domains (e.g. Vercel) ALWAYS lock out ?debug=1 & scene jump tools!
   function detectLocalDev() {
@@ -66,9 +66,13 @@
     ARENA_RADIUS: 11.2,
     DUNGEON_ARENA_RADIUS: 12.6,
     MAX_PIXEL_RATIO: 2,
-    MOBILE_MAX_PIXEL_RATIO: 1.5,
+    MOBILE_MAX_PIXEL_RATIO: 2,
+    STD_MAX_PIXEL_RATIO: 1.25,
     MAX_ROOM_POINT_LIGHTS: 3,
     FPS_STORAGE_KEY: 'duocrypt_fps_mode_v1',
+    QUALITY_STORAGE_KEY: 'duocrypt_gfx_quality_v1',
+    AUDIO_STORAGE_KEY: 'duocrypt_audio_pref_v1',
+    DEFAULT_GRAPHICS_QUALITY: 'high',
     THREE_CDN_URL: 'https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js',
     THREE_FALLBACK_URL: 'vendor/three.min.js',
 
@@ -270,13 +274,21 @@
       difficulty: 1,
       chapterId: 'ch1_mist',
       chapterIndex: 0,
+      matchSeed: 1337,
+      routeThemeKey: 'mist_parchment',
+      routeMapHash: '',
+      currentLayer: 1,
+      totalLayers: 9,
       mapNodes: [],
       currentNodeId: null,
+      visitedNodeIds: [],
       currentSceneVariant: 'lobby_campfire',
       currentSceneName: '契印營火營地',
       clearedNodeIds: [],
       countedRoomsCleared: 0,
       totalCountedTarget: 5,
+      elitesCleared: 0,
+      currentRoomIsElite: false,
       sharedXp: 0,
       sharedLevel: 1,
       nextLevelXp: NS.config.XP_BASE_LEVEL,
@@ -284,7 +296,14 @@
       classChangeDone: false,
       pendingUpgradeDrafts: 0,
       pendingStageDraft: false,
+      pendingEliteRelicDraft: false,
       pendingRelicDrop: null,
+      routeMapOpen: false,
+      routeMapMode: 'select',
+      routeVotes: { P1: null, P2: null },
+      routeConsensusTimer: 0,
+      routeConsensusNodeId: null,
+      routeSelectedNodeId: null,
       activeDraft: null,
       rewardQueueTotal: 0,
       rewardQueueIndex: 0,
@@ -405,6 +424,10 @@
     },
     perf: {
       targetFps: 60,
+      graphicsQuality: 'high',
+      anisotropy: 1,
+      maxAnisotropy: 1,
+      shadowMapSize: 1024,
       isMobileDevice: false,
       pixelRatio: 1,
       renderedFrames: 0,
@@ -414,6 +437,7 @@
       enabled: NS.config.flags.debug,
       fps: 60,
       targetFps: 60,
+      graphicsQuality: 'high',
       frameMs: 16.67,
       drawCalls: 0,
       showColliders: false,

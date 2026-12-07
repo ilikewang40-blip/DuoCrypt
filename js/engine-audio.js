@@ -20,6 +20,39 @@
   var _bgmVol = 0.45;
   var _unlocked = false;
 
+  function loadSavedAudioPrefs() {
+    try {
+      var key = (NS.config && NS.config.AUDIO_STORAGE_KEY) || 'duocrypt_audio_pref_v1';
+      var raw = window.localStorage ? window.localStorage.getItem(key) : null;
+      if (!raw) return;
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.muted === 'boolean') _muted = parsed.muted;
+        if (Number.isFinite(Number(parsed.masterVolume))) {
+          _masterVol = NS.utils.clamp(Number(parsed.masterVolume), 0, 1);
+        }
+      }
+    } catch (_e) {}
+  }
+
+  function saveAudioPrefs() {
+    try {
+      var key = (NS.config && NS.config.AUDIO_STORAGE_KEY) || 'duocrypt_audio_pref_v1';
+      if (window.localStorage) {
+        window.localStorage.setItem(key, JSON.stringify({
+          muted: _muted,
+          masterVolume: Number(_masterVol.toFixed(3))
+        }));
+      }
+    } catch (_e) {}
+    if (NS.state && NS.state.meta && NS.state.meta.settings) {
+      NS.state.meta.settings.muted = _muted;
+      NS.state.meta.settings.volume = Math.round(_masterVol * 100);
+    }
+  }
+
+  loadSavedAudioPrefs();
+
   function ensureContext() {
     if (_ctx) return _ctx;
     var AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -268,11 +301,13 @@
   function setMuted(muted) {
     _muted = !!muted;
     applyGains();
+    saveAudioPrefs();
   }
 
   function setMasterVolume(v) {
     _masterVol = NS.utils.clamp(Number(v) || 0, 0, 1);
     applyGains();
+    saveAudioPrefs();
   }
 
   function setSfxVolume(v) {
@@ -349,6 +384,15 @@
     playNoise(0.50, 820, 1.1, 0.24, 0.48);
   }
 
+  function playArbiterChime() {
+    // Sacred resonant bell chime + crystalline violet harmonic chord for Astral Arbiter six-wing Phase 2!
+    playTone(523.25, 1046.5, 0.42, 'sine', 0.20, 0);
+    playTone(659.25, 1318.5, 0.46, 'triangle', 0.16, 0.06);
+    playTone(783.99, 1567.98, 0.56, 'sine', 0.18, 0.12);
+    playTone(1046.5, 2093.0, 0.62, 'sine', 0.12, 0.20);
+    playNoise(0.28, 1200, 1.4, 0.14, 0.04);
+  }
+
   function dispose() {
     stopBgm(0);
     if (_ctx && typeof _ctx.close === 'function') {
@@ -384,6 +428,7 @@
     playOverseerPhase2: playOverseerPhase2,
     playHammerQuake: playHammerQuake,
     playBossPhase2Roar: playBossPhase2Roar,
+    playArbiterChime: playArbiterChime,
     playLevelUp: playLevelUp,
     playPortalOpen: playPortalOpen,
     playReviveComplete: playReviveComplete,

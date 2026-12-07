@@ -823,6 +823,16 @@
         }
       } else {
         coop.peerDisconnectedSec = Math.max(0.01, coop.peerDisconnectedSec);
+        // Phase 5: If peer leaves while Route Map voting is open, immediately degrade to Solo departure (zero soft-lock!)
+        if (NS.state.run.routeMapOpen && NS.state.run.routeMapMode === 'select') {
+          coop.peerPresent = false;
+          coop.peerAiTakeover = true;
+          ensureActorSlotsAndModes();
+          if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInRouteMap) {
+            NS.engine.combat.onCoopPeerDisconnectedInRouteMap();
+          }
+          notifyUiChanged();
+        }
       }
     }
   }
@@ -1064,6 +1074,33 @@
       return;
     }
 
+    // Phase 5: Branching Route Map Reliable Layer-3 Events (Open / Vote / Commit)
+    if (msg.type === 'ROUTE_MAP_OPEN') {
+      if (combat && combat.openRouteMap && NS.state.run && NS.state.run.active) {
+        if (!NS.state.run.routeMapOpen || NS.state.run.routeMapMode !== 'select') {
+          combat.openRouteMap('select', { fromNetwork: true });
+        }
+      }
+      notifyUiChanged();
+      return;
+    }
+
+    if (msg.type === 'ROUTE_MAP_VOTE') {
+      if (combat && combat.voteRouteNode && msg.nodeId && NS.state.run && NS.state.run.active) {
+        var voterSlot = (msg.voterSlot === 'P1' || msg.voterSlot === 'P2') ? msg.voterSlot : getRemoteSlot();
+        combat.voteRouteNode(msg.nodeId, { slot: voterSlot, fromNetwork: true, silent: true });
+      }
+      return;
+    }
+
+    if (msg.type === 'ROUTE_MAP_COMMIT') {
+      if (combat && combat.applyRouteMapCommit && msg.targetNodeId) {
+        combat.applyRouteMapCommit(msg);
+      }
+      ensureActorSlotsAndModes();
+      return;
+    }
+
     if (msg.type === 'REVIVE_EVENT') {
       var targetSlot = msg.targetSlot || (msg.targetIsHost ? 'P1' : 'P2');
       var target = (targetSlot === getLocalSlot()) ? NS.state.player : NS.state.partner;
@@ -1205,9 +1242,6 @@
       } else if (!rf.player && rf.partner) {
         coop.statusBanner = '隊友「' + (coop.peerHandle || '隊友') + '」已準備完成，等待您確認';
         coop.statusTone = 'is-ready';
-      } else if (NS.state.mode === 'map' && isGuest()) {
-        coop.statusBanner = '等待房主選擇下一關節點…';
-        coop.statusTone = 'is-wait';
       } else {
         coop.statusBanner = '';
         coop.statusTone = '';
@@ -1512,6 +1546,9 @@
       NS.engine.combat.syncPartnerRoleWithPlayer();
     }
     if (toastReason && NS.engine.ui) NS.engine.ui.showToast(toastReason);
+    if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInRouteMap) {
+      NS.engine.combat.onCoopPeerDisconnectedInRouteMap();
+    }
     notifyUiChanged();
   }
 
@@ -1637,6 +1674,32 @@
     });
   }
 
+  function broadcastRouteMapOpen(currentNodeId, layer) {
+    if (!NS.state.coop || !NS.state.coop.connected) return;
+    sendReliable('ROUTE_MAP_OPEN', {
+      currentNodeId: currentNodeId || (NS.state.run && NS.state.run.currentNodeId) || 'n_start',
+      layer: layer || (NS.state.run && NS.state.run.currentLayer) || 1
+    });
+  }
+
+  function sendRouteMapVote(nodeId, voterSlot) {
+    if (!NS.state.coop || !NS.state.coop.connected || !nodeId) return;
+    sendReliable('ROUTE_MAP_VOTE', {
+      nodeId: nodeId,
+      voterSlot: voterSlot || getLocalSlot()
+    });
+  }
+
+  function broadcastRouteMapCommit(targetNodeId, layer, sceneId) {
+    if (!NS.state.coop || !NS.state.coop.connected || !isHost() || !targetNodeId) return;
+    sendReliable('ROUTE_MAP_COMMIT', {
+      targetNodeId: targetNodeId,
+      layer: layer || 1,
+      sceneId: sceneId || '',
+      prngStep: NS.state.prngStep || 0
+    });
+  }
+
   function broadcastHitResult(payload) {
     if (!NS.state.coop || !NS.state.coop.connected || !isHost()) return;
     sendRaw(Object.assign({ type: 'HIT_RESULT', from: _selfClientId }, payload));
@@ -1690,7 +1753,8 @@
       a.name || '無名旅人',
       q(a.bleedTimer || 0),
       q(a.reviveProgress || 0),
-      q(a.moltenBurnTimer || 0)
+      q(a.moltenBurnTimer || 0),
+      q(a.voidErosionTimer || 0)
     ];
   }
 
@@ -1747,7 +1811,12 @@
         Math.round(e.interruptMaxPoise || 0),
         e.phase || 1,
         e.hammerOverheated ? 1 : 0,
-        q(e.phaseTransitionTimer || 0)
+        q(e.phaseTransitionTimer || 0),
+        e.laserActive || 0,
+        q(e.laserAngle || 0),
+        e.laserCount || 2,
+        e.gravityActive ? 1 : 0,
+        e.aiState || 'CHASE'
       ]);
     }
     var tgs = [];
@@ -1856,6 +1925,7 @@
     snap.chapterId = NS.state.run.chapterId || 'ch1_mist';
     snap.difficulty = NS.state.run.difficulty || 1;
     snap.clearedNodeIds = (NS.state.run.clearedNodeIds || []).slice();
+    snap.visitedNodeIds = (NS.state.run.visitedNodeIds || []).slice();
     snap.hostProfile = buildLocalProfile();
     sendReliable('FULL_SYNC', snap);
   }
@@ -1885,6 +1955,9 @@
       ensureActorSlotsAndModes();
       sendReliable('HOST_MIGRATE', { newHostId: _selfClientId, hostSlot: coop.localSlot, prngStep: NS.state.prngStep || 0 });
       if (NS.engine.ui) NS.engine.ui.showToast('房主逾 15 秒未歸：您已接管房主，P1 交由 AI');
+    }
+    if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInRouteMap) {
+      NS.engine.combat.onCoopPeerDisconnectedInRouteMap();
     }
     notifyUiChanged();
   }
@@ -2233,6 +2306,9 @@
     respondSwapRole: respondSwapRole,
     notifyUiChanged: notifyUiChanged,
     broadcastStageEnter: broadcastStageEnter,
+    broadcastRouteMapOpen: broadcastRouteMapOpen,
+    sendRouteMapVote: sendRouteMapVote,
+    broadcastRouteMapCommit: broadcastRouteMapCommit,
     broadcastHitResult: broadcastHitResult,
     broadcastKillEvent: broadcastKillEvent,
     broadcastEnemyTelegraph: broadcastEnemyTelegraph,

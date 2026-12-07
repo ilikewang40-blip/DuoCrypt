@@ -408,6 +408,47 @@
       desc: '閃避後 2.5s 移速 +18%、攻速 +12%；熔岩噴口與熔池傷害 -35%',
       mods: { postDodgeHasteSec: 2.5, postDodgeMovePct: 0.18, postDodgeAtkSpdPct: 0.12, lavaHazardDrPct: 0.35 }
     },
+    // Phase 4B: 4 件第三章虛空主題遺物（第三章商店／菁英／Boss 權重加成）
+    astral_hourglass: {
+      id: 'astral_hourglass',
+      name: '星界沙漏',
+      rarity: 'epic',
+      chapterTheme: 'ch3_void',
+      price: 112,
+      salvageGold: 54,
+      desc: '成功閃避觸發星界殘影，Q／E 冷卻立減 1.5s，且下次命中附加 3.0s 易傷',
+      mods: { dodgeSkillCdrSec: 1.5, dodgeNextVulnSec: 3.0 }
+    },
+    void_refract_cloak: {
+      id: 'void_refract_cloak',
+      name: '虛空折光斗篷',
+      rarity: 'rare',
+      chapterTheme: 'ch3_void',
+      price: 88,
+      salvageGold: 42,
+      desc: '每 10s 自動凝結星界護盾，抵減單次受擊 35% 傷害並震退周圍 3.2m 敵人',
+      mods: { voidShieldIntervalSec: 10.0, voidShieldDrPct: 0.35, voidShieldKnockbackR: 3.2 }
+    },
+    weaver_rift_prism: {
+      id: 'weaver_rift_prism',
+      name: '織命裂隙稜鏡',
+      rarity: 'rare',
+      chapterTheme: 'ch3_void',
+      price: 90,
+      salvageGold: 44,
+      desc: '命中破防或異常狀態敵人時折射虛空星芒彈射附近敵人，冷卻 0.6s',
+      mods: { prismBounceCd: 0.6, prismBounceDmgPct: 0.55, prismBounceRange: 7.2 }
+    },
+    starcore_ring: {
+      id: 'starcore_ring',
+      name: '星核收斂指環',
+      rarity: 'common',
+      chapterTheme: 'ch3_void',
+      price: 66,
+      salvageGold: 32,
+      desc: '全攻擊削韌效率 +18%，每次擊破敵人韌性回復 6% 最大生命',
+      mods: { poisePct: 0.18, healOnPoiseBreakPct: 0.06 }
+    },
     boss_mist_heart: {
       id: 'boss_mist_heart',
       name: '古樹靈核',
@@ -550,6 +591,50 @@
     }
   ];
 
+  var CH3_RANDOM_EVENTS = [
+    {
+      id: 'fate_astrolabe',
+      title: '命運星盤古碑',
+      desc: '三軸黃金星盤在黑曜高台上緩慢轉動，紫金符文映照著終焉聖殿的星命軌跡。',
+      choices: [
+        {
+          id: 'void_sacrifice_relic',
+          label: '星命獻祭：獻出 20% 生命換取史詩遺物',
+          hint: '立即獲得 1 件虛空主題遺物＋45 金幣；無伏擊',
+          hpCostPct: 0.20,
+          rewardRelic: true,
+          preferChapterTheme: 'ch3_void',
+          goldDelta: 45,
+          xpBonus: 85,
+          ambushChance: 0
+        },
+        {
+          id: 'void_refract_blessing',
+          label: '折射星能：凝聚星界全屬性祝福',
+          hint: '獲得 1 次額外升級卡＋75 金幣＋回復 25% 生命；50% 機率伏擊',
+          hpCostPct: 0,
+          healPct: 0.25,
+          extraUpgradeDraft: 1,
+          goldDelta: 75,
+          xpBonus: 80,
+          ambushChance: 0.50
+        },
+        {
+          id: 'void_trial_ambush',
+          label: '虛空試煉：主動迎戰星殿伏擊戰',
+          hint: '必定觸發高報酬伏擊戰，獲 130 金幣＋虛空遺物＋補滿藥水',
+          hpCostPct: 0,
+          rewardRelic: true,
+          preferChapterTheme: 'ch3_void',
+          goldDelta: 130,
+          potionAdd: 2,
+          xpBonus: 110,
+          ambushChance: 1.0
+        }
+      ]
+    }
+  ];
+
   var CHAPTER_RARITY_WEIGHTS = [
     { rare: 72, epic: 24, legendary: 4 },
     { rare: 36, epic: 50, legendary: 14 },
@@ -633,7 +718,7 @@
     var o = opts || {};
     var exclude = o.excludeIds || [];
     var rBoost = Math.max(0, Number(o.rarityBoostPct) || 0);
-    var themeChapter = o.chapterId || (o.chapterIdx === 1 ? 'ch2_forge' : '');
+    var themeChapter = o.chapterId || (o.chapterIdx === 2 ? 'ch3_void' : (o.chapterIdx === 1 ? 'ch2_forge' : ''));
     var pool = [];
     var keys = Object.keys(RELICS);
     for (var i = 0; i < keys.length; i++) {
@@ -657,22 +742,50 @@
     return NS.utils.prngPick(pool);
   }
 
+  function rollRelicChoices(ownedRelics, count, opts) {
+    var o = opts || {};
+    var want = Math.max(1, count || 3);
+    var used = (ownedRelics || []).slice();
+    var out = [];
+    for (var i = 0; i < want; i++) {
+      var pick = rollRelic({
+        excludeIds: used,
+        allowBoss: !!o.allowBoss,
+        rarityBoostPct: o.rarityBoostPct || 0,
+        chapterIdx: o.chapterIdx,
+        chapterId: o.chapterId
+      });
+      if (!pick) break;
+      used.push(pick.id);
+      out.push({
+        id: pick.id,
+        name: pick.name,
+        rarity: pick.rarity || 'rare',
+        desc: pick.desc,
+        mods: pick.mods
+      });
+    }
+    return out;
+  }
+
   function rollShopStock(chapterIdx, weaponId, ownedRelics, ownedStageCards, opts) {
     var o = opts || {};
     var disc = NS.utils.clamp(Number(o.discountPct) || 0, 0, 0.35);
     var rBoost = Math.max(0, Number(o.rarityBoostPct) || 0);
-    var themeCh = o.chapterId || (chapterIdx === 1 ? 'ch2_forge' : '');
+    var themeCh = o.chapterId || (chapterIdx === 2 ? 'ch3_void' : (chapterIdx === 1 ? 'ch2_forge' : ''));
     function applyDisc(basePrice) {
       return Math.max(15, Math.round(basePrice * (1 - disc)));
     }
     var stock = [];
     var usedRelicIds = (ownedRelics || []).slice();
-    // Chapter 2 shop guarantees at least 1 unowned Molten Forge relic when available
-    if (themeCh === 'ch2_forge') {
-      var ch2Keys = ['obsidian_hearth', 'forged_counter_bracer', 'ember_whetstone', 'molten_striders'];
-      var availCh2 = ch2Keys.filter(function (k) { return usedRelicIds.indexOf(k) === -1 && RELICS[k]; });
-      if (availCh2.length > 0) {
-        var featuredId = NS.utils.prngPick(availCh2);
+    // Chapter 2 & Chapter 3 shops guarantee at least 1 unowned chapter-themed relic when available
+    if (themeCh === 'ch2_forge' || themeCh === 'ch3_void') {
+      var chKeys = themeCh === 'ch3_void'
+        ? ['astral_hourglass', 'void_refract_cloak', 'weaver_rift_prism', 'starcore_ring']
+        : ['obsidian_hearth', 'forged_counter_bracer', 'ember_whetstone', 'molten_striders'];
+      var availCh = chKeys.filter(function (k) { return usedRelicIds.indexOf(k) === -1 && RELICS[k]; });
+      if (availCh.length > 0) {
+        var featuredId = NS.utils.prngPick(availCh);
         var fRelic = RELICS[featuredId];
         if (fRelic) {
           usedRelicIds.push(fRelic.id);
@@ -722,7 +835,7 @@
     stock.push({
       type: 'service_heal',
       id: 'shop_heal_potion',
-      name: themeCh === 'ch2_forge' ? '淬火修補（回血 50% ＋ 滿藥水）' : '秘泉修補（回血 50% ＋ 滿藥水）',
+      name: themeCh === 'ch3_void' ? '星輝修補 · 回血 50% 與滿藥水' : (themeCh === 'ch2_forge' ? '淬火修補 · 回血 50% 與滿藥水' : '秘泉修補 · 回血 50% 與滿藥水'),
       rarity: 'common',
       desc: '立即回復 50% 最大生命並將藥水充能補滿',
       price: applyDisc(45),
@@ -733,6 +846,10 @@
   }
 
   function rollRandomEvent(chapterId) {
+    if (chapterId === 'ch3_void' && CH3_RANDOM_EVENTS.length > 0) {
+      var ev3 = NS.utils.prngPick(CH3_RANDOM_EVENTS);
+      return ev3 || CH3_RANDOM_EVENTS[0];
+    }
     if (chapterId === 'ch2_forge' && CH2_RANDOM_EVENTS.length > 0) {
       var ev2 = NS.utils.prngPick(CH2_RANDOM_EVENTS);
       return ev2 || CH2_RANDOM_EVENTS[0];
@@ -746,12 +863,15 @@
     stageCards: STAGE_CARDS,
     relics: RELICS,
     ch2RelicIds: ['obsidian_hearth', 'forged_counter_bracer', 'ember_whetstone', 'molten_striders'],
+    ch3RelicIds: ['astral_hourglass', 'void_refract_cloak', 'weaver_rift_prism', 'starcore_ring'],
     events: RANDOM_EVENTS,
     ch2Events: CH2_RANDOM_EVENTS,
+    ch3Events: CH3_RANDOM_EVENTS,
     getRerollGoldCost: getRerollGoldCost,
     rollUpgradeChoices: rollUpgradeChoices,
     rollStageChoices: rollStageChoices,
     rollRelic: rollRelic,
+    rollRelicChoices: rollRelicChoices,
     rollShopStock: rollShopStock,
     rollRandomEvent: rollRandomEvent
   };

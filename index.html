@@ -9,7 +9,7 @@
   <title>地城雙契 DuoCrypt</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f141e'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%23f5c542' stroke-width='4'/%3E%3Cpath d='M32 14 L43 39 L32 33 L21 39 Z' fill='%23ff6b1a'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/style.css?v=0.4.4">
+  <link rel="stylesheet" href="css/style.css?v=0.5.0">
   <script>
     (function () {
       'use strict';
@@ -178,31 +178,77 @@
           <span id="partner-hp-text">220 / 220</span>
         </div>
       </div>
-      <div id="hud-wave-pill" class="dc-wave-pill">
-        <span id="hud-wave-text">苔石前庭 1/3</span>
-      </div>
+      <button type="button" id="hud-wave-pill" class="dc-wave-pill" aria-label="檢視分支路線圖" title="檢視分支路線圖">
+        <span id="hud-wave-icon" class="dc-wave-ico" aria-hidden="true"></span>
+        <span id="hud-wave-text">第 1/9 層</span>
+      </button>
     </div>
 
     <div class="dc-top-actions">
-      <button type="button" id="btn-start-run" class="dc-top-btn is-launch">出戰</button>
       <button type="button" id="btn-retreat" class="dc-top-btn is-danger dc-hidden">撤退</button>
-      <button type="button" id="btn-customize" class="dc-top-btn is-accent">外觀</button>
-      <button type="button" id="btn-test-dmg" class="dc-top-btn" title="扣除 30% HP 以測試藥水">-30%</button>
-      <button type="button" id="btn-fps-toggle" class="dc-top-btn" title="畫面幀率：60 FPS（流暢） / 點擊切換 30 FPS 省電">60FPS</button>
-      <button type="button" id="btn-mute" class="dc-top-btn">音效</button>
+      <button type="button" id="btn-customize" class="dc-top-btn is-slate-accent" aria-expanded="false" aria-controls="customize-drawer">配裝</button>
+      <button type="button" id="btn-fps-toggle" class="dc-top-btn" aria-haspopup="true" aria-expanded="false" aria-controls="display-popover" title="畫質與幀率設定">高·60</button>
+      <button type="button" id="btn-mute" class="dc-top-btn" aria-haspopup="true" aria-expanded="false" aria-controls="audio-popover" title="音效與音量設定">音效</button>
       <button type="button" id="btn-fullscreen" class="dc-top-btn">全螢幕</button>
     </div>
   </header>
 
+  <div id="display-popover" class="dc-display-popover" role="dialog" aria-label="畫質與幀率設定">
+    <div class="dc-disp-row">
+      <span class="dc-disp-label">畫質</span>
+      <div class="dc-disp-opts">
+        <button type="button" id="btn-gfx-high" class="dc-disp-opt is-active">高畫質</button>
+        <button type="button" id="btn-gfx-std" class="dc-disp-opt">標準</button>
+      </div>
+    </div>
+    <div class="dc-disp-row">
+      <span class="dc-disp-label">幀率</span>
+      <div class="dc-disp-opts">
+        <button type="button" id="btn-fps-60" class="dc-disp-opt is-active">60FPS</button>
+        <button type="button" id="btn-fps-30" class="dc-disp-opt">30FPS</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="audio-popover" class="dc-audio-popover" role="dialog" aria-label="音效與音量設定">
+    <div class="dc-audio-row">
+      <button type="button" id="btn-audio-mute-toggle" class="dc-disp-opt is-active">音效：開啟</button>
+      <span id="audio-vol-pct" class="dc-audio-pct">72%</span>
+    </div>
+    <div class="dc-audio-slider-wrap">
+      <input id="vol-slider" class="dc-gold-slider" type="range" min="0" max="100" value="72" aria-label="主音量">
+    </div>
+  </div>
+
+  <button type="button" id="btn-start-run" class="dc-embark-banner" aria-label="出戰">
+    <span id="embark-icon-slot" class="dc-embark-icon" aria-hidden="true"></span>
+    <span class="dc-embark-copy">
+      <span class="dc-embark-title">出戰</span>
+      <span id="embark-target-sub" class="dc-embark-sub">第 I 章 · 難度 I</span>
+    </span>
+  </button>
+
   <div id="stage1-hint">點按連段 · 長按 0.25s 蓄力破韌 · Space 閃避 · F 切換 AI · Tab 配裝</div>
 
   <nav id="lobby-meta-bar" aria-label="大廳局外成長、雙人連線與存檔入口">
-    <button type="button" id="btn-meta-talent" class="dc-lobby-btn is-talent">天賦</button>
-    <button type="button" id="btn-meta-ach" class="dc-lobby-btn is-ach">成就外觀</button>
-    <button type="button" id="btn-meta-coop" class="dc-lobby-btn is-coop">雙人連線</button>
-    <button type="button" id="btn-meta-cloud" class="dc-lobby-btn is-cloud">雲端存檔</button>
-    <span id="lobby-ver-tag" class="dc-ver-tag">v0.4.4</span>
+    <button type="button" id="btn-meta-talent" class="dc-lobby-btn is-talent">
+      <span>天賦</span>
+      <span id="dot-meta-talent" class="dc-status-dot is-gold" aria-hidden="true"></span>
+    </button>
+    <button type="button" id="btn-meta-ach" class="dc-lobby-btn is-ach">
+      <span>成就外觀</span>
+    </button>
+    <button type="button" id="btn-meta-coop" class="dc-lobby-btn is-coop">
+      <span>雙人連線</span>
+      <span id="dot-meta-coop" class="dc-status-dot is-emerald" aria-hidden="true"></span>
+      <span id="badge-meta-coop" class="dc-coop-count-pill"></span>
+    </button>
+    <button type="button" id="btn-meta-cloud" class="dc-lobby-btn is-cloud">
+      <span>雲端存檔</span>
+      <span id="dot-meta-cloud" class="dc-status-dot is-cyan" aria-hidden="true"></span>
+    </button>
   </nav>
+  <span id="lobby-ver-tag" class="dc-ver-tag">v0.5.0</span>
 
   <div id="coop-status-banner" role="status" aria-live="polite"></div>
   <div id="levelup-banner" role="status" aria-live="polite"></div>
@@ -284,27 +330,32 @@
     <div id="build-body"></div>
   </aside>
 
-  <aside id="customize-drawer" aria-label="大廳外觀與武器切換">
+  <aside id="customize-drawer" aria-label="大廳配裝整備">
     <div class="dc-drawer-head">
-      <h2>營火大廳 · 角色與 6 大武器</h2>
-      <button type="button" id="btn-close-customize" class="dc-top-btn">關閉</button>
+      <h2>配裝整備</h2>
+      <button type="button" id="btn-close-customize" class="dc-drawer-close" aria-label="收合配裝">✕</button>
     </div>
 
-    <div class="dc-section-label">角色底模</div>
-    <div id="gender-group" class="dc-row-wrap"></div>
+    <div class="dc-cust-tabs" role="tablist" aria-label="配裝分頁">
+      <button type="button" id="tab-cust-weapons" class="dc-cust-tab is-active" role="tab" aria-selected="true" aria-controls="pane-cust-weapons">武器</button>
+      <button type="button" id="tab-cust-style" class="dc-cust-tab" role="tab" aria-selected="false" aria-controls="pane-cust-style">造型</button>
+    </div>
 
-    <div class="dc-section-label">髮色</div>
-    <div id="hair-group" class="dc-row-wrap"></div>
+    <div id="pane-cust-weapons" class="dc-cust-pane is-active" role="tabpanel">
+      <div class="dc-section-label">近戰</div>
+      <div id="weapon-melee-group" class="dc-weapon-grid-3"></div>
+      <div class="dc-section-label">遠程</div>
+      <div id="weapon-ranged-group" class="dc-weapon-grid-3"></div>
+    </div>
 
-    <div class="dc-section-label">服裝主色</div>
-    <div id="outfit-group" class="dc-row-wrap"></div>
-
-    <div class="dc-section-label">6 大武器分支（大廳試招；難度 I 出戰以初始武器開局）</div>
-    <div id="weapon-group" class="dc-weapon-grid"></div>
-
-    <div class="dc-vol-row">
-      <label for="vol-slider">主音量</label>
-      <input id="vol-slider" type="range" min="0" max="100" value="72">
+    <div id="pane-cust-style" class="dc-cust-pane" role="tabpanel">
+      <div class="dc-section-label">角色底模</div>
+      <div id="gender-group" class="dc-gender-seg"></div>
+      <div class="dc-section-label">髮色</div>
+      <div id="hair-group" class="dc-bead-row"></div>
+      <div class="dc-section-label">服裝主色</div>
+      <div id="outfit-group" class="dc-bead-row"></div>
+      <button type="button" id="btn-drawer-ach-skins" class="dc-drawer-ach-btn">成就外觀</button>
     </div>
   </aside>
 
@@ -320,6 +371,42 @@
       </div>
       <div id="run-modal-body"></div>
       <div id="run-modal-footer" class="dc-modal-footer"></div>
+    </div>
+  </div>
+
+  <div id="route-map-modal" role="dialog" aria-modal="true" aria-label="分支路線圖">
+    <div id="route-map-card" class="dc-route-card">
+      <div class="dc-route-head">
+        <div class="dc-route-head-left">
+          <span id="route-map-chapter-tag" class="dc-route-chapter-tag">第一章</span>
+          <h2 id="route-map-title">迷霧遺跡 · 探險路線圖</h2>
+        </div>
+        <div class="dc-route-head-right">
+          <span id="route-map-progress" class="dc-route-progress">第 1/9 層</span>
+          <span id="route-map-mode-pill" class="dc-route-mode-pill">選擇路線</span>
+          <button type="button" id="btn-route-close-x" class="dc-route-close-x" aria-label="關閉路線圖預覽">✕</button>
+        </div>
+      </div>
+      <div id="route-map-scroll" class="dc-route-scroll" aria-label="橫向探險路線圖畫布">
+        <div id="route-map-canvas" class="dc-route-canvas">
+          <div id="route-map-bg-layer" class="dc-route-bg-layer" aria-hidden="true"></div>
+          <div id="route-map-edges-layer" class="dc-route-edges-layer" aria-hidden="true"></div>
+          <div id="route-map-layers-axis" class="dc-route-layers-axis" aria-hidden="true"></div>
+          <div id="route-map-nodes-layer" class="dc-route-nodes-layer"></div>
+        </div>
+      </div>
+      <div id="route-map-footer" class="dc-route-footer">
+        <div class="dc-route-preview">
+          <span id="route-preview-badge" class="dc-route-type-badge">戰鬥</span>
+          <strong id="route-preview-name" class="dc-route-preview-name">苔石前庭</strong>
+          <span id="route-preview-tier" class="dc-route-preview-meta">標準強度</span>
+          <span id="route-preview-reward" class="dc-route-preview-reward">通關技能卡</span>
+        </div>
+        <div class="dc-route-actions">
+          <span id="route-map-status" class="dc-route-status"></span>
+          <button type="button" id="btn-route-action" class="dc-route-cta">啟程</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -356,7 +443,7 @@
       <button type="button" id="debug-gold-btn">+200G/遺物</button>
       <button type="button" id="debug-selfdmg-btn">扣血 30%</button>
       <button type="button" id="debug-reset-btn">回大廳</button>
-      <select id="debug-jump-select" aria-label="跳轉第一章與第二章場景變體">
+      <select id="debug-jump-select" aria-label="跳轉第一至第三章場景變體">
         <option value="ch1_moss_courtyard">Ch1-1 苔石前庭</option>
         <option value="ch1_shadow_path">Ch1-2 幽林古道</option>
         <option value="ch1_spirit_altar">Ch1-3 巨石靈火祭壇</option>
@@ -373,6 +460,15 @@
         <option value="ch2_ember_camp">Ch2-7 淬火冷泉站</option>
         <option value="ch2_forge_event">Ch2-8 鍛造秘碑</option>
         <option value="ch2_boss_arena">Ch2-9 熔核鍛造大殿</option>
+        <option value="ch3_star_vestibule">Ch3-1 星紋前廳</option>
+        <option value="ch3_rift_bridge">Ch3-2 裂隙斷橋</option>
+        <option value="ch3_obelisk_court">Ch3-3 方尖碑庭</option>
+        <option value="ch3_astral_orrery">Ch3-4 星象儀廳</option>
+        <option value="ch3_void_spire">Ch3-5 虛空尖塔台</option>
+        <option value="ch3_astral_merchant">Ch3-6 星界浮空商車</option>
+        <option value="ch3_starlight_sanctum">Ch3-7 星輝冥想聖壇</option>
+        <option value="ch3_fate_astrolabe">Ch3-8 命運星盤古碑</option>
+        <option value="ch3_boss_sanctum">Ch3-9 虛空織命聖殿</option>
       </select>
       <button type="button" id="debug-jump-btn">跳轉房間</button>
     </div>
@@ -401,22 +497,22 @@
   <!-- Three.js r149 UMD (CDN primary; capture-phase listener falls back to vendor/three.min.js) -->
   <script id="three-cdn-script" src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
   <!-- Local-Pinned Official Supabase JS v2 UMD (zero external CDN, zero unsafe-eval) -->
-  <script src="vendor/supabase.min.js?v=0.4.4"></script>
-  <!-- DuoCrypt Zero-Build Ordered Scripts (Spec Section 2 Contract v0.4.3) -->
-  <script src="js/config.js?v=0.4.4"></script>
-  <script src="js/prng-utils.js?v=0.4.4"></script>
-  <script src="js/data-weapons.js?v=0.4.4"></script>
-  <script src="js/data-cards.js?v=0.4.4"></script>
-  <script src="js/data-chapters.js?v=0.4.4"></script>
-  <script src="js/data-meta.js?v=0.4.4"></script>
-  <script src="js/engine-save.js?v=0.4.4"></script>
-  <script src="js/engine-rig.js?v=0.4.4"></script>
-  <script src="js/engine-audio.js?v=0.4.4"></script>
-  <script src="js/engine-net.js?v=0.4.4"></script>
-  <script src="js/engine-combat.js?v=0.4.4"></script>
-  <script src="js/engine-ai.js?v=0.4.4"></script>
-  <script src="js/engine-camera.js?v=0.4.4"></script>
-  <script src="js/engine-ui.js?v=0.4.4"></script>
-  <script src="js/engine-boot.js?v=0.4.4"></script>
+  <script src="vendor/supabase.min.js?v=0.5.0"></script>
+  <!-- DuoCrypt Zero-Build Ordered Scripts (Spec Section 2 Contract v0.5.0) -->
+  <script src="js/config.js?v=0.5.0"></script>
+  <script src="js/prng-utils.js?v=0.5.0"></script>
+  <script src="js/data-weapons.js?v=0.5.0"></script>
+  <script src="js/data-cards.js?v=0.5.0"></script>
+  <script src="js/data-chapters.js?v=0.5.0"></script>
+  <script src="js/data-meta.js?v=0.5.0"></script>
+  <script src="js/engine-save.js?v=0.5.0"></script>
+  <script src="js/engine-rig.js?v=0.5.0"></script>
+  <script src="js/engine-audio.js?v=0.5.0"></script>
+  <script src="js/engine-net.js?v=0.5.0"></script>
+  <script src="js/engine-combat.js?v=0.5.0"></script>
+  <script src="js/engine-ai.js?v=0.5.0"></script>
+  <script src="js/engine-camera.js?v=0.5.0"></script>
+  <script src="js/engine-ui.js?v=0.5.0"></script>
+  <script src="js/engine-boot.js?v=0.5.0"></script>
 </body>
 </html>

@@ -142,7 +142,16 @@
       cbDodgeRestoreSec: 0,
       mbVortexLv: 0,
       mbVortexNovaDmg: 0,
-      mbStormLv: 0
+      mbStormLv: 0,
+      // Phase 4B Void Sanctum Relic mods
+      dodgeSkillCdrSec: 0,
+      dodgeNextVulnSec: 0,
+      voidShieldIntervalSec: 0,
+      voidShieldDrPct: 0,
+      voidShieldKnockbackR: 0,
+      prismBounceCd: 0,
+      prismBounceDmgPct: 0,
+      prismBounceRange: 0
     };
   }
 
@@ -350,6 +359,13 @@
       lightningBuffTimer: 0,
       postDodgeCritBuff: false,
       postDodgeShadowTimer: 0,
+      dodgeNextVulnBuff: 0,
+      voidShieldCd: 0,
+      voidCloakReady: false,
+      prismBounceCdTimer: 0,
+      voidErosionTimer: 0,
+      voidErosionTickAccum: 0,
+      voidErosionVfxAccum: 0,
       downed: false,
       bleedTimer: 0,
       reviveProgress: 0,
@@ -529,7 +545,117 @@
 
   // ==================== 1:1 SOLID OBSTACLE PHYSICS, OPTION A COVER & TANGENT STEERING ====================
 
-  function resolveCircleAgainstObstacles(x, z, radius) {
+  // Phase 4B.3 Canonical 1:1 Obstacle Normalizer (eliminates shape:'circle'/kind:'box'/r/hx schema mismatches forever!)
+  function normalizeObstacles(list) {
+    var src = Array.isArray(list) ? list : [];
+    var out = [];
+    for (var i = 0; i < src.length; i++) {
+      var o = src[i];
+      if (!o) continue;
+      var sh = o.shape || o.kind;
+      if (sh === 'circle') sh = 'cylinder';
+      o.shape = sh;
+      o.cover = o.cover || o.heightClass || 'tall';
+      if (o.shape === 'cylinder') {
+        o.radius = (o.radius !== undefined) ? o.radius : (o.r !== undefined ? o.r : 0.85);
+        o.cx = o.cx !== undefined ? o.cx : (o.x || 0);
+        o.cz = o.cz !== undefined ? o.cz : (o.z || 0);
+        if (o.maxY === undefined) o.maxY = o.topY || (o.cover === 'tall' ? 3.2 : 0.85);
+        out.push(o);
+      } else if (o.shape === 'box') {
+        o.cx = o.cx !== undefined ? o.cx : (o.x || 0);
+        o.cz = o.cz !== undefined ? o.cz : (o.z || 0);
+        var hx = o.halfX !== undefined ? o.halfX : (o.hx !== undefined ? o.hx : ((o.maxX !== undefined && o.minX !== undefined) ? (o.maxX - o.minX) * 0.5 : 0.7));
+        var hz = o.halfZ !== undefined ? o.halfZ : (o.hz !== undefined ? o.hz : ((o.maxZ !== undefined && o.minZ !== undefined) ? (o.maxZ - o.minZ) * 0.5 : 0.7));
+        if (o.minX === undefined || o.maxX === undefined || o.minZ === undefined || o.maxZ === undefined) {
+          var rotY = o.rotY || 0;
+          var cR = Math.abs(Math.cos(rotY)), sR = Math.abs(Math.sin(rotY));
+          var effHx = cR * hx + sR * hz;
+          var effHz = sR * hx + cR * hz;
+          o.minX = o.cx - effHx;
+          o.maxX = o.cx + effHx;
+          o.minZ = o.cz - effHz;
+          o.maxZ = o.cz + effHz;
+          o.halfX = effHx;
+          o.halfZ = effHz;
+        } else {
+          o.halfX = (o.maxX - o.minX) * 0.5;
+          o.halfZ = (o.maxZ - o.minZ) * 0.5;
+        }
+        if (o.minY === undefined) o.minY = 0;
+        if (o.maxY === undefined) o.maxY = o.topY || (o.cover === 'tall' ? 3.2 : 1.0);
+        out.push(o);
+      }
+    }
+    return out;
+  }
+
+  // Phase 4B.3 Dynamic Boss Mechanism Colliders (furnace_core / void_crystal): solid 1:1 while alive, flat & walkable the instant destroyed (Host & Guest 100% synced!)
+  function syncDynamicTotemObstacles(pushOverlappingActors) {
+    var obstacles = NS.state.obstacles || [];
+    var liveTotems = {};
+    var pedActive = [false, false];
+    var enemies = NS.state.enemies || [];
+    for (var i = 0; i < enemies.length; i++) {
+      var en = enemies[i];
+      if (!en || en.hp <= 0) continue;
+      if (en.defId === 'furnace_core' || en.defId === 'void_crystal') {
+        liveTotems[en.id] = en;
+        if (en.x < 0) pedActive[0] = true;
+        else pedActive[1] = true;
+      }
+    }
+    var changed = false;
+    var existingById = {};
+    for (var oi = obstacles.length - 1; oi >= 0; oi--) {
+      var obs = obstacles[oi];
+      if (obs && obs.isDynamicTotem) {
+        var liveEn = liveTotems[obs.enemyId];
+        if (!liveEn) {
+          obstacles.splice(oi, 1);
+          changed = true;
+        } else {
+          obs.cx = liveEn.x;
+          obs.cz = liveEn.z;
+          existingById[obs.enemyId] = obs;
+        }
+      }
+    }
+    var liveKeys = Object.keys(liveTotems);
+    for (var li = 0; li < liveKeys.length; li++) {
+      var tid = liveKeys[li];
+      if (!existingById[tid]) {
+        var ten = liveTotems[tid];
+        obstacles.push({
+          id: 'dyn_totem_' + ten.id,
+          shape: 'cylinder',
+          cover: 'tall',
+          cx: ten.x,
+          cz: ten.z,
+          radius: 1.24,
+          minY: 0,
+          maxY: 3.15,
+          isDynamicTotem: true,
+          enemyId: ten.id
+        });
+        changed = true;
+      }
+    }
+    if (_env && _env.setCorePedestalActive) {
+      _env.setCorePedestalActive(0, pedActive[0]);
+      _env.setCorePedestalActive(1, pedActive[1]);
+    }
+    if (changed) {
+      if (pushOverlappingActors) {
+        if (NS.state.player) clampActorToArena(NS.state.player, true);
+        if (NS.state.partner) clampActorToArena(NS.state.partner, true);
+      }
+      if (NS.state.debug && NS.state.debug.showColliders) rebuildColliderHelpers();
+    }
+    return changed;
+  }
+
+  function resolveCircleAgainstObstacles(x, z, radius, ignoreEnemyId) {
     var obstacles = NS.state.obstacles || [];
     var r = radius || 0.55;
     var maxArenaR = currentArenaRadius() - r;
@@ -537,6 +663,7 @@
     for (var pass = 0; pass < 3; pass++) {
       for (var i = 0; i < obstacles.length; i++) {
         var obs = obstacles[i];
+        if (ignoreEnemyId && obs.enemyId === ignoreEnemyId) continue;
         if (obs.shape === 'cylinder') {
           var cdx = x - obs.cx;
           var cdz = z - obs.cz;
@@ -714,6 +841,13 @@
     return segmentHitsObstacleList(x1, z1, x2, z2, pad !== undefined ? pad : 0.08, true);
   }
 
+  function raycastTallObstacleDist(ox, oz, dx, dz, maxLen) {
+    var len = maxLen || 13.4;
+    var hit = segmentHitsTallObstacle(ox, oz, ox + dx * len, oz + dz * len, 0.06);
+    if (!hit) return len;
+    return Math.max(0.6, hit.t * len);
+  }
+
   function hasLineOfSight(x1, z1, x2, z2) {
     return !segmentHitsObstacleList(x1, z1, x2, z2, 0.05, true);
   }
@@ -821,7 +955,10 @@
     for (var i = 0; i < slots.length; i++) {
       var s = slots[i];
       var tType = s.trapType || 'fissure_vent';
-      var shape = s.shape || ((tType === 'steam_jet' || tType === 'radial_channel') ? 'rect' : 'circle');
+      var isRectTrap = (tType === 'steam_jet' || tType === 'radial_channel' || tType === 'astral_beam' || tType === 'void_radial_channel' || tType === 'ch3_void_fissure' || tType === 'ch3_obelisk_tether');
+      var isSweepTrap = (tType === 'ch3_orrery_sweep');
+      var isRingTrap = (tType === 'ch3_spire_ripple');
+      var shape = s.shape || (isRingTrap ? 'ring' : (isSweepTrap ? 'sweep' : (isRectTrap ? 'rect' : 'circle')));
       var vis = NS.engine.rig.createLavaVentVisual(THREE, _roomTracker, s.x, s.z, s.r || 2.15, s);
       _scene.add(vis.group);
       var hasGrp = (s.syncGroup !== undefined);
@@ -829,25 +966,47 @@
         ? (s.syncGroup === 0 ? 1.8 : 5.2)
         : (2.4 + i * 1.35 + NS.utils.prng() * 1.1);
       var cdDur = hasGrp ? 4.4 : (4.8 + (i % 2) * 1.1);
+      var defLen = (tType === 'steam_jet') ? 9.6 : ((tType === 'astral_beam') ? 10.2 : (isSweepTrap ? 10.6 : ((tType === 'radial_channel' || tType === 'void_radial_channel') ? 8.4 : 0)));
+      var defWid = (tType === 'steam_jet') ? 2.2 : ((tType === 'astral_beam') ? 1.85 : (tType === 'ch3_obelisk_tether' ? 1.15 : (isSweepTrap ? 1.35 : ((tType === 'radial_channel' || tType === 'void_radial_channel') ? 1.85 : 0))));
+      var isVoidTrap = (
+        tType === 'void_rift_vent' || tType === 'void_surge' || tType === 'astral_pulse' || tType === 'astral_beam' || tType === 'void_radial_channel' ||
+        tType === 'ch3_constellation_strike' || tType === 'ch3_void_fissure' || tType === 'ch3_obelisk_tether' ||
+        tType === 'ch3_orrery_sweep' || tType === 'ch3_spire_ripple' || tType === 'ch3_sanctum_sigil'
+      );
+      var warnSec = isSweepTrap ? 1.5 : ((tType === 'steam_jet') ? 1.7 : ((tType === 'astral_beam') ? 1.85 : 2.0));
+      var eruptSec = isSweepTrap ? 2.6 : (isRingTrap ? 2.2 : ((tType === 'steam_jet' || tType === 'astral_beam' || tType === 'ch3_obelisk_tether') ? 1.45 : 1.2));
       NS.state.lavaVents.push({
         id: 'lv_' + i,
         trapType: tType,
+        isVoidTrap: isVoidTrap,
         shape: shape,
         x: s.x,
         z: s.z,
         radius: s.r || 2.15,
-        length: s.length || (tType === 'steam_jet' ? 9.6 : (tType === 'radial_channel' ? 8.4 : 0)),
-        width: s.width || (tType === 'steam_jet' ? 2.2 : (tType === 'radial_channel' ? 1.85 : 0)),
+        length: s.length || defLen,
+        width: s.width || defWid,
         facing: s.facing || 0,
+        sweepDelta: s.sweepDelta || 1.25,
+        innerR: s.innerR || 2.65,
+        outerR: s.outerR || 11.2,
+        bandHalfW: s.bandHalfW || 0.78,
+        tetherNodes: s.tetherNodes || null,
+        obeliskIndices: s.obeliskIndices || null,
+        towerIndex: s.towerIndex,
+        towerX: s.towerX,
+        towerZ: s.towerZ,
+        dynamicAimPlayer: !!s.dynamicAimPlayer,
+        turretIndex: s.turretIndex,
+        sigilSlots: s.sigilSlots || null,
         syncGroup: s.syncGroup,
         phase: 'idle', // 'idle' | 'warn' | 'erupt'
         timer: initCd,
         phaseDur: initCd,
-        warnDur: tType === 'steam_jet' ? 1.7 : 2.0,
-        eruptDur: tType === 'steam_jet' ? 1.5 : 1.2,
+        warnDur: warnSec,
+        eruptDur: eruptSec,
         cooldownDur: cdDur,
         tickAccum: 0,
-        dmgPerTick: tType === 'steam_jet' ? 20 : 22,
+        dmgPerTick: (tType === 'steam_jet' || isSweepTrap) ? 20 : 22,
         visual: vis
       });
     }
@@ -855,6 +1014,21 @@
 
   function isActorInsideCh2Trap(v, ac) {
     if (!v || !ac) return false;
+    var prog = 1 - NS.utils.clamp((v.timer || 0) / Math.max(0.05, v.phaseDur || 1), 0, 1);
+    if (v.shape === 'ring') {
+      var curR = (v.innerR || 2.65) + prog * ((v.outerR || 11.2) - (v.innerR || 2.65));
+      var dRing = NS.utils.dist2D(ac.x, ac.z, v.x, v.z);
+      return Math.abs(dRing - curR) <= (v.bandHalfW || 0.78) + (ac.radius || 0.5) * 0.5;
+    }
+    if (v.shape === 'sweep') {
+      var curAng = (v.facing || 0) + prog * (v.sweepDelta || 1.25);
+      var sDir = NS.utils.yawToDir(curAng);
+      var srx = ac.x - v.x;
+      var srz = ac.z - v.z;
+      var sAlong = srx * sDir.x + srz * sDir.z;
+      var sPerp = Math.abs(srx * (-sDir.z) + srz * sDir.x);
+      return sAlong >= 1.1 && sAlong <= (v.length || 10.6) + (ac.radius || 0.5) && sPerp <= (v.width || 1.35) * 0.5 + (ac.radius || 0.5) * 0.65;
+    }
     if (v.shape === 'rect') {
       var vDir = NS.utils.yawToDir(v.facing || 0);
       var rx = ac.x - v.x;
@@ -1006,16 +1180,62 @@
     return shellRec;
   }
 
+  // Phase 4B.3 Immediate Full-Chapter Trap Shutdown on Room Clear / Portal Open (zero post-clear damage on Host & Guest!)
+  function shutdownRoomTraps() {
+    var vents = NS.state.lavaVents || [];
+    for (var i = 0; i < vents.length; i++) {
+      var v = vents[i];
+      if (!v) continue;
+      v.disabled = true;
+      v.phase = 'idle';
+      v.timer = 999;
+      v.tickAccum = 0;
+      if (v.visual && v.visual.setPhase) v.visual.setPhase('idle', 0);
+    }
+    if (_env && _env.setTrapTurretAim && _env.getTrapTurretStates) {
+      var ts = _env.getTrapTurretStates();
+      for (var ti = 0; ti < ts.length; ti++) {
+        _env.setTrapTurretAim(ti, ts[ti].curYaw || 0, 0, 0);
+      }
+    }
+    // Clear all active enemy telegraphs immediately on room clear
+    var tgs = NS.state.telegraphs || [];
+    for (var tgi = tgs.length - 1; tgi >= 0; tgi--) {
+      if (tgs[tgi] && tgs[tgi].mesh && _roomTracker) _roomTracker.release(tgs[tgi].mesh);
+      tgs.splice(tgi, 1);
+    }
+    // Remove temporary lava/rift pools and disarm static Ch1 toxic hazard pools so cleared rooms are 100% safe!
+    var hzs = NS.state.hazards || [];
+    for (var hi = hzs.length - 1; hi >= 0; hi--) {
+      var hz = hzs[hi];
+      if (!hz) continue;
+      if (hz.ttl !== undefined || hz.isLavaHazard) {
+        if (hz.mesh && _roomTracker) _roomTracker.release(hz.mesh);
+        hzs.splice(hi, 1);
+      } else {
+        hz.disabled = true;
+        hz.dps = 0;
+        hz.slowFactor = 1.0;
+      }
+    }
+    return true;
+  }
+
   function stepLavaVents(dt) {
     var vents = NS.state.lavaVents || [];
     if (!vents.length) return;
+    if (NS.state.run && (NS.state.run.portalOpen || NS.state.run.roomCleared || NS.state.run.bossCleared)) {
+      shutdownRoomTraps();
+      return;
+    }
     var net = NS.engine.net;
     var isAuth = !net || !net.isCoopActive() || net.isHost();
 
-    // Count active furnace_core units to accelerate Ch2 Boss arena lava vents!
+    // Count active furnace_core / void_crystal units to accelerate Boss arena floor traps!
     var liveCores = 0;
     for (var ei = 0; ei < NS.state.enemies.length; ei++) {
-      if (NS.state.enemies[ei].defId === 'furnace_core' && NS.state.enemies[ei].hp > 0) liveCores += 1;
+      var eC = NS.state.enemies[ei];
+      if ((eC.defId === 'furnace_core' || eC.defId === 'void_crystal') && eC.hp > 0) liveCores += 1;
     }
     var cdSpeedMult = 1.0 + liveCores * 0.45;
 
@@ -1026,6 +1246,44 @@
         if (v.phase === 'idle') {
           v.timer -= dt * cdSpeedMult;
           if (v.timer <= 0) {
+            // Dynamic Host-authoritative re-targeting for Ch3-1 Rotating Pulse Towers, Ch3-3 Outer Obelisk Full-Arena Tethers, Ch3-4 Orrery Sweeps & Ch3-9 Sanctum Sigils!
+            if (v.trapType === 'ch3_constellation_strike' && v.towerIndex !== undefined && v.dynamicAimPlayer) {
+              var aimCandidates = [NS.state.player, NS.state.partner].filter(function (a) { return a && !a.downed && !a.spectating; });
+              if (aimCandidates.length > 0) {
+                var aimTgt = aimCandidates[(i + Math.floor(NS.utils.prng() * aimCandidates.length)) % aimCandidates.length];
+                v.x = clampToArenaCoord(aimTgt.x + (NS.utils.prng() - 0.5) * 1.4);
+                v.z = clampToArenaCoord(aimTgt.z + (NS.utils.prng() - 0.5) * 1.4);
+                v.facing = NS.utils.dirToYaw(v.x - v.towerX, v.z - v.towerZ);
+                if (v.visual) {
+                  v.visual.group.position.set(v.x, 0, v.z);
+                  if (v.visual.syncTowerBeam) v.visual.syncTowerBeam();
+                }
+              }
+            } else if (v.trapType === 'ch3_obelisk_tether' && v.tetherNodes && v.tetherNodes.length >= 4) {
+              var nLen = v.tetherNodes.length;
+              var idxA = Math.floor(NS.utils.prng() * nLen) % nLen;
+              // Always pick cross-arena non-adjacent obelisk pair (span >= 14.5m cutting across entire battlefield!)
+              var stepB = 2 + (Math.floor(NS.utils.prng() * Math.max(1, nLen - 3)));
+              var idxB = (idxA + stepB) % nLen;
+              var ptA = v.tetherNodes[idxA], ptB = v.tetherNodes[idxB];
+              var dtx = ptB[0] - ptA[0], dtz = ptB[1] - ptA[1];
+              v.x = ptA[0]; v.z = ptA[1];
+              v.length = Math.sqrt(dtx * dtx + dtz * dtz);
+              v.facing = NS.utils.dirToYaw(dtx, dtz);
+              v.obeliskIndices = [idxA, idxB];
+              if (v.visual) {
+                v.visual.group.position.set(v.x, 0, v.z);
+                v.visual.group.rotation.y = v.facing;
+                if (v.visual.setLength) v.visual.setLength(v.length);
+              }
+            } else if (v.trapType === 'ch3_sanctum_sigil' && v.sigilSlots && v.sigilSlots.length > 0) {
+              var pickS = v.sigilSlots[Math.floor(NS.utils.prng() * v.sigilSlots.length) % v.sigilSlots.length];
+              v.x = pickS[0]; v.z = pickS[1];
+              if (v.visual) v.visual.group.position.set(v.x, 0, v.z);
+            } else if (v.trapType === 'ch3_orrery_sweep') {
+              v.facing = (v.facing + 0.85) % (Math.PI * 2);
+              if (v.visual) v.visual.group.rotation.y = v.facing;
+            }
             v.phase = 'warn';
             v.phaseDur = v.warnDur || 2.0;
             v.timer = v.phaseDur;
@@ -1041,11 +1299,11 @@
             v.phaseDur = v.eruptDur || 1.2;
             v.timer = v.phaseDur;
             v.tickAccum = 0.45; // Immediate damage check upon eruption!
-            if (v.trapType === 'steam_jet') {
+            if (v.trapType === 'steam_jet' || v.trapType === 'astral_beam') {
               if (NS.engine.audio && NS.engine.audio.playSteamJet) NS.engine.audio.playSteamJet(false);
             } else {
               if (v.shape !== 'rect') {
-                spawnVfxMesh('ring', { x: v.x, z: v.z, color: 0xff6b1a, targetRadius: v.radius * 1.12, life: 0.36 });
+                spawnVfxMesh('ring', { x: v.x, z: v.z, color: v.isVoidTrap ? 0xc084fc : 0xff6b1a, targetRadius: v.radius * 1.12, life: 0.36 });
               }
               if (NS.engine.audio) NS.engine.audio.playWarning();
             }
@@ -1056,13 +1314,25 @@
           v.tickAccum += dt;
           if (v.tickAccum >= 0.45) {
             v.tickAccum = 0;
-            // STRICTLY PLAYER-ONLY DAMAGE: ALL Ch2 traps (fissures, surges, anvil shocks, linear steam jets, radial channels) NEVER damage enemies or Boss!
+            // STRICTLY PLAYER-ONLY DAMAGE: ALL Ch2/Ch3 traps NEVER damage enemies or Boss!
+            // Phase 4B.2 Option A: Ch3-3 Obelisk Tether allows Space Dodge i-frame (invulnTimer > 0 / DODGE) to phase through unscathed w/ starlight feedback!
             var party = [NS.state.player, NS.state.partner];
             for (var pi = 0; pi < party.length; pi++) {
               var ac = party[pi];
               if (!ac || ac.downed || ac.spectating) continue;
               if (isActorInsideCh2Trap(v, ac)) {
-                applyDamageToActor(ac, v.dmgPerTick || 22, { isLavaHazard: true });
+                if (v.trapType === 'ch3_obelisk_tether' && (ac.invulnTimer > 0 || ac.actionState === 'DODGE')) {
+                  ac.lastTetherPhaseThrough = true;
+                  var nowMs = Date.now();
+                  if (!ac._tetherPhaseFxAt || (nowMs - ac._tetherPhaseFxAt) > 650) {
+                    ac._tetherPhaseFxAt = nowMs;
+                    spawnVfxMesh('ring', { x: ac.x, z: ac.z, color: 0xfde047, targetRadius: 1.45, life: 0.24 });
+                    if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: ac.x, y: 2.2, z: ac.z }, '✦ 閃避穿線', 'info');
+                  }
+                } else {
+                  var dmgT = v.trapType === 'ch3_obelisk_tether' ? 28 : (v.dmgPerTick || 22);
+                  applyDamageToActor(ac, dmgT, { isLavaHazard: true });
+                }
               }
             }
           }
@@ -1077,9 +1347,40 @@
         v.timer = Math.max(0, v.timer - dt);
       }
 
+      var prog = 1 - NS.utils.clamp(v.timer / Math.max(0.05, v.phaseDur || 1), 0, 1);
       if (v.visual && v.visual.setPhase) {
-        var prog = 1 - NS.utils.clamp(v.timer / Math.max(0.05, v.phaseDur || 1), 0, 1);
         v.visual.setPhase(v.phase, prog);
+      }
+      // Phase 4B.2 Scheme B: Drive rotating trap turret heads (Ch3-1 Pulse Towers, Ch3-3 Outer Obelisk Apex Rings, Ch3-4 Orrery Prism Heads) on BOTH Host & Guest!
+      if (_env && _env.setTrapTurretAim) {
+        var chgLvl = v.phase === 'erupt' ? 1.0 : (v.phase === 'warn' ? (0.35 + prog * 0.65) : 0.0);
+        if (v.trapType === 'ch3_constellation_strike' && v.towerIndex !== undefined && v.towerX !== undefined) {
+          var aimY1 = NS.utils.dirToYaw(v.x - v.towerX, v.z - v.towerZ);
+          _env.setTrapTurretAim(v.towerIndex, aimY1, chgLvl, v.phase === 'erupt' ? 0.28 : (v.phase === 'warn' ? 0.16 : 0));
+        } else if (v.trapType === 'ch3_obelisk_tether' && v.phase !== 'idle') {
+          var obIdx = v.obeliskIndices;
+          if (!obIdx && v.tetherNodes) {
+            // Infer nearest obelisk indices on Guest from synced (x, z, facing, length)
+            var tDirG = NS.utils.yawToDir(v.facing || 0);
+            var endX = v.x + tDirG.x * (v.length || 14);
+            var endZ = v.z + tDirG.z * (v.length || 14);
+            var bestA = 0, bestAD = 999, bestB = 1, bestBD = 999;
+            for (var oi = 0; oi < v.tetherNodes.length; oi++) {
+              var dA = NS.utils.dist2D(v.x, v.z, v.tetherNodes[oi][0], v.tetherNodes[oi][1]);
+              var dB = NS.utils.dist2D(endX, endZ, v.tetherNodes[oi][0], v.tetherNodes[oi][1]);
+              if (dA < bestAD) { bestAD = dA; bestA = oi; }
+              if (dB < bestBD) { bestBD = dB; bestB = oi; }
+            }
+            obIdx = [bestA, bestB];
+          }
+          if (obIdx && obIdx.length === 2) {
+            _env.setTrapTurretAim(obIdx[0], v.facing || 0, chgLvl, 0);
+            _env.setTrapTurretAim(obIdx[1], (v.facing || 0) + Math.PI, chgLvl, 0);
+          }
+        } else if (v.trapType === 'ch3_orrery_sweep' && v.turretIndex !== undefined) {
+          var swYaw = (v.facing || 0) + (v.phase === 'erupt' ? prog * (v.sweepDelta || 1.25) : 0);
+          _env.setTrapTurretAim(v.turretIndex, swYaw, chgLvl, v.phase === 'erupt' ? 0.36 : (v.phase === 'warn' ? 0.22 : 0));
+        }
       }
     }
   }
@@ -1377,10 +1678,25 @@
       lfCore.position.set(0, 0.09, lLen * 0.5);
       rootObj = new THREE.Group();
       rootObj.add(lfBase, lfCore);
+      // Batch 4 vertical flame tongues into 1 InstancedMesh (saves 3 DC per line_fissure!)
+      var lfTongueMat = new THREE.MeshBasicMaterial({
+        map: vfxTex('vfx_flame_tongue'), color: 0xff8c1a, transparent: true, opacity: 0.88,
+        side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
+      });
+      _lastAttackAlign.vfxAdditiveCount += 1;
+      fadeMats.push(lfTongueMat);
+      var lfTonguesInst = new THREE.InstancedMesh(lfUnitGeo, lfTongueMat, 4);
+      var lfD = new THREE.Object3D();
       for (var lfi = 0; lfi < 4; lfi++) {
         var lz = 0.7 + (lfi / 3) * (lLen - 1.1);
-        addSoftSprite(rootObj, 'vfx_flame_tongue', lfi % 2 === 0 ? 0xffb74d : 0xff6d00, 0.88, 0.95, 1.45, 0, 0.65, lz, fadeMats);
+        lfD.position.set(0, 0.65, lz);
+        lfD.rotation.set(0, lfi % 2 === 0 ? 0.52 : -0.52, 0);
+        lfD.scale.set(0.95, 1.45, 1);
+        lfD.updateMatrix();
+        lfTonguesInst.setMatrixAt(lfi, lfD.matrix);
       }
+      lfTonguesInst.instanceMatrix.needsUpdate = true;
+      rootObj.add(lfTonguesInst);
       rootObj.position.set(o.x || 0, 0, o.z || 0);
       rootObj.rotation.y = o.facing || 0;
       _lastAttackAlign.vfxYaw = rootObj.rotation.y;
@@ -1388,45 +1704,71 @@
       _lastAttackAlign.gsLineWidth = lWid;
       scaleMode = 'none';
     } else if (type === 'flame_spiral') {
-      // Phase 2.11 Greatsword E SKILL2_CAST: 5 soft-edge AdditiveBlending swirling flame tongues + warm Fake Bloom (ZERO cones!)
+      // Phase 2.11 Greatsword E SKILL2_CAST: 5 soft-edge AdditiveBlending swirling flame tongues batched into 1 InstancedMesh (saves 4 DC!)
       _lastAttackAlign.vfx3dCounts.greatsword += 1;
       rootObj = new THREE.Group();
       addSoftSprite(rootObj, 'vfx_soft_glow', 0xff7020, 0.55, 2.4, 2.4, 0, 0.5, 0, fadeMats);
+      var fsGeo = vfxGeo('vfxUnitPlane', function () { return new THREE.PlaneGeometry(1, 1); });
+      var fsMat = new THREE.MeshBasicMaterial({
+        map: vfxTex('vfx_flame_tongue'), color: 0xff8c1a, transparent: true, opacity: 0.90,
+        side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
+      });
+      _lastAttackAlign.vfxAdditiveCount += 1;
+      fadeMats.push(fsMat);
+      var fsInst = new THREE.InstancedMesh(fsGeo, fsMat, 5);
+      var fsD = new THREE.Object3D();
       for (var fsi = 0; fsi < 5; fsi++) {
         var fsa = (fsi / 5) * Math.PI * 2;
-        addSoftSprite(
-          rootObj, 'vfx_flame_tongue', fsi % 2 === 0 ? 0xffb74d : 0xff5722, 0.90,
-          0.92, 1.45, Math.cos(fsa) * 1.05, 0.35 + (fsi % 2) * 0.3, Math.sin(fsa) * 1.05, fadeMats
-        );
+        fsD.position.set(Math.cos(fsa) * 1.05, 0.35 + (fsi % 2) * 0.3, Math.sin(fsa) * 1.05);
+        fsD.rotation.set(0, -fsa, 0);
+        fsD.scale.set(0.92, 1.45, 1);
+        fsD.updateMatrix();
+        fsInst.setMatrixAt(fsi, fsD.matrix);
       }
+      fsInst.instanceMatrix.needsUpdate = true;
+      rootObj.add(fsInst);
       rootObj.position.set(o.x || 0, 0.25, o.z || 0);
       vy = 3.8;
       rotY = 8.4;
       scaleMode = 'spiral';
     } else if (type === 'titan_flame_pillar') {
-      // Phase 2.11 Greatsword E Titan Skyfall: Multi-layered soft-edge AdditiveBlending billowing volcanic fire eruption + white-hot Fake Bloom (ZERO plastic cones/cylinders!)
+      // Phase 2.11 Greatsword E Titan Skyfall: 9 layered soft-edge flame tongues batched into 1 per-instance-colored InstancedMesh (saves 8 DC!)
       _lastAttackAlign.vfx3dCounts.greatsword += 1;
       rootObj = new THREE.Group();
-      // Central radiant warm-gold Fake Bloom (balanced opacity to avoid flat white clip while preserving fiery orange-gold tongues!)
-      addSoftSprite(rootObj, 'vfx_soft_glow', 0xff5a10, 0.44, 4.6, 4.2, 0, 1.45, 0, fadeMats);
-      addSoftSprite(rootObj, 'vfx_soft_glow', 0xffd580, 0.56, 2.1, 2.5, 0, 1.05, 0, fadeMats);
-      addSoftSprite(rootObj, 'vfx_impact_cross', 0xfff3c4, 0.72, 2.4, 2.4, 0, 0.90, 0, fadeMats);
-      // 9 layered soft-edge flame tongue sprites rising in an organic fiery column
+      addSoftSprite(rootObj, 'vfx_soft_glow', 0xff5a10, 0.48, 4.6, 4.2, 0, 1.45, 0, fadeMats);
+      addSoftSprite(rootObj, 'vfx_impact_cross', 0xfff3c4, 0.78, 2.4, 2.4, 0, 0.95, 0, fadeMats);
       var pillarTongues = [
-        { x: 0.0, y: 1.75, z: 0.0, sx: 2.05, sy: 3.35, col: 0xffc864, op: 0.78 },
-        { x: 0.62, y: 2.25, z: 0.35, sx: 1.65, sy: 2.95, col: 0xff8c1a, op: 0.76 },
-        { x: -0.65, y: 2.10, z: -0.32, sx: 1.70, sy: 2.85, col: 0xff6210, op: 0.76 },
-        { x: 0.18, y: 3.15, z: -0.22, sx: 1.38, sy: 2.45, col: 0xffa732, op: 0.72 },
-        { x: 1.28, y: 1.12, z: 0.58, sx: 1.45, sy: 2.15, col: 0xff4d12, op: 0.78 },
-        { x: -1.30, y: 1.08, z: 0.54, sx: 1.42, sy: 2.10, col: 0xff6408, op: 0.78 },
-        { x: 0.64, y: 1.10, z: -1.24, sx: 1.40, sy: 2.05, col: 0xff4d12, op: 0.76 },
-        { x: -0.68, y: 1.14, z: -1.20, sx: 1.40, sy: 2.10, col: 0xff7b00, op: 0.76 },
-        { x: 0.0, y: 1.18, z: 1.35, sx: 1.36, sy: 2.00, col: 0xff6412, op: 0.76 }
+        { x: 0.0, y: 1.75, z: 0.0, sx: 2.05, sy: 3.35, col: 0xffc864, ry: 0.2 },
+        { x: 0.62, y: 2.25, z: 0.35, sx: 1.65, sy: 2.95, col: 0xff8c1a, ry: 1.1 },
+        { x: -0.65, y: 2.10, z: -0.32, sx: 1.70, sy: 2.85, col: 0xff6210, ry: -0.9 },
+        { x: 0.18, y: 3.15, z: -0.22, sx: 1.38, sy: 2.45, col: 0xffa732, ry: 2.1 },
+        { x: 1.28, y: 1.12, z: 0.58, sx: 1.45, sy: 2.15, col: 0xff4d12, ry: 0.6 },
+        { x: -1.30, y: 1.08, z: 0.54, sx: 1.42, sy: 2.10, col: 0xff6408, ry: -0.6 },
+        { x: 0.64, y: 1.10, z: -1.24, sx: 1.40, sy: 2.05, col: 0xff4d12, ry: 1.8 },
+        { x: -0.68, y: 1.14, z: -1.20, sx: 1.40, sy: 2.10, col: 0xff7b00, ry: -1.8 },
+        { x: 0.0, y: 1.18, z: 1.35, sx: 1.36, sy: 2.00, col: 0xff6412, ry: 0.0 }
       ];
+      var ptGeo = vfxGeo('vfxUnitPlane', function () { return new THREE.PlaneGeometry(1, 1); });
+      var ptMat = new THREE.MeshBasicMaterial({
+        map: vfxTex('vfx_flame_tongue'), color: 0xffffff, transparent: true, opacity: 0.80,
+        side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
+      });
+      _lastAttackAlign.vfxAdditiveCount += 1;
+      fadeMats.push(ptMat);
+      var ptInst = new THREE.InstancedMesh(ptGeo, ptMat, pillarTongues.length);
+      var ptD = new THREE.Object3D();
       for (var pti = 0; pti < pillarTongues.length; pti++) {
         var pt = pillarTongues[pti];
-        addSoftSprite(rootObj, 'vfx_flame_tongue', pt.col, pt.op, pt.sx, pt.sy, pt.x, pt.y, pt.z, fadeMats);
+        ptD.position.set(pt.x, pt.y, pt.z);
+        ptD.rotation.set(0, pt.ry, 0);
+        ptD.scale.set(pt.sx, pt.sy, 1);
+        ptD.updateMatrix();
+        ptInst.setMatrixAt(pti, ptD.matrix);
+        ptInst.setColorAt(pti, new THREE.Color(pt.col));
       }
+      ptInst.instanceMatrix.needsUpdate = true;
+      if (ptInst.instanceColor) ptInst.instanceColor.needsUpdate = true;
+      rootObj.add(ptInst);
       rootObj.position.set(o.x || 0, 0, o.z || 0);
       rotY = 2.4;
       scaleMode = 'pillar';
@@ -1459,14 +1801,18 @@
       _lastAttackAlign.vfxAdditiveCount += 2;
       fadeMats.push(csOutMat, csCoreMat);
       rootObj = new THREE.Group();
+      var csOutInst = new THREE.InstancedMesh(csPlaneGeo, csOutMat, 2);
+      var csCoreInst = new THREE.InstancedMesh(csPlaneGeo, csCoreMat, 2);
+      var csD = new THREE.Object3D();
       for (var csi = 0; csi < 2; csi++) {
-        var bGrp = new THREE.Group();
-        var bOut = new THREE.Mesh(csPlaneGeo, csOutMat); bOut.scale.set(0.68, 3.6, 1);
-        var bCore = new THREE.Mesh(csPlaneGeo, csCoreMat); bCore.scale.set(0.24, 3.5, 1);
-        bGrp.add(bOut, bCore);
-        bGrp.rotation.set(Math.PI * 0.5 + (csi === 0 ? 0.34 : -0.34), 0, csi === 0 ? Math.PI * 0.25 : -Math.PI * 0.25);
-        rootObj.add(bGrp);
+        csD.position.set(0, 0, 0);
+        csD.rotation.set(Math.PI * 0.5 + (csi === 0 ? 0.34 : -0.34), 0, csi === 0 ? Math.PI * 0.25 : -Math.PI * 0.25);
+        csD.scale.set(0.68, 3.6, 1); csD.updateMatrix(); csOutInst.setMatrixAt(csi, csD.matrix);
+        csD.scale.set(0.24, 3.5, 1); csD.updateMatrix(); csCoreInst.setMatrixAt(csi, csD.matrix);
       }
+      csOutInst.instanceMatrix.needsUpdate = true;
+      csCoreInst.instanceMatrix.needsUpdate = true;
+      rootObj.add(csOutInst, csCoreInst);
       addSoftSprite(rootObj, 'vfx_impact_cross', 0xff6b81, 0.94, 2.2, 2.2, 0, 0, 0, fadeMats);
       var csScale = csSize / 3.0;
       rootObj.scale.set(csScale, csScale, csScale);
@@ -1518,42 +1864,31 @@
         g.rotateX(Math.PI * 0.5); // tip strictly along +Z!
         return g;
       });
-      var sfFinGeo = vfxGeo('lb_sf_fin_z', function () { return new THREE.PlaneGeometry(0.24, 0.34); });
-      var sfTailGeo = vfxGeo('lb_sf_tail_z', function () { return new THREE.PlaneGeometry(0.26, 1.45); });
+      var sfTailGeo = vfxGeo('vfxUnitPlane', function () { return new THREE.PlaneGeometry(1, 1); });
 
       var sfShaftMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7, transparent: true, opacity: 0.96, fog: false });
       var sfHeadMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.98, fog: false });
       var sfTailMat = new THREE.MeshBasicMaterial({
-        map: vfxTex('vfx_trail_grad'), color: 0xffd54f, transparent: true, opacity: 0.86,
+        map: vfxTex('vfx_trail_grad'), color: 0xffd54f, transparent: true, opacity: 0.88,
         side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
       });
-      var sfFinMat = new THREE.MeshBasicMaterial({
-        color: color, transparent: true, opacity: 0.92, side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending, depthWrite: false, fog: false
-      });
-      _lastAttackAlign.vfxAdditiveCount += 2;
-      fadeMats.push(sfShaftMat, sfHeadMat, sfTailMat, sfFinMat);
+      _lastAttackAlign.vfxAdditiveCount += 1;
+      fadeMats.push(sfShaftMat, sfHeadMat, sfTailMat);
 
       rootObj = new THREE.Group();
       var sfShaft = new THREE.Mesh(sfShaftGeo, sfShaftMat);
       sfShaft.position.z = -0.10;
       var sfHead = new THREE.Mesh(sfHeadGeo, sfHeadMat);
       sfHead.position.z = 0.84; // +Z tip!
-      var sfFinA = new THREE.Mesh(sfFinGeo, sfFinMat);
-      sfFinA.rotation.set(Math.PI * 0.5, 0, 0);
-      sfFinA.position.z = -0.78;
-      var sfFinB = new THREE.Mesh(sfFinGeo, sfFinMat);
-      sfFinB.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0);
-      sfFinB.position.z = -0.78;
-      // Golden additive wake streaming behind arrow toward -Z (+Y bright head maps to +Z tip, fades cleanly to 0 toward -Z sky!)
-      var sfTailH = new THREE.Mesh(sfTailGeo, sfTailMat);
-      sfTailH.rotation.set(Math.PI * 0.5, 0, 0);
-      sfTailH.position.z = -1.25;
-      var sfTailV = new THREE.Mesh(sfTailGeo, sfTailMat);
-      sfTailV.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0);
-      sfTailV.position.z = -1.25;
-      addSoftSprite(rootObj, 'vfx_soft_glow', 0xffe082, 0.72, 0.52, 0.52, 0, 0, 0.75, fadeMats);
-      rootObj.add(sfShaft, sfHead, sfFinA, sfFinB, sfTailH, sfTailV);
+      // Batch crossed golden wake + fletching into 1 InstancedMesh (cuts 7 DC -> 3 DC per falling arrow!)
+      var sfWakeInst = new THREE.InstancedMesh(sfTailGeo, sfTailMat, 4);
+      var sfD = new THREE.Object3D();
+      sfD.position.set(0, 0, -1.25); sfD.rotation.set(Math.PI * 0.5, 0, 0); sfD.scale.set(0.26, 1.45, 1); sfD.updateMatrix(); sfWakeInst.setMatrixAt(0, sfD.matrix);
+      sfD.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0); sfD.updateMatrix(); sfWakeInst.setMatrixAt(1, sfD.matrix);
+      sfD.position.set(0, 0, -0.78); sfD.rotation.set(Math.PI * 0.5, 0, 0); sfD.scale.set(0.26, 0.36, 1); sfD.updateMatrix(); sfWakeInst.setMatrixAt(2, sfD.matrix);
+      sfD.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0); sfD.updateMatrix(); sfWakeInst.setMatrixAt(3, sfD.matrix);
+      sfWakeInst.instanceMatrix.needsUpdate = true;
+      rootObj.add(sfShaft, sfHead, sfWakeInst);
 
       var sx0 = o.x || 0;
       var sy0 = o.y !== undefined ? o.y : 8.2;
@@ -1601,32 +1936,35 @@
       var gRing = new THREE.Mesh(gRingGeo, gBrassMat);
       gRing.rotation.x = Math.PI * 0.5;
       rootObj.add(gRing);
+      var gTeethInst = new THREE.InstancedMesh(gToothGeo, gBrassMat, 6);
+      var gtD = new THREE.Object3D();
       for (var gti = 0; gti < 6; gti++) {
         var gta = (gti / 6) * Math.PI * 2;
-        var tooth = new THREE.Mesh(gToothGeo, gBrassMat);
-        tooth.position.set(Math.cos(gta) * 0.85, 0, Math.sin(gta) * 0.85);
-        tooth.rotation.y = -gta;
-        rootObj.add(tooth);
+        gtD.position.set(Math.cos(gta) * 0.85, 0, Math.sin(gta) * 0.85);
+        gtD.rotation.set(0, -gta, 0);
+        gtD.scale.set(1, 1, 1);
+        gtD.updateMatrix();
+        gTeethInst.setMatrixAt(gti, gtD.matrix);
       }
+      gTeethInst.instanceMatrix.needsUpdate = true;
+      rootObj.add(gTeethInst);
       addSoftSprite(rootObj, 'vfx_soft_glow', 0xffd54f, 0.58, 1.8, 1.8, 0, 0.2, 0, fadeMats);
       rootObj.position.set(o.x || 0, 0.20, o.z || 0);
       rotY = 9.5;
     } else if (type === 'muzzle_flash') {
-      // Phase 2.11 Crossbow & Turret Fleeting Star-Cross Muzzle Flash (ZERO laser lines!)
+      // Phase 2.11 Crossbow & Turret Fleeting Star-Cross Muzzle Flash (1 crisp sprite — saves 1 DC per shot!)
       _lastAttackAlign.vfx3dCounts.crossbow += 1;
       rootObj = new THREE.Group();
       var mfScale = o.scale || 1.0;
-      addSoftSprite(rootObj, 'vfx_impact_cross', 0xfff8e1, 0.98, 0.92 * mfScale, 0.92 * mfScale, 0, 0, 0.14, fadeMats);
-      addSoftSprite(rootObj, 'vfx_soft_glow', color, 0.86, 0.84 * mfScale, 0.84 * mfScale, 0, 0, 0.10, fadeMats);
+      addSoftSprite(rootObj, 'vfx_impact_cross', color, 0.96, 0.96 * mfScale, 0.96 * mfScale, 0, 0, 0.14, fadeMats);
       rootObj.position.set(o.x || 0, o.y !== undefined ? o.y : 1.16, o.z || 0);
       rootObj.rotation.y = o.facing || 0;
       scaleMode = 'none';
     } else if (type === 'hit_flash_cross') {
-      // Phase 2.11 Unified Hit Impact Flash (mobs, Boss, AND training dummy — bright white star-cross + soft bloom!)
+      // Phase 2.11 Unified Hit Impact Flash (1 crisp star-cross sprite — cuts hit burst DC in half!)
       rootObj = new THREE.Group();
       var hfSc = o.scale || 1.0;
-      addSoftSprite(rootObj, 'vfx_impact_cross', 0xffffff, 0.98, 1.15 * hfSc, 1.15 * hfSc, 0, 0, 0, fadeMats);
-      addSoftSprite(rootObj, 'vfx_soft_glow', color, 0.78, 1.25 * hfSc, 1.25 * hfSc, 0, 0, 0, fadeMats);
+      addSoftSprite(rootObj, 'vfx_impact_cross', color, 0.98, 1.24 * hfSc, 1.24 * hfSc, 0, 0, 0, fadeMats);
       rootObj.position.set(o.x || 0, o.y !== undefined ? o.y : 1.25, o.z || 0);
       scaleMode = 'uniform';
     } else if (type === 'heat_smoke' || type === 'dust_puff') {
@@ -1639,9 +1977,8 @@
       if (type === 'crystal_shard') _lastAttackAlign.vfx3dCounts.magicbow += 1;
       else _lastAttackAlign.vfx3dCounts.greatsword += 1;
       rootObj = new THREE.Group();
-      var spSize = (o.radius || 0.28) * 1.4;
+      var spSize = (o.radius || 0.28) * 1.45;
       addSoftSprite(rootObj, type === 'crystal_shard' ? 'vfx_impact_cross' : 'vfx_soft_glow', color, 0.96, spSize, spSize, 0, 0, 0, fadeMats);
-      addSoftSprite(rootObj, 'vfx_soft_glow', 0xffffff, 0.85, spSize * 0.45, spSize * 0.45, 0, 0, 0, fadeMats);
       rootObj.position.set(o.x || 0, o.y !== undefined ? o.y : 1.1, o.z || 0);
       scaleMode = 'none';
     } else if (type === 'lightning_bolt' || type === 'jagged_lightning') {
@@ -1708,23 +2045,10 @@
         ));
       }
 
+      // Phase 4B.4: Batch ALL jagged lightning segments + forks into 2 InstancedMeshes (cuts 56 DC -> 3 DC per bolt!)
+      var boltSegList = [];
       function addBoltSeg(pA, pB, thickScale) {
-        var sVec = new THREE.Vector3().subVectors(pB, pA);
-        var sLen = Math.max(0.05, sVec.length());
-        var mid = new THREE.Vector3().addVectors(pA, pB).multiplyScalar(0.5);
-        var coreW = 0.044 * thickScale;
-        var haloW = 0.28 * thickScale;
-
-        var segGrp = new THREE.Group();
-        segGrp.position.copy(mid);
-        segGrp.lookAt(pB);
-
-        var cH = new THREE.Mesh(boltRibH, bCoreMat); cH.scale.set(coreW, 1, sLen + 0.03);
-        var cV = new THREE.Mesh(boltRibV, bCoreMat); cV.scale.set(1, coreW, sLen + 0.03);
-        var hH = new THREE.Mesh(boltRibH, bHaloMat); hH.scale.set(haloW, 1, sLen + 0.14);
-        var hV = new THREE.Mesh(boltRibV, bHaloMat); hV.scale.set(1, haloW, sLen + 0.14);
-        segGrp.add(hH, hV, cH, cV);
-        rootObj.add(segGrp);
+        boltSegList.push({ a: pA, b: pB, thick: thickScale });
       }
 
       var thick = o.thickness || 1.0;
@@ -1745,6 +2069,29 @@
           addBoltSeg(pts[si], forkMid, thick * 0.55);
           addBoltSeg(forkMid, forkEnd, thick * 0.38);
         }
+      }
+      if (boltSegList.length > 0) {
+        var bCount = boltSegList.length * 2;
+        var bHaloInst = new THREE.InstancedMesh(boltRibH, bHaloMat, bCount);
+        var bCoreInst = new THREE.InstancedMesh(boltRibH, bCoreMat, bCount);
+        var bD = new THREE.Object3D();
+        var bRoll = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI * 0.5);
+        for (var bsi = 0; bsi < boltSegList.length; bsi++) {
+          var bs = boltSegList[bsi];
+          var sLen = Math.max(0.05, bs.a.distanceTo(bs.b));
+          var coreW = 0.044 * bs.thick;
+          var haloW = 0.28 * bs.thick;
+          bD.position.copy(bs.a).add(bs.b).multiplyScalar(0.5);
+          bD.lookAt(bs.b);
+          bD.scale.set(haloW, 1, sLen + 0.14); bD.updateMatrix(); bHaloInst.setMatrixAt(bsi * 2, bD.matrix);
+          bD.scale.set(coreW, 1, sLen + 0.03); bD.updateMatrix(); bCoreInst.setMatrixAt(bsi * 2, bD.matrix);
+          bD.quaternion.multiply(bRoll);
+          bD.scale.set(haloW, 1, sLen + 0.14); bD.updateMatrix(); bHaloInst.setMatrixAt(bsi * 2 + 1, bD.matrix);
+          bD.scale.set(coreW, 1, sLen + 0.03); bD.updateMatrix(); bCoreInst.setMatrixAt(bsi * 2 + 1, bD.matrix);
+        }
+        bHaloInst.instanceMatrix.needsUpdate = true;
+        bCoreInst.instanceMatrix.needsUpdate = true;
+        rootObj.add(bHaloInst, bCoreInst);
       }
       addSoftSprite(rootObj, 'vfx_impact_cross', o.coreColor !== undefined ? o.coreColor : 0x7dd3fc, 0.94, 0.95, 0.95, lx2, ly2, lz2, fadeMats);
       scaleMode = 'none';
@@ -1902,7 +2249,7 @@
     cleanupCurrentRoom();
     _roomTracker = NS.engine.rig.createDisposableTracker(_scene);
     _env = NS.engine.rig.createCampfireLobbyScene(_scene, _roomTracker);
-    NS.state.obstacles = (_env && _env.obstacles) ? _env.obstacles : [];
+    NS.state.obstacles = normalizeObstacles((_env && _env.obstacles) ? _env.obstacles : []);
 
     NS.state.mode = 'lobby';
     NS.state.run = NS.createEmptyRunState();
@@ -2140,8 +2487,13 @@
       NS.utils.initPrng(matchSeed, 0);
     }
 
-    var mapInfo = NS.data.chapters.generateChapterMap(chapterId);
+    var mapInfo = NS.data.chapters.generateChapterRouteMap(chapterId, matchSeed);
+    run.matchSeed = matchSeed;
+    run.routeThemeKey = mapInfo.themeKey || 'mist_parchment';
+    run.routeMapHash = mapInfo.hash || '';
+    run.totalLayers = mapInfo.totalLayers || 9;
     run.mapNodes = mapInfo.nodes;
+    run.visitedNodeIds = ['n_start'];
     run.totalCountedTarget = mapInfo.minCountedRooms;
     NS.state.run = run;
 
@@ -2201,8 +2553,13 @@
     var chDefHost = NS.data.chapters.chapters[chapterId];
     run.chapterIndex = (chDefHost && typeof chDefHost.index === 'number') ? chDefHost.index : (chapterId === 'ch2_forge' ? 1 : (chapterId === 'ch3_void' ? 2 : 0));
 
-    var mapInfo = NS.data.chapters.generateChapterMap(chapterId);
+    var mapInfo = NS.data.chapters.generateChapterRouteMap(chapterId, matchSeed);
+    run.matchSeed = matchSeed;
+    run.routeThemeKey = mapInfo.themeKey || 'mist_parchment';
+    run.routeMapHash = mapInfo.hash || '';
+    run.totalLayers = mapInfo.totalLayers || 9;
     run.mapNodes = mapInfo.nodes;
+    run.visitedNodeIds = ['n_start'];
     run.totalCountedTarget = mapInfo.minCountedRooms;
     NS.state.run = run;
 
@@ -2249,6 +2606,13 @@
     actor.overdriveTimer = 0;
     actor.cbShotCounter = 0;
     actor.postDodgeShadowTimer = 0;
+    actor.dodgeNextVulnBuff = 0;
+    actor.voidShieldCd = 0;
+    actor.voidCloakReady = false;
+    actor.prismBounceCdTimer = 0;
+    actor.voidErosionTimer = 0;
+    actor.voidErosionTickAccum = 0;
+    actor.voidErosionVfxAccum = 0;
     actor.counterBracerCd = 0;
     actor.postDodgeHasteTimer = 0;
     actor.shieldHp = 0;
@@ -2307,7 +2671,7 @@
     var scaledDmg = Math.max(4, Math.round(def.dmg * scaling.atkMult));
     var scaledPoise = def.maxPoise > 0 ? Math.round(def.maxPoise * (scaling.poiseMult || 1.0)) : 0;
     var scaledCd = (def.attackCd || 1.2) * (scaling.cdMult || 1.0);
-    var hasPoiseArmor = !!(def.hasPoiseArmor || def.isBoss || (def.isElite && scaling.elitePoiseArmor));
+    var hasPoiseArmor = !!(def.hasPoiseArmor || def.isBoss || (def.isElite && (scaling.elitePoiseArmor || run.currentRoomIsElite)));
 
     var clearSpawn = findClearPosition(x, z, def.radius);
     x = clearSpawn.x;
@@ -2359,7 +2723,21 @@
       phaseTransitionDur: def.phaseTransitionSec || 2.2,
       p1CoresSpawned: false,
       hammerOverheated: false,
-      weaponKey: def.id === 'furnace_overseer' ? 'chain_mega_flail' : '',
+      weaponKey: def.id === 'furnace_overseer' ? 'chain_mega_flail' : (def.id === 'astral_arbiter' ? 'astral_halberd' : ''),
+      blinkCdTimer: def.blinkCooldownSec ? (1.2 + NS.utils.prng() * 1.0) : 0,
+      laserActive: 0,
+      laserAngle: 0,
+      laserCount: 2,
+      laserTimer: 0,
+      laserTickAccum: 0,
+      laserLength: 13.4,
+      gravityActive: false,
+      gravityTimer: 0,
+      gravityTickAccum: 0,
+      gravityStrength: 3.6,
+      gravityRadius: 10.5,
+      voidVulnTimer: 0,
+      voidVulnMult: 1.0,
       lockedTargetId: null,
       targetLockTimer: 0,
       patternIdx: 0,
@@ -2437,7 +2815,9 @@
 
     var resolvedVariant = node.sceneVariant;
     if (!resolvedVariant && node.type === 'combat') {
-      if (run.chapterId === 'ch2_forge') {
+      if (run.chapterId === 'ch3_void') {
+        resolvedVariant = (run.countedRoomsCleared >= 2 || (node.tier || 0) >= 3) ? 'ch3_obelisk_court' : 'ch3_star_vestibule';
+      } else if (run.chapterId === 'ch2_forge') {
         resolvedVariant = (run.countedRoomsCleared >= 2 || (node.tier || 0) >= 3) ? 'ch2_anvil_yard' : 'ch2_obsidian_hall';
       } else {
         resolvedVariant = (run.countedRoomsCleared >= 2 || (node.tier || 0) >= 3) ? 'ch1_shadow_path' : 'ch1_moss_courtyard';
@@ -2449,15 +2829,26 @@
     _roomTracker = NS.engine.rig.createDisposableTracker(_scene);
     _env = NS.engine.rig.createChapterRoomScene(_scene, _roomTracker, run.chapterId, node.type, resolvedVariant);
     NS.state.hazards = _env.hazards || [];
-    NS.state.obstacles = (_env && _env.obstacles) ? _env.obstacles : [];
+    NS.state.obstacles = normalizeObstacles((_env && _env.obstacles) ? _env.obstacles : []);
     if (_env && _env.lavaVentSlots && _env.lavaVentSlots.length > 0) {
       initRoomLavaVents(_env.lavaVentSlots);
     }
 
     run.currentNodeId = node.id;
+    run.currentLayer = node.layer || run.currentLayer || 1;
+    run.currentRoomIsElite = (node.type === 'elite');
+    if (!Array.isArray(run.visitedNodeIds)) run.visitedNodeIds = [];
+    if (run.visitedNodeIds.indexOf(node.id) === -1) run.visitedNodeIds.push(node.id);
+    run.routeMapOpen = false;
+    run.routeMapMode = 'select';
+    run.routeVotes = { P1: null, P2: null };
+    run.routeConsensusTimer = 0;
+    run.routeConsensusNodeId = null;
+    run.routeSelectedNodeId = null;
     run.currentSceneVariant = _env.sceneVariant || resolvedVariant || node.type;
-    run.currentSceneName = _env.sceneName || node.sceneName || node.label;
+    run.currentSceneName = _env.sceneName || node.roomName || node.sceneName || node.label;
     run.portalOpen = false;
+    run.roomCleared = false;
     run.portalPos = _env.portalPos || { x: 0, z: -10.2 };
     run.ambushActive = false;
     run.shopStock = [];
@@ -2529,6 +2920,7 @@
       // Phase 3B.1 Option A: NO auto-popup on room entry! Player walks up to monolith (<= 3.0m) to investigate
       NS.state.mode = 'noncombat';
       run.portalOpen = false;
+    run.roomCleared = false;
       _env.setPortalOpen(false);
       run.activeEvent = NS.data.cards.rollRandomEvent(run.chapterId);
     }
@@ -2675,7 +3067,12 @@
       run.noHitRoomsCleared = (run.noHitRoomsCleared || 0) + 1;
     }
     run.portalOpen = true;
+    run.roomCleared = true;
+    shutdownRoomTraps();
     if (_env && _env.setPortalOpen) _env.setPortalOpen(true);
+    if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+      NS.engine.net.pushStateSyncNow();
+    }
     if (NS.engine.audio) NS.engine.audio.playPortalOpen();
 
     if (node && node.type === 'boss') {
@@ -2690,19 +3087,15 @@
       run.pendingStageDraft = true;
     }
     if (isElite) {
-      var p = NS.state.player;
-      var drop = NS.data.cards.rollRelic({
-        excludeIds: p.relics,
-        allowBoss: false,
-        rarityBoostPct: (p && p.computedMods && p.computedMods.rarityBoostPct) || 0
-      });
-      if (drop) run.pendingRelicDrop = drop.id;
+      run.elitesCleared = (run.elitesCleared || 0) + 1;
+      run.pendingEliteRelicDraft = true;
     }
 
     run.rewardQueueTotal =
       ((run.pendingClassChange && !run.classChangeDone) ? 1 : 0) +
       (run.pendingUpgradeDrafts || 0) +
-      (run.pendingStageDraft ? 1 : 0);
+      (run.pendingStageDraft ? 1 : 0) +
+      (run.pendingEliteRelicDraft ? 1 : 0);
     run.rewardQueueIndex = 0;
 
     advanceRewardQueue();
@@ -2786,6 +3179,32 @@
         return;
       }
       run.pendingStageDraft = false;
+    }
+
+    if (run.pendingEliteRelicDraft) {
+      var erChoices = (NS.data.cards && NS.data.cards.rollRelicChoices)
+        ? NS.data.cards.rollRelicChoices(p.relics, 3, {
+          chapterId: run.chapterId,
+          chapterIdx: run.chapterIndex,
+          rarityBoostPct: (p && p.computedMods && p.computedMods.rarityBoostPct) || 0
+        })
+        : [];
+      if (erChoices.length > 0) {
+        run.rewardQueueIndex = (run.rewardQueueIndex || 0) + 1;
+        run.rewardQueueTotal = Math.max(run.rewardQueueTotal || 1, run.rewardQueueIndex);
+        run.activeDraft = {
+          type: 'elite_relic',
+          title: '菁英戰利 · 遺物三選一',
+          allowReroll: false,
+          queueIndex: run.rewardQueueIndex,
+          queueTotal: run.rewardQueueTotal,
+          choices: erChoices
+        };
+        NS.state.mode = 'reward';
+        if (NS.engine.ui && NS.engine.ui.onModeChanged) NS.engine.ui.onModeChanged('reward');
+        return;
+      }
+      run.pendingEliteRelicDraft = false;
     }
 
     if (run.pendingRelicDrop) {
@@ -2934,6 +3353,31 @@
     run.pendingStageDraft = false;
     run.activeDraft = null;
     if (NS.engine.audio) NS.engine.audio.playPickup();
+    advanceRewardQueue();
+    return true;
+  }
+
+  function pickEliteRelic(relicId) {
+    var run = NS.state.run;
+    var p = NS.state.player;
+    var partner = NS.state.partner;
+    if (!run.activeDraft || run.activeDraft.type !== 'elite_relic') return false;
+    if (!relicId || !NS.data.cards.relics[relicId]) return false;
+
+    run.pendingEliteRelicDraft = false;
+    run.activeDraft = null;
+
+    if (p.relics.length < NS.config.RELIC_MAX_SLOTS) {
+      equipRelicOnActor(p, relicId);
+      if (partner && partner.relics.length < NS.config.RELIC_MAX_SLOTS && (!NS.engine.net || !NS.engine.net.isPeerHumanControlled())) {
+        var aiRelic = NS.data.cards.rollRelic({ excludeIds: partner.relics, allowBoss: false });
+        if (aiRelic) equipRelicOnActor(partner, aiRelic.id);
+      }
+      if (NS.engine.audio) NS.engine.audio.playPickup();
+      if (NS.engine.ui) NS.engine.ui.showToast('獲得菁英遺物：' + NS.data.cards.relics[relicId].name);
+    } else {
+      run.pendingRelicDrop = relicId;
+    }
     advanceRewardQueue();
     return true;
   }
@@ -3237,17 +3681,175 @@
     return true;
   }
 
+  function isCoopRouteConsensusActive() {
+    var run = NS.state.run;
+    var net = NS.engine.net;
+    return !!(run && run.active && run.mode === 'coop' && net && net.isCoopActive() && net.isPeerHumanControlled && net.isPeerHumanControlled());
+  }
+
+  function getValidNextNodeIds() {
+    var run = NS.state.run;
+    if (!run || !run.active) return [];
+    var cur = getMapNode(run.currentNodeId);
+    if (!cur) return [];
+    var arr = cur.nextIds || cur.next || [];
+    return arr.slice();
+  }
+
+  function notifyRouteMapUi() {
+    if (!NS.engine.ui) return;
+    if (NS.engine.ui.onRouteMapStateChanged) {
+      NS.engine.ui.onRouteMapStateChanged();
+    } else if (NS.engine.ui.onModeChanged) {
+      NS.engine.ui.onModeChanged(NS.state.mode);
+    }
+  }
+
+  function openRouteMap(mode, opts) {
+    var o = opts || {};
+    var run = NS.state.run;
+    if (!run || !run.active || !Array.isArray(run.mapNodes) || run.mapNodes.length === 0) return false;
+    var targetMode = (mode === 'readonly') ? 'readonly' : 'select';
+
+    if (targetMode === 'select') {
+      var nextIds = getValidNextNodeIds();
+      if (nextIds.length === 0) {
+        finalizeRunSummary(true, 'clear');
+        return true;
+      }
+      run.routeMapOpen = true;
+      run.routeMapMode = 'select';
+      run.routeVotes = { P1: null, P2: null };
+      run.routeConsensusTimer = 0;
+      run.routeConsensusNodeId = null;
+      run.routeSelectedNodeId = nextIds[0] || null;
+      NS.state.mode = 'map';
+
+      var net = NS.engine.net;
+      if (!o.fromNetwork && run.mode === 'coop' && net && net.isCoopActive() && net.broadcastRouteMapOpen) {
+        net.broadcastRouteMapOpen(run.currentNodeId, run.currentLayer || 1);
+      }
+      if (NS.engine.ui && NS.engine.ui.onModeChanged) NS.engine.ui.onModeChanged('map');
+      return true;
+    }
+
+    if (run.routeMapOpen && run.routeMapMode === 'select') return false;
+    run.routeMapOpen = true;
+    run.routeMapMode = 'readonly';
+    run.routeSelectedNodeId = run.currentNodeId;
+    notifyRouteMapUi();
+    return true;
+  }
+
+  function closeRouteMap() {
+    var run = NS.state.run;
+    if (!run || !run.routeMapOpen) return false;
+    if (run.routeMapMode !== 'readonly') return false;
+    run.routeMapOpen = false;
+    run.routeSelectedNodeId = null;
+    notifyRouteMapUi();
+    return true;
+  }
+
+  function triggerPortalRouteMap() {
+    var run = NS.state.run;
+    if (!run || !run.active || !run.portalOpen) return false;
+    if (NS.state.mode !== 'noncombat') return false;
+    return openRouteMap('select');
+  }
+
+  function voteRouteNode(nodeId, opts) {
+    var o = opts || {};
+    var run = NS.state.run;
+    if (!run || !run.active || !run.routeMapOpen || run.routeMapMode !== 'select') return false;
+    var validNext = getValidNextNodeIds();
+    if (validNext.indexOf(nodeId) === -1) return false;
+
+    if (!isCoopRouteConsensusActive()) {
+      if (o.quickDepart && run.routeSelectedNodeId === nodeId) {
+        return commitSoloRouteNode(nodeId);
+      }
+      run.routeSelectedNodeId = nodeId;
+      if (NS.engine.audio && !o.silent) NS.engine.audio.playUiClick();
+      notifyRouteMapUi();
+      return true;
+    }
+
+    var net = NS.engine.net;
+    var slot = o.slot || (net && net.getLocalSlot ? net.getLocalSlot() : 'P1');
+    if (slot !== 'P1' && slot !== 'P2') slot = 'P1';
+    if (!run.routeVotes) run.routeVotes = { P1: null, P2: null };
+    run.routeVotes[slot] = nodeId;
+    if (!o.fromNetwork) {
+      run.routeSelectedNodeId = nodeId;
+      if (net && net.sendRouteMapVote) net.sendRouteMapVote(nodeId, slot);
+      if (NS.engine.audio && !o.silent) NS.engine.audio.playUiClick();
+    }
+
+    var v1 = run.routeVotes.P1;
+    var v2 = run.routeVotes.P2;
+    if (v1 && v2 && v1 === v2 && validNext.indexOf(v1) !== -1) {
+      if (run.routeConsensusNodeId !== v1) {
+        run.routeConsensusNodeId = v1;
+        run.routeConsensusTimer = 1.0;
+      }
+    } else {
+      run.routeConsensusNodeId = null;
+      run.routeConsensusTimer = 0;
+    }
+    notifyRouteMapUi();
+    return true;
+  }
+
+  function commitSoloRouteNode(nodeId) {
+    var run = NS.state.run;
+    if (!run || !run.active || !run.routeMapOpen || run.routeMapMode !== 'select') return false;
+    if (isCoopRouteConsensusActive()) return false;
+    var targetId = nodeId || run.routeSelectedNodeId;
+    var validNext = getValidNextNodeIds();
+    if (!targetId || validNext.indexOf(targetId) === -1) return false;
+    if (NS.engine.audio) NS.engine.audio.playUiClick();
+    return enterMapNode(targetId);
+  }
+
+  function applyRouteMapCommit(msg) {
+    if (!msg || !msg.targetNodeId) return false;
+    var run = NS.state.run;
+    if (!run || !run.active) return false;
+    if (msg.prngStep !== undefined && NS.state.matchSeed) {
+      NS.utils.initPrng(NS.state.matchSeed, msg.prngStep);
+    }
+    run.routeConsensusTimer = 0;
+    run.routeConsensusNodeId = null;
+    return enterMapNode(msg.targetNodeId, { fromNetwork: true });
+  }
+
+  function onCoopPeerDisconnectedInRouteMap() {
+    var run = NS.state.run;
+    if (!run || !run.active) return false;
+    if (run.routeMapOpen && run.routeMapMode === 'select') {
+      run.routeConsensusTimer = 0;
+      run.routeConsensusNodeId = null;
+      var net = NS.engine.net;
+      var localSlot = (net && net.getLocalSlot) ? net.getLocalSlot() : 'P1';
+      var myVote = run.routeVotes ? run.routeVotes[localSlot] : null;
+      var validNext = getValidNextNodeIds();
+      if (myVote && validNext.indexOf(myVote) !== -1) {
+        run.routeSelectedNodeId = myVote;
+      } else if (!run.routeSelectedNodeId || validNext.indexOf(run.routeSelectedNodeId) === -1) {
+        run.routeSelectedNodeId = validNext[0] || null;
+      }
+      if (NS.engine.ui) NS.engine.ui.showToast('隊友已離線，切換為單人啟程模式');
+      notifyRouteMapUi();
+      return true;
+    }
+    return false;
+  }
+
   function onBothCoopPlayersReady() {
     var run = NS.state.run;
     if (!run.active) return false;
-    var cur = getMapNode(run.currentNodeId);
-    if (cur && cur.next && cur.next.length > 0) {
-      NS.state.mode = 'map';
-      if (NS.engine.ui && NS.engine.ui.onModeChanged) NS.engine.ui.onModeChanged('map');
-    } else {
-      finalizeRunSummary(true, 'clear');
-    }
-    return true;
+    return openRouteMap('select');
   }
 
   function confirmNonCombatReady() {
@@ -3278,6 +3880,8 @@
     var p = NS.state.player;
     var partner = NS.state.partner;
     run.bossCleared = true;
+    run.roomCleared = true;
+    shutdownRoomTraps();
 
     p.downed = false;
     p.spectating = false;
@@ -3339,7 +3943,8 @@
     var pPoiseBreaks = (p && p.stats ? p.stats.poiseBreaks : 0);
 
     if (victory) {
-      var rawClear = econBase.clearMin + Math.min(econBase.clearMax - econBase.clearMin, Math.floor(kills * 0.16) + pPoiseBreaks * 2);
+      var eliteBonus = Math.min(4, (run.elitesCleared || 0) * 2);
+      var rawClear = econBase.clearMin + Math.min(econBase.clearMax - econBase.clearMin, Math.floor(kills * 0.16) + pPoiseBreaks * 2 + eliteBonus);
       basePerCurrency = Math.round(NS.utils.clamp(rawClear, econBase.clearMin, econBase.clearMax) * diffMult);
       if (!alreadyClearedChapter) {
         firstClearBonus = Math.round((econBase.firstClearBonus || 25) * diffMult);
@@ -3372,6 +3977,12 @@
     meta.stats.maxLevelReached = Math.max(meta.stats.maxLevelReached || 1, run.sharedLevel || 1);
     meta.stats.maxRelicsHeld = Math.max(meta.stats.maxRelicsHeld || 0, p && p.relics ? p.relics.length : 0);
 
+    var prevUnlockedSkins = (meta.cosmetics && Array.isArray(meta.cosmetics.unlockedSkins))
+      ? meta.cosmetics.unlockedSkins.slice()
+      : [];
+    var prevUnlockedDiff = meta.unlockedDifficulty || 1;
+    var prevWeaponAura = !!meta.weaponAuraUnlocked;
+
     if (victory) {
       meta.stats.totalClears = (meta.stats.totalClears || 0) + 1;
       meta.stats.highestDiffCleared = Math.max(meta.stats.highestDiffCleared || 0, diff);
@@ -3387,8 +3998,8 @@
         }
       }
 
-      // Phase 3C Strict Unlock Progression:
-      // Clear Ch1 -> unlock Ch2; Clear Ch2 -> unlock Ch3; Clear ALL 3 chapters of current diff -> unlock next diff!
+      // Phase 3C / 4B Strict Unlock Progression:
+      // Clear Ch1 -> unlock Ch2; Clear Ch2 -> unlock Ch3; Clear Ch3 on Diff I/II -> unlock Diff II/III; Clear ALL 3 chapters on Diff III -> unlock universal weapon aura!
       var chNum = chId === 'ch3_void' ? 3 : (chId === 'ch2_forge' ? 2 : 1);
       if (chNum < 3) {
         meta.unlockedChapter = Math.min(3, Math.max(meta.unlockedChapter || 1, chNum + 1));
@@ -3397,12 +4008,13 @@
         meta.clearedChapters[diffKey].indexOf('ch1_mist') !== -1 &&
         meta.clearedChapters[diffKey].indexOf('ch2_forge') !== -1 &&
         meta.clearedChapters[diffKey].indexOf('ch3_void') !== -1;
-      if (clearedAll3) {
+      if (clearedAll3 || chId === 'ch3_void') {
         if (diff < 3) {
           meta.unlockedDifficulty = Math.min(3, Math.max(meta.unlockedDifficulty || 1, diff + 1));
-        } else {
-          meta.weaponAuraUnlocked = true;
         }
+      }
+      if (diff >= 3 && clearedAll3) {
+        meta.weaponAuraUnlocked = true;
       }
     }
 
@@ -3410,6 +4022,27 @@
       ? NS.data.meta.evaluateAchievements(meta)
       : [];
     run.newAchievements = newlyUnlocked;
+
+    var newlyUnlockedSkins = [];
+    if (meta.cosmetics && Array.isArray(meta.cosmetics.unlockedSkins)) {
+      var skinCatalog = (NS.data.meta && (NS.data.meta.skins || NS.data.meta.weaponSkins)) || {};
+      for (var ski = 0; ski < meta.cosmetics.unlockedSkins.length; ski++) {
+        var skId = meta.cosmetics.unlockedSkins[ski];
+        if (prevUnlockedSkins.indexOf(skId) === -1) {
+          var skObj = skinCatalog[skId];
+          newlyUnlockedSkins.push({
+            id: skId,
+            name: (skObj && skObj.name) || skId,
+            tier: (skObj && skObj.tier) || 2
+          });
+        }
+      }
+    }
+    var unlockedNextDiff = (meta.unlockedDifficulty || 1) > prevUnlockedDiff ? meta.unlockedDifficulty : 0;
+    var weaponAuraNewlyUnlocked = !prevWeaponAura && !!meta.weaponAuraUnlocked;
+    var diff3ClearedCount = (meta.clearedChapters && Array.isArray(meta.clearedChapters.diff_3))
+      ? meta.clearedChapters.diff_3.length
+      : 0;
 
     if (NS.engine.save && NS.engine.save.saveLocal) {
       NS.engine.save.saveLocal(meta);
@@ -3425,7 +4058,14 @@
       victory: !!victory,
       reason: reason || (victory ? 'clear' : 'wipe'),
       difficulty: diff,
+      chapterId: chId,
       chapterName: (NS.data.chapters.chapters[chId] || NS.data.chapters.chapters.ch1_mist).name,
+      isCh3GloryClear: !!(victory && chId === 'ch3_void'),
+      newlyUnlockedSkins: newlyUnlockedSkins,
+      unlockedNextDiff: unlockedNextDiff,
+      weaponAuraNewlyUnlocked: weaponAuraNewlyUnlocked,
+      weaponAuraUnlocked: !!meta.weaponAuraUnlocked,
+      diff3ClearedCount: diff3ClearedCount,
       roomsCleared: run.countedRoomsCleared,
       sharedLevel: run.sharedLevel,
       baseCurrencyReward: basePerCurrency,
@@ -3479,9 +4119,13 @@
       returnToLobby();
       return true;
     }
+    var isCh3Jump = typeof roomOrVariant === 'string' && roomOrVariant.indexOf('ch3_') === 0;
     var isCh2Jump = typeof roomOrVariant === 'string' && roomOrVariant.indexOf('ch2_') === 0;
-    var targetCh = isCh2Jump ? 'ch2_forge' : 'ch1_mist';
-    if (!NS.state.run.active || (isCh2Jump && NS.state.run.chapterId !== 'ch2_forge') || (!isCh2Jump && typeof roomOrVariant === 'string' && roomOrVariant.indexOf('ch1_') === 0 && NS.state.run.chapterId !== 'ch1_mist')) {
+    var targetCh = isCh3Jump ? 'ch3_void' : (isCh2Jump ? 'ch2_forge' : 'ch1_mist');
+    var chMismatch = (isCh3Jump && NS.state.run.chapterId !== 'ch3_void') ||
+      (isCh2Jump && NS.state.run.chapterId !== 'ch2_forge') ||
+      (!isCh2Jump && !isCh3Jump && typeof roomOrVariant === 'string' && roomOrVariant.indexOf('ch1_') === 0 && NS.state.run.chapterId !== 'ch1_mist');
+    if (!NS.state.run.active || chMismatch) {
       startChapterRun({ chapterId: targetCh, difficulty: 1, allowDebugBypass: true });
     }
     var nodes = NS.state.run.mapNodes;
@@ -3663,7 +4307,8 @@
   }
 
   function startBossPhase2Transition(boss) {
-    if (!boss || boss.defId !== 'molten_colossus' || !boss.hasTwoBarPhase2 || (boss.phase || 1) >= 2) return false;
+    if (!boss || (boss.defId !== 'molten_colossus' && boss.defId !== 'void_weaver') || !boss.hasTwoBarPhase2 || (boss.phase || 1) >= 2) return false;
+    var isVoidWeaver = (boss.defId === 'void_weaver');
     var dur = boss.phaseTransitionDur || 2.2;
     boss.phase = 2;
     boss.phase2Active = true;
@@ -3683,14 +4328,20 @@
     boss.channelCooldown = 8.0;
     boss.totemCooldown = 4.5;
     boss.patternIdx = 0;
+    boss.laserActive = 0;
+    boss.laserTimer = 0;
+    boss.gravityActive = false;
+    boss.gravityTimer = 0;
     if (boss.rig) {
       if (boss.rig.setStunned) boss.rig.setStunned(false);
       if (boss.rig.setFrozen) boss.rig.setFrozen(false);
       if (boss.rig.setBossPhase) boss.rig.setBossPhase(2);
+      if (boss.rig.setLaserState) boss.rig.setLaserState(false, 0, 2, null, false, false);
+      if (boss.rig.setGravityVortexVisible) boss.rig.setGravityVortexVisible(false);
     }
-    spawnVfxMesh('ring', { x: boss.x, z: boss.z, color: 0xff4500, targetRadius: 7.4, life: 0.56 });
-    spawnVfxMesh('ring', { x: boss.x, z: boss.z, color: 0xffe066, targetRadius: 5.2, life: 0.44 });
-    spawnSparkSpray(boss.x, 2.2, boss.z, 10, { color: 0xff9f1c, speed: 5.8, upSpeed: 5.2, life: 0.48 });
+    spawnVfxMesh('ring', { x: boss.x, z: boss.z, color: isVoidWeaver ? 0xc084fc : 0xff4500, targetRadius: 7.4, life: 0.56 });
+    spawnVfxMesh('ring', { x: boss.x, z: boss.z, color: isVoidWeaver ? 0xfde68a : 0xffe066, targetRadius: 5.2, life: 0.44 });
+    spawnSparkSpray(boss.x, 2.2, boss.z, 10, { color: isVoidWeaver ? 0xe879f9 : 0xff9f1c, speed: 5.8, upSpeed: 5.2, life: 0.48 });
     // Light radial shockwave knockback (non-lethal dramatic pushback!)
     var partyKB = [NS.state.player, NS.state.partner];
     for (var kbi = 0; kbi < partyKB.length; kbi++) {
@@ -3709,8 +4360,13 @@
     if (NS.engine.audio && NS.engine.audio.playBossPhase2Roar) NS.engine.audio.playBossPhase2Roar();
     if (NS.engine.camera) NS.engine.camera.addShake(0.48, 0.36);
     if (NS.engine.ui) {
-      NS.engine.ui.spawnFloatingText({ x: boss.x, y: 3.9, z: boss.z }, '階段 II · 熔核覺醒！', 'heavy');
-      NS.engine.ui.showToast('🔥 熔核鍛造巨像進入階段 II · 熔核覺醒！解放雙手超巨型熔核戰錘！');
+      if (isVoidWeaver) {
+        NS.engine.ui.spawnFloatingText({ x: boss.x, y: 3.9, z: boss.z }, '階段 II · 織命覺醒！', 'heavy');
+        NS.engine.ui.showToast('✦ 虛空織命者進入階段 II · 織命覺醒！展開星界光輪與雙持虛空光鐮！');
+      } else {
+        NS.engine.ui.spawnFloatingText({ x: boss.x, y: 3.9, z: boss.z }, '階段 II · 熔核覺醒！', 'heavy');
+        NS.engine.ui.showToast('🔥 熔核鍛造巨像進入階段 II · 熔核覺醒！解放雙手超巨型熔核戰錘！');
+      }
     }
     if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
       NS.engine.net.pushStateSyncNow();
@@ -3776,10 +4432,10 @@
     if (o.dmgMult && o.dmgMult > 0) dmg *= o.dmgMult;
     if (isCrit) dmg *= critMult;
 
-    // Phase 4A Heavy Iron Bulwark: frontal 120-deg cone blocks 65% damage unless poise-broken/frozen!
+    // Phase 4A/4B Heavy Shield Bulwark & Rift Guardian: frontal 120-deg cone blocks 65% damage unless poise-broken/frozen!
     var frontalBlocked = false;
-    if (enemy.defId === 'iron_bulwark' && enemy.stunTimer <= 0 && enemy.frozenTimer <= 0 && !o.ignoreFrontalBlock) {
-      var bDefBlk = NS.data.chapters && NS.data.chapters.enemies && NS.data.chapters.enemies.iron_bulwark;
+    if ((enemy.defId === 'iron_bulwark' || enemy.defId === 'rift_guardian') && enemy.stunTimer <= 0 && enemy.frozenTimer <= 0 && !o.ignoreFrontalBlock) {
+      var bDefBlk = NS.data.chapters && NS.data.chapters.enemies && NS.data.chapters.enemies[enemy.defId];
       var blockCos = Math.cos((((bDefBlk && bDefBlk.frontalBlockArcDeg) || 120) * 0.5) * Math.PI / 180);
       var fDir = NS.utils.yawToDir(enemy.facing || 0);
       var toAx = attacker.x - enemy.x;
@@ -3791,7 +4447,7 @@
         var blkDr = (bDefBlk && bDefBlk.frontalBlockDR) || 0.65;
         dmg *= (1 - blkDr);
         spawnSparkSpray(enemy.x + fDir.x * 0.65, 1.18, enemy.z + fDir.z * 0.65, 4, {
-          type: 'lava_spark', color: 0xfde047, speed: 3.4, upSpeed: 2.8, radius: 0.16, life: 0.24
+          type: 'lava_spark', color: enemy.defId === 'rift_guardian' ? 0xc084fc : 0xfde047, speed: 3.4, upSpeed: 2.8, radius: 0.16, life: 0.24
         });
         if (NS.engine.ui) {
           NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.45, z: enemy.z }, '格擋', 'info');
@@ -3821,12 +4477,57 @@
     if (enemy.stunTimer > 0) dmg *= (enemy.vulnMult || enemy.poiseBreakVulnMult || NS.config.POISE_VULN_MULT || 1.50);
     if (enemy.frozenTimer > 0) dmg *= (enemy.frostVulnMult || 1.25);
     if (enemy.shockVulnTimer > 0) dmg *= (enemy.shockVulnMult || 1.30);
+    if (enemy.voidVulnTimer > 0) dmg *= (enemy.voidVulnMult || 1.22);
     if (enemy.armorShredTimer > 0) dmg *= 1.2;
+
+    // Phase 4B Astral Hourglass: next hit after dodge applies 3.0s Astral Vulnerability (+22% dmg taken)!
+    if ((attacker.dodgeNextVulnBuff || 0) > 0 && !o.fromPrismBounce) {
+      var vSec = attacker.dodgeNextVulnBuff;
+      attacker.dodgeNextVulnBuff = 0;
+      enemy.voidVulnTimer = Math.max(enemy.voidVulnTimer || 0, vSec);
+      enemy.voidVulnMult = Math.max(enemy.voidVulnMult || 1.0, 1.22);
+      dmg *= 1.22;
+      if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.65, z: enemy.z }, '星界易傷！', 'skill');
+    }
 
     var finalDmg = Math.max(1, Math.round(dmg));
     enemy.hp = Math.max(0, enemy.hp - finalDmg);
     attacker.stats.dmgDealt += finalDmg;
     enemy.threat[attacker.id] = (enemy.threat[attacker.id] || 0) + finalDmg;
+
+    // Phase 4B Weaver Rift Prism: hitting stunned or status-afflicted enemy bounces a violet starbolt to a nearby enemy (0.6s CD)!
+    if ((mods.prismBounceCd || 0) > 0 && (attacker.prismBounceCdTimer || 0) <= 0 && !o.fromPrismBounce && !o.fromChainStorm) {
+      var hasPrismCond = (enemy.stunTimer > 0 || enemy.burnTimer > 0 || enemy.poisonTimer > 0 || enemy.shockVulnTimer > 0 || enemy.slowTimer > 0 || enemy.frozenTimer > 0 || enemy.voidVulnTimer > 0);
+      if (hasPrismCond) {
+        var pRange = mods.prismBounceRange || 7.2;
+        var pTarget = null;
+        var pBestD = Infinity;
+        for (var pbi = 0; pbi < NS.state.enemies.length; pbi++) {
+          var pCand = NS.state.enemies[pbi];
+          if (!pCand || pCand.hp <= 0 || pCand === enemy) continue;
+          var pd = NS.utils.dist2D(enemy.x, enemy.z, pCand.x, pCand.z);
+          if (pd <= pRange && pd < pBestD) {
+            pBestD = pd;
+            pTarget = pCand;
+          }
+        }
+        if (pTarget) {
+          attacker.prismBounceCdTimer = mods.prismBounceCd || 0.6;
+          spawnVfxMesh('jagged_lightning', {
+            x1: enemy.x, y1: 1.35, z1: enemy.z,
+            x2: pTarget.x, y2: 1.35, z2: pTarget.z,
+            color: 0xc084fc, coreColor: 0xfde68a,
+            segments: 5, thickness: 0.92, life: 0.28
+          });
+          applyDamageToEnemy(attacker, pTarget, {
+            dmg: Math.max(10, Math.round(finalDmg * (mods.prismBounceDmgPct || 0.55))),
+            poise: 8,
+            color: 0xc084fc,
+            fromPrismBounce: true
+          });
+        }
+      }
+    }
 
     // Dualblade T3-A 嗜血暴擊流: crit lifesteal + overheal converts to temporary shield!
     if (isCrit && w.id === 'melee_dualblade' && mods.dbCritLifestealPct > 0) {
@@ -4044,9 +4745,9 @@
       }
     }
 
-    // Phase 4A.3 True 2-Bar Boss: Bar 1 reaching 0 triggers 2.2s invulnerable Phase 2 Awakening instead of dying!
+    // Phase 4A.3 / 4B True 2-Bar Boss: Bar 1 reaching 0 triggers 2.2s invulnerable Phase 2 Awakening instead of dying!
     var triggeredPhase2 = false;
-    if (!enemy.isDummy && enemy.hp <= 0 && enemy.defId === 'molten_colossus' && enemy.hasTwoBarPhase2 && (enemy.phase || 1) < 2) {
+    if (!enemy.isDummy && enemy.hp <= 0 && (enemy.defId === 'molten_colossus' || enemy.defId === 'void_weaver') && enemy.hasTwoBarPhase2 && (enemy.phase || 1) < 2) {
       triggeredPhase2 = startBossPhase2Transition(enemy);
     }
 
@@ -4304,14 +5005,25 @@
             if (prevPh < 2 && en.phase >= 2 && NS.engine.ui) {
               NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.1, z: en.z }, '監工狂暴・重錘解放！', 'heavy');
             }
-          } else if (en.defId === 'molten_colossus') {
+          } else if (en.defId === 'astral_arbiter') {
+            en.weaponKey = en.phase >= 2 ? 'dual_void_greatswords' : 'astral_halberd';
+            if (en.rig && en.rig.setWeaponPhase) en.rig.setWeaponPhase(en.phase);
+            if (prevPh < 2 && en.phase >= 2 && NS.engine.ui) {
+              NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.1, z: en.z }, '星界裁決・雙劍解放！', 'heavy');
+            }
+          } else if (en.defId === 'molten_colossus' || en.defId === 'void_weaver') {
             if (en.rig && en.rig.setBossPhase) en.rig.setBossPhase(en.phase);
             if (prevPh < 2 && en.phase >= 2) {
               if (NS.engine.audio && NS.engine.audio.playBossPhase2Roar) NS.engine.audio.playBossPhase2Roar();
               if (NS.engine.camera) NS.engine.camera.addShake(0.42, 0.30);
               if (NS.engine.ui) {
-                NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.9, z: en.z }, '階段 II · 熔核覺醒！', 'heavy');
-                NS.engine.ui.showToast('🔥 熔核鍛造巨像進入階段 II · 熔核覺醒！');
+                if (en.defId === 'void_weaver') {
+                  NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.9, z: en.z }, '階段 II · 織命覺醒！', 'heavy');
+                  NS.engine.ui.showToast('✦ 虛空織命者進入階段 II · 織命覺醒！');
+                } else {
+                  NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.9, z: en.z }, '階段 II · 熔核覺醒！', 'heavy');
+                  NS.engine.ui.showToast('🔥 熔核鍛造巨像進入階段 II · 熔核覺醒！');
+                }
               }
             }
           }
@@ -4323,6 +5035,11 @@
         if (row[24] !== undefined) {
           en.phaseTransitionTimer = Math.max(0, dq(row[24]));
         }
+        if (row[25] !== undefined) en.laserActive = row[25] | 0;
+        if (row[26] !== undefined) en.laserAngle = dq(row[26]);
+        if (row[27] !== undefined && row[27] >= 2) en.laserCount = row[27] | 0;
+        if (row[28] !== undefined) en.gravityActive = !!row[28];
+        if (row[29] !== undefined && typeof row[29] === 'string') en.aiState = row[29];
         if (en.phaseTransitionTimer > 0) en.aiState = 'PHASE_TRANSITION';
         else if (en.channelTimer > 0 && en.stunTimer <= 0) en.aiState = 'CHANNELING';
         if (en.rig) {
@@ -4340,6 +5057,7 @@
         NS.state.enemies.splice(j, 1);
       }
     }
+    syncDynamicTotemObstacles(true);
   }
 
   function applyAuthoritativeStateSync(msg, opts) {
@@ -4393,6 +5111,7 @@
       else if (partner.downed && !partnerWasDowned) partner.bleedTimer = NS.config.DOWNED_BLEED_SEC;
       if (remoteSnap[12] !== undefined) partner.reviveProgress = Math.max(0, dq(remoteSnap[12]));
       if (remoteSnap[13] !== undefined) partner.moltenBurnTimer = Math.max(0, dq(remoteSnap[13]));
+      if (remoteSnap[14] !== undefined) partner.voidErosionTimer = Math.max(0, dq(remoteSnap[14]));
 
       if (partner.downed) {
         partner.spectating = false;
@@ -4459,6 +5178,7 @@
       else if (p.downed && !pWasDowned) p.bleedTimer = NS.config.DOWNED_BLEED_SEC;
       if (localSnap[12] !== undefined) p.reviveProgress = Math.max(0, dq(localSnap[12]));
       if (localSnap[13] !== undefined) p.moltenBurnTimer = Math.max(0, dq(localSnap[13]));
+      if (localSnap[14] !== undefined) p.voidErosionTimer = Math.max(0, dq(localSnap[14]));
 
       if (p.downed) {
         p.spectating = false;
@@ -4528,16 +5248,21 @@
           };
           var vVis = NS.engine.rig.createLavaVentVisual(window.THREE, _roomTracker, dq(row[1]), dq(row[2]), dq(row[3]) || 2.15, vOpts);
           _scene.add(vVis.group);
+          var isRectSync = (vOpts.trapType === 'steam_jet' || vOpts.trapType === 'radial_channel' || vOpts.trapType === 'astral_beam' || vOpts.trapType === 'void_radial_channel' || vOpts.trapType === 'ch3_void_fissure' || vOpts.trapType === 'ch3_obelisk_tether');
           lvTarget = {
             id: row[0],
             trapType: vOpts.trapType,
-            shape: (vOpts.trapType === 'steam_jet' || vOpts.trapType === 'radial_channel') ? 'rect' : 'circle',
+            shape: vOpts.trapType === 'ch3_spire_ripple' ? 'ring' : (vOpts.trapType === 'ch3_orrery_sweep' ? 'sweep' : (isRectSync ? 'rect' : 'circle')),
             x: dq(row[1]),
             z: dq(row[2]),
             radius: dq(row[3]) || 2.15,
             length: vOpts.length,
             width: vOpts.width,
             facing: vOpts.facing,
+            sweepDelta: 1.25,
+            innerR: 2.65,
+            outerR: 11.2,
+            bandHalfW: 0.78,
             phase: 'idle',
             timer: 1,
             phaseDur: 1,
@@ -4546,12 +5271,25 @@
           localVents.push(lvTarget);
         }
         if (lvTarget) {
+          lvTarget.x = dq(row[1]);
+          lvTarget.z = dq(row[2]);
+          if (row[8] !== undefined) lvTarget.length = dq(row[8]);
+          if (row[9] !== undefined) lvTarget.width = dq(row[9]);
+          if (row[10] !== undefined) lvTarget.facing = dq(row[10]);
           lvTarget.phase = row[4] === 2 ? 'erupt' : (row[4] === 1 ? 'warn' : 'idle');
           lvTarget.timer = Math.max(0, dq(row[5]));
           lvTarget.phaseDur = Math.max(0.05, dq(row[6]));
-          if (lvTarget.visual && lvTarget.visual.setPhase) {
-            var vProg = 1 - NS.utils.clamp(lvTarget.timer / lvTarget.phaseDur, 0, 1);
-            lvTarget.visual.setPhase(lvTarget.phase, vProg);
+          if (lvTarget.visual) {
+            if (lvTarget.visual.group) {
+              lvTarget.visual.group.position.set(lvTarget.x, 0, lvTarget.z);
+              if (lvTarget.shape === 'rect' || lvTarget.shape === 'sweep') lvTarget.visual.group.rotation.y = lvTarget.facing;
+            }
+            if (lvTarget.visual.setLength && lvTarget.length > 0.1) lvTarget.visual.setLength(lvTarget.length);
+            if (lvTarget.visual.syncTowerBeam) lvTarget.visual.syncTowerBeam();
+            if (lvTarget.visual.setPhase) {
+              var vProg = 1 - NS.utils.clamp(lvTarget.timer / lvTarget.phaseDur, 0, 1);
+              lvTarget.visual.setPhase(lvTarget.phase, vProg);
+            }
           }
         }
       }
@@ -4561,6 +5299,10 @@
       var nextOpenSync = !!msg.portalOpen;
       if (!!NS.state.run.portalOpen !== nextOpenSync) {
         NS.state.run.portalOpen = nextOpenSync;
+        if (nextOpenSync) {
+          NS.state.run.roomCleared = true;
+          shutdownRoomTraps();
+        }
         if (_env && _env.setPortalOpen) _env.setPortalOpen(nextOpenSync);
       }
     }
@@ -4599,8 +5341,13 @@
       run.chapterId = chapterId;
       var chDefFs = NS.data.chapters.chapters[chapterId];
       run.chapterIndex = (chDefFs && typeof chDefFs.index === 'number') ? chDefFs.index : (chapterId === 'ch2_forge' ? 1 : (chapterId === 'ch3_void' ? 2 : 0));
-      var mapInfo = NS.data.chapters.generateChapterMap(chapterId);
+      var mapInfo = NS.data.chapters.generateChapterRouteMap(chapterId, seed);
+      run.matchSeed = seed;
+      run.routeThemeKey = mapInfo.themeKey || 'mist_parchment';
+      run.routeMapHash = mapInfo.hash || '';
+      run.totalLayers = mapInfo.totalLayers || 9;
       run.mapNodes = mapInfo.nodes;
+      run.visitedNodeIds = Array.isArray(msg.visitedNodeIds) ? msg.visitedNodeIds.slice() : ['n_start'];
       run.totalCountedTarget = mapInfo.minCountedRooms;
       run.countedRoomsCleared = msg.stageIndex || 0;
       if (Array.isArray(msg.clearedNodeIds)) run.clearedNodeIds = msg.clearedNodeIds.slice();
@@ -4635,6 +5382,8 @@
 
     if (msg.portalOpen && NS.state.run.active && !NS.state.run.portalOpen) {
       NS.state.run.portalOpen = true;
+      NS.state.run.roomCleared = true;
+      shutdownRoomTraps();
       if (_env && _env.setPortalOpen) _env.setPortalOpen(true);
     }
     if (NS.state.partner && net && net.syncRemoteMoveTarget) {
@@ -4653,6 +5402,9 @@
     if (NS.state.run && NS.state.run.active) {
       NS.state.run.killsThisRun = (NS.state.run.killsThisRun || 0) + 1;
     }
+    if (enemy && (enemy.defId === 'furnace_core' || enemy.defId === 'void_crystal')) {
+      syncDynamicTotemObstacles(false);
+    }
     if (!fromNetwork && NS.state.run.active && NS.state.run.mode === 'coop' && NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost()) {
       NS.engine.net.broadcastKillEvent({
         enemyId: enemy.id,
@@ -4665,6 +5417,9 @@
       });
     }
     var baseGold = enemy.gold || 5;
+    if (NS.state.run && NS.state.run.active && NS.state.run.currentRoomIsElite) {
+      baseGold = Math.round(baseGold * 1.4);
+    }
     if (p) {
       var pGold = Math.round(baseGold * (1 + ((p.computedMods && p.computedMods.goldPct) || 0)));
       p.gold += pGold;
@@ -4679,7 +5434,7 @@
 
     spawnVfxMesh('ring', { x: enemy.x, z: enemy.z, color: 0x4ade80, targetRadius: enemy.isBoss ? 4.8 : 1.9, life: 0.34 });
     if (enemy.isTotem && NS.engine.ui) {
-      var totKillTxt = enemy.defId === 'furnace_core' ? '擊碎熔核爐芯！' : '擊碎再生圖騰！';
+      var totKillTxt = enemy.defId === 'furnace_core' ? '擊碎熔核爐芯！' : (enemy.defId === 'void_crystal' ? '擊碎虛空裂隙水晶！' : '擊碎再生圖騰！');
       NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.3, z: enemy.z }, totKillTxt, 'poise');
     }
     if (enemy.rig) {
@@ -4713,6 +5468,39 @@
     var mods = actor.computedMods || createEmptyMods();
     var dOpts = dmgOpts || {};
     var dmg = rawDmg;
+
+    // Phase 4B Void Erosion debuff: +15% damage taken on incoming hits!
+    if ((actor.voidErosionTimer || 0) > 0 && !dOpts.fromVoidErosion) {
+      dmg *= 1.15;
+    }
+
+    // Phase 4B Void Refract Cloak: auto-shield every 10s reduces single hit by 35% + knocks back enemies within 3.2m!
+    if (actor.voidCloakReady && (mods.voidShieldDrPct || 0) > 0 && !dOpts.fromVoidErosion && !dOpts.fromMoltenBurn) {
+      actor.voidCloakReady = false;
+      actor.voidShieldCd = mods.voidShieldIntervalSec || 10.0;
+      var cloakDr = NS.utils.clamp(mods.voidShieldDrPct, 0, 0.65);
+      var cloakReduced = Math.round(dmg * cloakDr);
+      dmg -= cloakReduced;
+      actor.stats.dmgTakenBlocked += cloakReduced;
+      var kbR = mods.voidShieldKnockbackR || 3.2;
+      spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: 0xc084fc, targetRadius: kbR, life: 0.34 });
+      for (var kbi2 = 0; kbi2 < NS.state.enemies.length; kbi2++) {
+        var kbEn = NS.state.enemies[kbi2];
+        if (!kbEn || kbEn.hp <= 0 || kbEn.isDummy || kbEn.isTotem) continue;
+        var kdx2 = kbEn.x - actor.x;
+        var kdz2 = kbEn.z - actor.z;
+        var kd2 = Math.sqrt(kdx2 * kdx2 + kdz2 * kdz2);
+        if (kd2 <= kbR + kbEn.radius) {
+          var kbPush = kbEn.isBoss ? 0.9 : 2.35;
+          var knx = kd2 > 0.01 ? kdx2 / kd2 : 1;
+          var knz = kd2 > 0.01 ? kdz2 / kd2 : 0;
+          kbEn.x += knx * kbPush;
+          kbEn.z += knz * kbPush;
+          clampEnemyToArena(kbEn);
+        }
+      }
+      if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: actor.x, y: 2.45, z: actor.z }, '虛空折光 -35%！', 'skill');
+    }
 
     // Phase 4A Molten Striders / Forge Core: Lava Vent & Magma Pool DR (-35% / -20%)!
     if (dOpts.isLavaHazard && (mods.lavaHazardDrPct || 0) > 0) {
@@ -4778,6 +5566,14 @@
       actor.moltenBurnTickAccum = 0;
       if (NS.engine.ui) {
         NS.engine.ui.spawnFloatingText({ x: actor.x, y: 2.55, z: actor.z }, '🔥 熔核燃燒!', 'heavy');
+      }
+    }
+    // Phase 4B Void Weaver Crystal-Overload Void Erosion (4.0s DoT + 15% dmg taken!)
+    if (dOpts.applyVoidErosion && actor.hp > 0 && !actor.downed) {
+      actor.voidErosionTimer = 4.0;
+      actor.voidErosionTickAccum = 0;
+      if (NS.engine.ui) {
+        NS.engine.ui.spawnFloatingText({ x: actor.x, y: 2.55, z: actor.z }, '✦ 虛空侵蝕!', 'heavy');
       }
     }
 
@@ -4970,12 +5766,11 @@
     var group = new THREE.Group();
 
     if (o.isEnergyArrow || o.isBouncingArrow) {
-      // Phase 2.11 Magic Bow: Radiant cyan-violet dual-tone Energy Arrow + Fake Bloom + crossed feathered vfx_trail_grad wake!
+      // Phase 4B.4 Batched Magic Bow Energy Arrow: 4 DC instead of 8 DC (batched fins + wakes into 1 InstancedMesh!)
       _lastAttackAlign.vfx3dCounts.magicbow += 1;
       var shaftGeo = vfxGeo('energyArrowShaft', function () { return new THREE.CylinderGeometry(0.028, 0.028, 1.24, 6); });
       var headGeo = vfxGeo('energyArrowHead', function () { return new THREE.ConeGeometry(0.098, 0.34, 4); });
-      var finPlaneGeo = vfxGeo('energyArrowFinP', function () { return new THREE.PlaneGeometry(0.28, 0.34); });
-      var wakeGeo = vfxGeo('energyArrowWake', function () { return new THREE.PlaneGeometry(0.32, 1.45); });
+      var unitPGeo = vfxGeo('vfxUnitPlane', function () { return new THREE.PlaneGeometry(1, 1); });
 
       var isChain = !!o.carryChainLightning;
       var glowMat = new THREE.MeshBasicMaterial({ color: isChain ? 0xe879f9 : 0x38d9ff, transparent: true, opacity: 0.96, fog: false });
@@ -4984,32 +5779,22 @@
         map: vfxTex('vfx_trail_grad'), color: isChain ? 0xe879f9 : 0x38d9ff, transparent: true, opacity: 0.88,
         side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
       });
-      var wakeVioMat = new THREE.MeshBasicMaterial({
-        map: vfxTex('vfx_trail_grad'), color: isChain ? 0x38d9ff : 0xc084fc, transparent: true, opacity: 0.78,
-        side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
-      });
-      _lastAttackAlign.vfxAdditiveCount += 2;
+      _lastAttackAlign.vfxAdditiveCount += 1;
 
       var aShaft = new THREE.Mesh(shaftGeo, coreMat);
       aShaft.rotation.x = Math.PI * 0.5;
       var aHead = new THREE.Mesh(headGeo, glowMat);
       aHead.rotation.x = Math.PI * 0.5;
       aHead.position.z = 0.72;
-      var aFinH = new THREE.Mesh(finPlaneGeo, wakeVioMat);
-      aFinH.rotation.set(Math.PI * 0.5, 0, 0);
-      aFinH.position.z = -0.46;
-      var aFinV = new THREE.Mesh(finPlaneGeo, wakeCyanMat);
-      aFinV.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0);
-      aFinV.position.z = -0.46;
-      var aWakeH = new THREE.Mesh(wakeGeo, wakeCyanMat);
-      aWakeH.rotation.set(Math.PI * 0.5, 0, 0);
-      aWakeH.position.z = -1.02;
-      var aWakeV = new THREE.Mesh(wakeGeo, wakeVioMat);
-      aWakeV.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0);
-      aWakeV.position.z = -1.02;
-      group.add(aShaft, aHead, aFinH, aFinV, aWakeH, aWakeV);
-      addSoftSprite(group, 'vfx_soft_glow', isChain ? 0xe879f9 : 0x38d9ff, 0.85, 0.88, 0.88, 0, 0, 0.62);
-      addSoftSprite(group, 'vfx_impact_cross', 0xffffff, 0.92, 0.56, 0.56, 0, 0, 0.72);
+      var aWakeInst = new THREE.InstancedMesh(unitPGeo, wakeCyanMat, 4);
+      var aD = new THREE.Object3D();
+      aD.position.set(0, 0, -0.46); aD.rotation.set(Math.PI * 0.5, 0, 0); aD.scale.set(0.28, 0.34, 1); aD.updateMatrix(); aWakeInst.setMatrixAt(0, aD.matrix);
+      aD.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0); aD.updateMatrix(); aWakeInst.setMatrixAt(1, aD.matrix);
+      aD.position.set(0, 0, -1.02); aD.rotation.set(Math.PI * 0.5, 0, 0); aD.scale.set(0.32, 1.45, 1); aD.updateMatrix(); aWakeInst.setMatrixAt(2, aD.matrix);
+      aD.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0); aD.updateMatrix(); aWakeInst.setMatrixAt(3, aD.matrix);
+      aWakeInst.instanceMatrix.needsUpdate = true;
+      group.add(aShaft, aHead, aWakeInst);
+      addSoftSprite(group, 'vfx_impact_cross', isChain ? 0xe879f9 : 0x38d9ff, 0.92, 0.78, 0.78, 0, 0, 0.68);
 
       var arrowScale = o.isBouncingArrow ? (isChain ? 1.32 : 1.22) : 1.05;
       group.scale.set(arrowScale, arrowScale, arrowScale);
@@ -5057,27 +5842,24 @@
       pwCone.rotation.x = Math.PI * 0.5;
       pwCone.position.z = 0.14;
       windWrap.add(pwCone);
-      var pwWakeH = new THREE.Mesh(pwWakeGeo, pwWakeMat);
-      pwWakeH.rotation.set(Math.PI * 0.5, 0, 0);
-      pwWakeH.position.z = -1.15;
-      var pwWakeV = new THREE.Mesh(pwWakeGeo, pwWakeMat);
-      pwWakeV.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0);
-      pwWakeV.position.z = -1.15;
-      group.add(pwShaft, pwHead, windWrap, pwWakeH, pwWakeV);
+      var pwWakeInst = new THREE.InstancedMesh(pwWakeGeo, pwWakeMat, 2);
+      var pwD = new THREE.Object3D();
+      pwD.position.set(0, 0, -1.15); pwD.rotation.set(Math.PI * 0.5, 0, 0); pwD.scale.set(1, 1, 1); pwD.updateMatrix(); pwWakeInst.setMatrixAt(0, pwD.matrix);
+      pwD.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0); pwD.updateMatrix(); pwWakeInst.setMatrixAt(1, pwD.matrix);
+      pwWakeInst.instanceMatrix.needsUpdate = true;
+      group.add(pwShaft, pwHead, windWrap, pwWakeInst);
       addSoftSprite(group, 'vfx_soft_glow', 0xa7f3d0, 0.80, 0.92, 0.92, 0, 0, 0.78);
       group.userData.windCone = windWrap;
     } else if (o.isLongbowArrow) {
-      // Phase 2.11 Longbow Normal Arrow: Readable thicker physical shaft + bright arrowhead + pale-gold feathered wake!
+      // Phase 4B.4 Batched Longbow Normal Arrow: 4 DC instead of 7 DC!
       _lastAttackAlign.vfx3dCounts.longbow += 1;
       var lbShaftGeo = vfxGeo('lb_norm_shaft', function () { return new THREE.CylinderGeometry(0.036, 0.036, 1.38, 6); });
       var lbHeadGeo = vfxGeo('lb_norm_head', function () { return new THREE.ConeGeometry(0.105, 0.34, 4); });
-      var lbFinGeo = vfxGeo('lb_norm_fin', function () { return new THREE.PlaneGeometry(0.24, 0.32); });
-      var lbWakeGeo = vfxGeo('lb_norm_wake', function () { return new THREE.PlaneGeometry(0.26, 1.28); });
+      var lbUnitGeo = vfxGeo('vfxUnitPlane', function () { return new THREE.PlaneGeometry(1, 1); });
       var lbShaftMat = new THREE.MeshBasicMaterial({ color: 0xfde68a, fog: false });
       var lbHeadMat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
-      var lbFinMat = new THREE.MeshBasicMaterial({ color: 0x6ee7b7, transparent: true, opacity: 0.90, side: THREE.DoubleSide, fog: false });
       var lbWakeMat = new THREE.MeshBasicMaterial({
-        map: vfxTex('vfx_trail_grad'), color: 0xffe082, transparent: true, opacity: 0.84,
+        map: vfxTex('vfx_trail_grad'), color: 0xffe082, transparent: true, opacity: 0.86,
         side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
       });
       _lastAttackAlign.vfxAdditiveCount += 1;
@@ -5087,22 +5869,17 @@
       var lbHead = new THREE.Mesh(lbHeadGeo, lbHeadMat);
       lbHead.rotation.x = Math.PI * 0.5;
       lbHead.position.z = 0.76;
-      var lbFinH = new THREE.Mesh(lbFinGeo, lbFinMat);
-      lbFinH.rotation.set(Math.PI * 0.5, 0, 0);
-      lbFinH.position.z = -0.58;
-      var lbFinV = new THREE.Mesh(lbFinGeo, lbFinMat);
-      lbFinV.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0);
-      lbFinV.position.z = -0.58;
-      var lbWakeH = new THREE.Mesh(lbWakeGeo, lbWakeMat);
-      lbWakeH.rotation.set(Math.PI * 0.5, 0, 0);
-      lbWakeH.position.z = -1.04;
-      var lbWakeV = new THREE.Mesh(lbWakeGeo, lbWakeMat);
-      lbWakeV.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0);
-      lbWakeV.position.z = -1.04;
-      group.add(lbShaft, lbHead, lbFinH, lbFinV, lbWakeH, lbWakeV);
+      var lbWakeInst = new THREE.InstancedMesh(lbUnitGeo, lbWakeMat, 4);
+      var lbD = new THREE.Object3D();
+      lbD.position.set(0, 0, -0.58); lbD.rotation.set(Math.PI * 0.5, 0, 0); lbD.scale.set(0.24, 0.32, 1); lbD.updateMatrix(); lbWakeInst.setMatrixAt(0, lbD.matrix);
+      lbD.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0); lbD.updateMatrix(); lbWakeInst.setMatrixAt(1, lbD.matrix);
+      lbD.position.set(0, 0, -1.04); lbD.rotation.set(Math.PI * 0.5, 0, 0); lbD.scale.set(0.26, 1.28, 1); lbD.updateMatrix(); lbWakeInst.setMatrixAt(2, lbD.matrix);
+      lbD.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0); lbD.updateMatrix(); lbWakeInst.setMatrixAt(3, lbD.matrix);
+      lbWakeInst.instanceMatrix.needsUpdate = true;
+      group.add(lbShaft, lbHead, lbWakeInst);
       addSoftSprite(group, 'vfx_soft_glow', 0xffe082, 0.72, 0.56, 0.56, 0, 0, 0.72);
     } else if (o.isCrossbowBolt) {
-      // Phase 2.11 Crossbow & Turret Bolt: High-speed sculpted metallic bolt + tight short orange-gold feathered wake (ZERO laser lines!)
+      // Phase 4B.4 Batched Crossbow & Turret Bolt: 3 DC instead of 5 DC (massive win during Dual Overdrive + Turret barrage!)
       _lastAttackAlign.vfx3dCounts.crossbow += 1;
       var cbShaftGeo = vfxGeo('cb_bolt_shaft', function () { return new THREE.CylinderGeometry(0.032, 0.032, 0.82, 6); });
       var cbHeadGeo = vfxGeo('cb_bolt_head', function () { return new THREE.ConeGeometry(0.088, 0.26, 4); });
@@ -5120,14 +5897,12 @@
       var cbHead = new THREE.Mesh(cbHeadGeo, cbHeadMat);
       cbHead.rotation.x = Math.PI * 0.5;
       cbHead.position.z = 0.48;
-      var cbWakeH = new THREE.Mesh(cbWakeGeo, cbWakeMat);
-      cbWakeH.rotation.set(Math.PI * 0.5, 0, 0);
-      cbWakeH.position.z = -0.64;
-      var cbWakeV = new THREE.Mesh(cbWakeGeo, cbWakeMat);
-      cbWakeV.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0);
-      cbWakeV.position.z = -0.64;
-      group.add(cbShaft, cbHead, cbWakeH, cbWakeV);
-      addSoftSprite(group, 'vfx_soft_glow', color, 0.78, 0.44, 0.44, 0, 0, 0.46);
+      var cbWakeInst = new THREE.InstancedMesh(cbWakeGeo, cbWakeMat, 2);
+      var cbD = new THREE.Object3D();
+      cbD.position.set(0, 0, -0.64); cbD.rotation.set(Math.PI * 0.5, 0, 0); cbD.scale.set(1, 1, 1); cbD.updateMatrix(); cbWakeInst.setMatrixAt(0, cbD.matrix);
+      cbD.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0); cbD.updateMatrix(); cbWakeInst.setMatrixAt(1, cbD.matrix);
+      cbWakeInst.instanceMatrix.needsUpdate = true;
+      group.add(cbShaft, cbHead, cbWakeInst);
     } else {
       var pCylGeo = vfxGeo('projBoltUnit', function () { return new THREE.CylinderGeometry(0.06, 0.06, 1.0, 6); });
       var mesh = new THREE.Mesh(pCylGeo, new THREE.MeshBasicMaterial({ color: color, fog: false }));
@@ -5184,6 +5959,9 @@
       isFullCharge: !!o.isFullCharge,
       isExplosiveBolt: !!o.isExplosiveBolt,
       explosiveDmg: o.explosiveDmg || 0,
+      homing: !!o.homing,
+      homingTurnRate: o.homingTurnRate || 0,
+      applyVoidErosion: !!o.applyVoidErosion,
       color: color,
       hitIds: {},
       mesh: group
@@ -5230,57 +6008,57 @@
       starAmb.position.y = 0.04;
       group.add(starAmb, decalBase);
     } else if (o.kind === 'vortex') {
-      // Phase 2.11 Magic Bow Q: Style-1 High-Speed Spinning Fluid Nebula Layers + Singularity Fake Bloom + 8 Slender Energy Filaments (ZERO wireframe cones/blocks!)
+      // Phase 4B.1 Calm Magic Bow Q Astrolabe Vortex: low-glare deep-indigo translucent astrolabe base + delicate pale-gold inward starlight streamlines & soft perimeter (ZERO blinding glare!)
       _lastAttackAlign.vfx3dCounts.magicbow += 1;
       var nebMat1 = new THREE.MeshBasicMaterial({
-        map: vfxTex('vfx_vortex_nebula'), color: 0x38d9ff, transparent: true, opacity: 0.92,
-        side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
+        map: vfxTex('vfx_astrolabe_vortex'), color: 0x6366f1, transparent: true, opacity: 0.42,
+        side: THREE.DoubleSide, blending: THREE.NormalBlending, depthWrite: false, fog: false
       });
       var nebMat2 = new THREE.MeshBasicMaterial({
-        map: vfxTex('vfx_vortex_nebula'), color: 0xc084fc, transparent: true, opacity: 0.74,
+        map: vfxTex('vfx_astrolabe_vortex'), color: 0xfde68a, transparent: true, opacity: 0.36,
         side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
       });
       var nebMat3 = new THREE.MeshBasicMaterial({
-        map: vfxTex('vfx_vortex_nebula'), color: 0x7dd3fc, transparent: true, opacity: 0.56,
+        color: 0xa5b4fc, transparent: true, opacity: 0.38,
         side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
       });
-      _lastAttackAlign.vfxAdditiveCount += 3;
+      _lastAttackAlign.vfxAdditiveCount += 2;
 
       vortexLayer1 = new THREE.Mesh(decalGeo, nebMat1);
       vortexLayer1.rotation.x = -Math.PI * 0.5;
-      vortexLayer1.scale.set(rad * 2.22, rad * 2.22, 1);
-      vortexLayer1.position.y = 0.07;
+      vortexLayer1.scale.set(rad * 2.08, rad * 2.08, 1);
+      vortexLayer1.position.y = 0.058;
 
       vortexLayer2 = new THREE.Mesh(decalGeo, nebMat2);
       vortexLayer2.rotation.x = -Math.PI * 0.5;
-      vortexLayer2.scale.set(rad * 1.68, rad * 1.68, 1);
-      vortexLayer2.position.y = 0.44;
+      vortexLayer2.scale.set(rad * 1.94, rad * 1.94, 1);
+      vortexLayer2.position.y = 0.082;
 
-      vortexLayer3 = new THREE.Mesh(decalGeo, nebMat3);
+      var perimGeo = vfxGeo('mb_vortex_perim', function () { return new THREE.RingGeometry(0.95, 1.00, 36); });
+      vortexLayer3 = new THREE.Mesh(perimGeo, nebMat3);
       vortexLayer3.rotation.x = -Math.PI * 0.5;
-      vortexLayer3.scale.set(rad * 1.12, rad * 1.12, 1);
-      vortexLayer3.position.y = 0.90;
+      vortexLayer3.scale.set(rad, rad, 1);
+      vortexLayer3.position.y = 0.068;
 
       vortexCoreGlow = new THREE.Group();
-      vortexCoreGlow.position.y = 0.62;
-      addSoftSprite(vortexCoreGlow, 'vfx_soft_glow', 0x38d9ff, 0.54, 1.95, 1.95, 0, 0, 0);
-      addSoftSprite(vortexCoreGlow, 'vfx_soft_glow', 0xd946ef, 0.46, 1.45, 1.45, 0, 0.10, 0);
-      addSoftSprite(vortexCoreGlow, 'vfx_impact_cross', 0xe0f2fe, 0.78, 1.35, 1.35, 0, 0.05, 0);
+      vortexCoreGlow.position.y = 0.32;
+      addSoftSprite(vortexCoreGlow, 'vfx_soft_glow', 0x4f46e5, 0.30, 1.35, 1.35, 0, 0, 0);
+      addSoftSprite(vortexCoreGlow, 'vfx_impact_cross', 0xfde68a, 0.42, 0.85, 0.85, 0, 0.04, 0);
 
-      var filGeo = vfxGeo('mb_vortex_fil', function () { return new THREE.PlaneGeometry(0.18, 1.25); });
-      var filCyanMat = new THREE.MeshBasicMaterial({
-        map: vfxTex('vfx_trail_grad'), color: 0x67e8f9, transparent: true, opacity: 0.90,
+      var filGeo = vfxGeo('mb_vortex_fil', function () { return new THREE.PlaneGeometry(0.11, 0.95); });
+      var filGoldMat = new THREE.MeshBasicMaterial({
+        map: vfxTex('vfx_trail_grad'), color: 0xfde68a, transparent: true, opacity: 0.44,
         side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
       });
-      var filVioMat = new THREE.MeshBasicMaterial({
-        map: vfxTex('vfx_trail_grad'), color: 0xe879f9, transparent: true, opacity: 0.86,
+      var filIndMat = new THREE.MeshBasicMaterial({
+        map: vfxTex('vfx_trail_grad'), color: 0x818cf8, transparent: true, opacity: 0.38,
         side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
       });
       _lastAttackAlign.vfxAdditiveCount += 2;
       vortexStreams = [];
-      for (var vsi = 0; vsi < 8; vsi++) {
-        var stRibbon = new THREE.Mesh(filGeo, vsi % 2 === 0 ? filCyanMat : filVioMat);
-        stRibbon.userData = { idx: vsi, phase: vsi / 8, baseAng: (vsi / 8) * Math.PI * 2 };
+      for (var vsi = 0; vsi < 6; vsi++) {
+        var stRibbon = new THREE.Mesh(filGeo, vsi % 2 === 0 ? filGoldMat : filIndMat);
+        stRibbon.userData = { idx: vsi, phase: vsi / 6, baseAng: (vsi / 6) * Math.PI * 2 };
         group.add(stRibbon);
         vortexStreams.push(stRibbon);
       }
@@ -5360,6 +6138,8 @@
       vortexLayer1: vortexLayer1,
       vortexLayer2: vortexLayer2,
       vortexLayer3: vortexLayer3,
+      vortexStyle: o.kind === 'vortex' ? 'calm_astrolabe' : '',
+      maxLayerOpacity: o.kind === 'vortex' ? 0.44 : 1.0,
       vortexCoreGlow: vortexCoreGlow,
       vortexStreams: vortexStreams,
       flameChildren: flameChildren,
@@ -5721,6 +6501,14 @@
     actor.postDodgeShadowTimer = 1.6;
     if (actor.computedMods && actor.computedMods.postDodgeHasteSec > 0) {
       actor.postDodgeHasteTimer = actor.computedMods.postDodgeHasteSec;
+    }
+    // Phase 4B Astral Hourglass: Dodge reduces Q/E cooldown by 1.5s + next hit applies 3.0s Astral Vuln!
+    if (actor.computedMods && (actor.computedMods.dodgeSkillCdrSec || 0) > 0) {
+      var hCdr = actor.computedMods.dodgeSkillCdrSec;
+      actor.cdSkill1 = Math.max(0, (actor.cdSkill1 || 0) - hCdr);
+      actor.cdSkill2 = Math.max(0, (actor.cdSkill2 || 0) - hCdr);
+      actor.dodgeNextVulnBuff = Math.max(actor.dodgeNextVulnBuff || 0, actor.computedMods.dodgeNextVulnSec || 3.0);
+      spawnVfxMesh('ring', { x: actor.x, z: actor.z, color: 0xc084fc, targetRadius: 2.1, life: 0.28 });
     }
 
     var len = Math.sqrt((dirX || 0) * (dirX || 0) + (dirZ || 0) * (dirZ || 0));
@@ -6754,8 +7542,8 @@
       }
     }
 
-    // Phase 4A.2 Target-Lock Hysteresis for Mortar / Ranged Turrets (eliminates equidistant aim jitter!)
-    var useHysteresis = (en.archetype === 'mortar' || en.archetype === 'ranged');
+    // Phase 4A.2 / 4B Target-Lock Hysteresis for Mortar / Ranged / Astral Arcanist (eliminates equidistant aim jitter!)
+    var useHysteresis = (en.archetype === 'mortar' || en.archetype === 'ranged' || en.archetype === 'arcanist');
     if (useHysteresis) {
       if (en.targetLockTimer > 0 && dt) en.targetLockTimer = Math.max(0, en.targetLockTimer - dt);
       var curLocked = null;
@@ -6791,7 +7579,9 @@
     for (var i = 0; i < candidates.length; i++) {
       var a = candidates[i];
       var d = NS.utils.dist2D(en.x, en.z, a.x, a.z);
-      var score = (en.threat[a.id] || 0) + Math.max(0, 120 - d * 12);
+      var score = (en.archetype === 'stalker')
+        ? ((en.threat[a.id] || 0) * 0.4 + (a.role === 'ranged' ? 85 : 0) + d * 8)
+        : ((en.threat[a.id] || 0) + Math.max(0, 120 - d * 12));
       if (score > bestScore) {
         bestScore = score;
         best = a;
@@ -6831,6 +7621,8 @@
     boss.interruptMaxPoise = intPoise;
     boss.interruptPoise = intPoise;
     boss.channelCooldown = (bDef && bDef.channelCooldownSec) || 22.0;
+    boss.laserActive = 0;
+    boss.gravityActive = false;
     spawnTelegraph({
       type: 'circle',
       x: boss.x,
@@ -6839,13 +7631,21 @@
       duration: dur,
       onResolve: function () {}
     });
-    spawnVfxMesh('ring', { x: boss.x, z: boss.z, color: boss.defId === 'molten_colossus' ? 0xff5722 : 0xfacc15, targetRadius: 5.5, life: 0.45 });
+    spawnVfxMesh('ring', {
+      x: boss.x,
+      z: boss.z,
+      color: boss.defId === 'void_weaver' ? 0xc084fc : (boss.defId === 'molten_colossus' ? 0xff5722 : 0xfacc15),
+      targetRadius: 5.5,
+      life: 0.45
+    });
     if (NS.engine.audio) NS.engine.audio.playWarning();
     if (NS.engine.ui) {
       NS.engine.ui.spawnFloatingText({ x: boss.x, y: 3.6, z: boss.z }, '⚡ 集中削韌打斷！', 'poise');
-      var chMsg = boss.defId === 'molten_colossus'
-        ? '熔核鍛造巨像蓄力熔爐毀滅重擊！⚡ 集中削韌打斷！'
-        : '古樹守衛正在蓄力震盪波！⚡ 集中削韌打斷！';
+      var chMsg = boss.defId === 'void_weaver'
+        ? '虛空織命者正在凝聚終焉星爆！⚡ 集中削韌打斷！'
+        : (boss.defId === 'molten_colossus'
+            ? '熔核鍛造巨像蓄力熔爐毀滅重擊！⚡ 集中削韌打斷！'
+            : '古樹守衛正在蓄力震盪波！⚡ 集中削韌打斷！');
       NS.engine.ui.showToast(chMsg);
     }
     if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
@@ -6858,7 +7658,8 @@
     if (!boss || !boss.isBoss || boss.hp <= 0) return [];
     var bDef = NS.data.chapters && NS.data.chapters.enemies && NS.data.chapters.enemies[boss.defId];
     var totemDefId = (bDef && bDef.totemDefId) || 'sapling_totem';
-    var isCore = totemDefId === 'furnace_core';
+    var isCore = (totemDefId === 'furnace_core' || totemDefId === 'void_crystal');
+    var isVoidCrystal = (totemDefId === 'void_crystal');
     var maxActive = (bDef && bDef.totemMaxActive) || 2;
     var liveTotems = 0;
     for (var i = 0; i < NS.state.enemies.length; i++) {
@@ -6873,7 +7674,7 @@
     for (var t = 0; t < toSpawn; t++) {
       var tx, tz;
       if (isCore) {
-        // Place furnace_core on unoccupied lateral high-pressure pedestals
+        // Place furnace_core / void_crystal on unoccupied lateral pedestals
         var ped = corePedestals[(liveTotems + t) % corePedestals.length];
         tx = ped.x;
         tz = ped.z;
@@ -6886,14 +7687,17 @@
       if (tot) {
         tot.linkedBossId = boss.id;
         spawned.push(tot);
-        spawnVfxMesh('ring', { x: tot.x, z: tot.z, color: isCore ? 0xff5722 : 0x34d399, targetRadius: 2.4, life: 0.40 });
+        spawnVfxMesh('ring', { x: tot.x, z: tot.z, color: isVoidCrystal ? 0xc084fc : (isCore ? 0xff5722 : 0x34d399), targetRadius: 2.4, life: 0.40 });
       }
     }
     if (spawned.length > 0) {
+      syncDynamicTotemObstacles(true);
       if (NS.engine.ui) {
-        NS.engine.ui.showToast(isCore
-          ? '熔爐過載！雙側高壓熔核爐芯啟動，遠程請優先摧毀！'
-          : '古樹召喚了「再生樹苗圖騰」！遠程請優先集火擊碎！');
+        NS.engine.ui.showToast(isVoidCrystal
+          ? '✦ 虛空過載！雙側虛空裂隙水晶啟動，遠程請優先摧毀！'
+          : (isCore
+              ? '熔爐過載！雙側高壓熔核爐芯啟動，遠程請優先摧毀！'
+              : '古樹召喚了「再生樹苗圖騰」！遠程請優先集火擊碎！'));
       }
       if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
         NS.engine.net.pushStateSyncNow();
@@ -6960,7 +7764,7 @@
         spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xef4444, targetRadius: 12.2, life: 0.55 });
         spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xfacc15, targetRadius: 8.4, life: 0.42 });
         if (NS.engine.camera) NS.engine.camera.addShake(0.42, 0.32);
-        if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.4, z: en.z }, en.defId === 'molten_colossus' ? '熔爐毀滅衝擊！' : '古樹震盪波！', 'heavy');
+        if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.4, z: en.z }, en.defId === 'void_weaver' ? '終焉星爆！' : (en.defId === 'molten_colossus' ? '熔爐毀滅衝擊！' : '古樹震盪波！'), 'heavy');
         var party = [NS.state.player, NS.state.partner];
         for (var pi = 0; pi < party.length; pi++) {
           var acP = party[pi];
@@ -7006,6 +7810,183 @@
       return;
     }
 
+    if (en.aiState === 'LASER_WINDUP' || en.aiState === 'LASER_SWEEP') {
+      en.laserTimer -= dt;
+      var liveVC = 0;
+      for (var vci = 0; vci < NS.state.enemies.length; vci++) {
+        if (NS.state.enemies[vci].defId === 'void_crystal' && NS.state.enemies[vci].hp > 0) liveVC += 1;
+      }
+      en.laserCount = liveVC > 0 ? 3 : 2;
+      if (en.aiState === 'LASER_WINDUP') {
+        en.laserActive = 1;
+        if (en.laserTimer <= 0) {
+          en.aiState = 'LASER_SWEEP';
+          en.laserActive = 2;
+          en.laserTimer = (en.activePattern && en.activePattern.duration) || 3.4;
+          en.laserTickAccum = 0.25;
+          if (NS.engine.audio) NS.engine.audio.playWarning();
+          if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+            NS.engine.net.pushStateSyncNow();
+          }
+        }
+      } else {
+        en.laserActive = 2;
+        en.laserAngle = (en.laserAngle || 0) + 0.92 * dt;
+        en.laserTickAccum = (en.laserTickAccum || 0) + dt;
+        if (en.laserTickAccum >= 0.30) {
+          en.laserTickAccum = 0;
+          var maxL = en.laserLength || 13.4;
+          var lParty = [NS.state.player, NS.state.partner];
+          for (var biL = 0; biL < en.laserCount; biL++) {
+            var bAng = en.laserAngle + (biL / en.laserCount) * Math.PI * 2;
+            var bdx = Math.sin(bAng);
+            var bdz = Math.cos(bAng);
+            var occDist = raycastTallObstacleDist(en.x, en.z, bdx, bdz, maxL);
+            for (var lp = 0; lp < lParty.length; lp++) {
+              var lac = lParty[lp];
+              if (!lac || lac.downed || lac.spectating) continue;
+              var lrx = lac.x - en.x;
+              var lrz = lac.z - en.z;
+              var alongL = lrx * bdx + lrz * bdz;
+              var perpL = Math.abs(lrx * (-bdz) + lrz * bdx);
+              if (alongL >= 0.6 && alongL <= occDist + lac.radius * 0.4 && perpL <= 0.62 + lac.radius * 0.5) {
+                applyDamageToActor(lac, (en.activePattern && en.activePattern.dmg) || 18, { applyVoidErosion: liveVC > 0 });
+              }
+            }
+          }
+        }
+        if (en.laserTimer <= 0) {
+          en.laserActive = 0;
+          en.aiState = 'CHASE';
+          en.cdTimer = en.attackCd;
+          if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+            NS.engine.net.pushStateSyncNow();
+          }
+        }
+      }
+      return;
+    }
+
+    if (en.aiState === 'GRAVITY_WINDUP' || en.aiState === 'GRAVITY_PULL') {
+      en.gravityTimer -= dt;
+      if (en.aiState === 'GRAVITY_WINDUP') {
+        en.gravityActive = true;
+        if (en.gravityTimer <= 0) {
+          en.aiState = 'GRAVITY_PULL';
+          en.gravityTimer = (en.activePattern && en.activePattern.duration) || 2.6;
+          en.gravityTickAccum = 0.55;
+        }
+      } else {
+        en.gravityActive = true;
+        // Gentle Black-Hole Gravity Pull (3.6 m/s toward Boss — easily counterable by walking 6.2 m/s or dodging, ZERO hard-CC!)
+        var gStr = (en.activePattern && en.activePattern.pullStrength) || en.gravityStrength || 3.6;
+        var gRad = (en.activePattern && en.activePattern.radius) || en.gravityRadius || 10.5;
+        var gParty = [NS.state.player, NS.state.partner];
+        for (var gp = 0; gp < gParty.length; gp++) {
+          var gac = gParty[gp];
+          if (!gac || gac.downed || gac.spectating || gac.actionState === 'DODGE') continue;
+          var gdx = en.x - gac.x;
+          var gdz = en.z - gac.z;
+          var gd = Math.sqrt(gdx * gdx + gdz * gdz);
+          if (gd > 1.8 && gd <= gRad) {
+            var pullScale = 1.0 - (gd / gRad) * 0.35;
+            gac.x += (gdx / gd) * gStr * pullScale * dt;
+            gac.z += (gdz / gd) * gStr * pullScale * dt;
+            clampActorToArena(gac, false);
+          }
+        }
+        en.gravityTickAccum = (en.gravityTickAccum || 0) + dt;
+        if (en.gravityTickAccum >= 0.85) {
+          en.gravityTickAccum = 0;
+          spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xc084fc, targetRadius: 5.2, life: 0.38 });
+          for (var gp2 = 0; gp2 < gParty.length; gp2++) {
+            var gac2 = gParty[gp2];
+            if (gac2 && !gac2.downed && !gac2.spectating && NS.utils.dist2D(en.x, en.z, gac2.x, gac2.z) <= 3.1) {
+              applyDamageToActor(gac2, (en.activePattern && en.activePattern.dmg) || 24, { applyVoidErosion: !!en.hammerOverheated });
+            }
+          }
+        }
+        if (en.gravityTimer <= 0) {
+          en.gravityActive = false;
+          en.aiState = 'CHASE';
+          en.cdTimer = en.attackCd;
+        }
+      }
+      return;
+    }
+
+    // Step pending staggered astral salvo queue (Astral Arcanist 3-crystal curved homing volley)
+    if (en.salvoQueue && en.salvoQueue.length > 0 && en.hp > 0 && en.stunTimer <= 0 && en.frozenTimer <= 0) {
+      for (var sqi = en.salvoQueue.length - 1; sqi >= 0; sqi--) {
+        var sq = en.salvoQueue[sqi];
+        sq.delay -= dt;
+        if (sq.delay <= 0) {
+          en.salvoQueue.splice(sqi, 1);
+          var sqDir = NS.utils.yawToDir(sq.yaw);
+          spawnProjectile({
+            isEnemy: true,
+            homing: true,
+            homingTurnRate: sq.turnRate || 2.15,
+            originX: en.x,
+            originZ: en.z,
+            x: en.x + sqDir.x * 0.72,
+            z: en.z + sqDir.z * 0.72,
+            vx: sqDir.x * sq.speed,
+            vz: sqDir.z * sq.speed,
+            range: 15.0,
+            dmg: sq.dmg,
+            color: 0xc084fc,
+            radius: 0.14,
+            length: 0.78
+          });
+        }
+      }
+    }
+
+    if (en.aiState === 'PHASE_SIDESTEP') {
+      en.stateTimer -= dt;
+      en.x += (en.sideDirX || 0) * 8.2 * dt;
+      en.z += (en.sideDirZ || 0) * 8.2 * dt;
+      clampEnemyToArena(en);
+      if (en.stateTimer <= 0) {
+        en.aiState = 'CHASE';
+        en.cdTimer = Math.max(0.55, en.attackCd * 0.65);
+      }
+      return;
+    }
+
+    if (en.aiState === 'LANCE_THRUST') {
+      en.stateTimer -= dt;
+      var ltSpd = 12.8;
+      en.x += (en.chargeDirX || 0) * ltSpd * dt;
+      en.z += (en.chargeDirZ || 0) * ltSpd * dt;
+      clampEnemyToArena(en);
+      if (!en.lanceHitDone) {
+        var ltParty = [NS.state.player, NS.state.partner];
+        for (var lti = 0; lti < ltParty.length; lti++) {
+          var lta = ltParty[lti];
+          if (lta && !lta.downed && NS.utils.dist2D(en.x, en.z, lta.x, lta.z) <= 1.35 + lta.radius) {
+            applyDamageToActor(lta, Math.round(en.dmg * 1.15));
+            en.lanceHitDone = true;
+          }
+        }
+      }
+      if (en.stateTimer <= 0) {
+        en.aiState = 'CHASE';
+        en.cdTimer = en.attackCd;
+      }
+      return;
+    }
+
+    if (en.aiState === 'ARBITER_XSLASH_WINDUP' || en.aiState === 'ARBITER_XSLASH_STRIKE' || en.aiState === 'ARBITER_WING_WINDUP' || en.aiState === 'ARBITER_WING_FIRE') {
+      en.stateTimer -= dt;
+      if (en.stateTimer <= 0) {
+        en.aiState = 'CHASE';
+        en.cdTimer = en.attackCd;
+      }
+      return;
+    }
+
     if (en.aiState === 'FLAIL_WHIRL' || en.aiState === 'HAMMER_SWEEP' || en.aiState === 'HAMMER_SLAM' || en.aiState === 'P2_WIDE_SWEEP' || en.aiState === 'P2_JUMP_SLAM') {
       en.stateTimer -= dt;
       // Slow menacing advance while whirling chain flail or raising two-handed warhammer
@@ -7041,8 +8022,8 @@
 
     en.aiState = 'CHASE';
     var desiredYaw = NS.utils.dirToYaw(dx, dz);
-    if (en.archetype === 'mortar' || en.archetype === 'ranged') {
-      // Smooth angular-velocity-capped turn (<= 3.6 rad/s) prevents jittery turret snapping!
+    if (en.archetype === 'mortar' || en.archetype === 'ranged' || en.archetype === 'arcanist') {
+      // Smooth angular-velocity-capped turn (<= 3.6 rad/s) prevents jittery turret / arcanist snapping!
       var maxTurnStep = 3.6 * dt;
       var yawDelta = Math.atan2(Math.sin(desiredYaw - en.facing), Math.cos(desiredYaw - en.facing));
       en.facing += NS.utils.clamp(yawDelta, -maxTurnStep, maxTurnStep);
@@ -7058,7 +8039,7 @@
       if (en.totemCooldown > 0) en.totemCooldown = Math.max(0, en.totemCooldown - dt);
       var triggerHpPct = (def && def.channelTriggerHpPct) || 0.55;
       var hpFrac = en.hp / Math.max(1, en.maxHp);
-      if (en.defId === 'molten_colossus' && !en.p1CoresSpawned && (en.phase || 1) === 1 && hpFrac <= ((def && def.phase2HpPct) || 0.55)) {
+      if ((en.defId === 'molten_colossus' || en.defId === 'void_weaver') && !en.p1CoresSpawned && (en.phase || 1) === 1 && hpFrac <= ((def && def.phase2HpPct) || 0.55)) {
         en.p1CoresSpawned = true;
         en.totemCooldown = (def && def.totemCooldownSec) || 17.5;
         spawnBossSaplingTotems(en, 2);
@@ -7069,7 +8050,7 @@
         startBossChannel(en);
         return;
       }
-      if (en.totemCooldown <= 0 && (en.defId !== 'molten_colossus' || en.p1CoresSpawned || (en.phase || 1) >= 2)) {
+      if (en.totemCooldown <= 0 && ((en.defId !== 'molten_colossus' && en.defId !== 'void_weaver') || en.p1CoresSpawned || (en.phase || 1) >= 2)) {
         en.totemCooldown = (def && def.totemCooldownSec) || 16.0;
         spawnBossSaplingTotems(en);
       }
@@ -7088,7 +8069,119 @@
         en.aiState = (pat.type === 'p2_wide_sweep') ? 'P2_WIDE_SWEEP' : ((pat.type === 'p2_jump_slam') ? 'P2_JUMP_SLAM' : 'WINDUP');
         en.stateTimer = pat.windup;
 
-        if (pat.type === 'cone' || pat.type === 'twin_cone' || pat.type === 'p2_wide_sweep') {
+        if (pat.type === 'weaver_star_fan') {
+          var fanFace = en.facing;
+          var fanCnt = pat.count || 5;
+          spawnTelegraph({
+            type: 'cone', x: en.x, z: en.z, facing: fanFace, range: 9.5, arc: 1.45, duration: pat.windup,
+            onResolve: function () {
+              if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+              spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xc084fc, targetRadius: 3.4, life: 0.30 });
+              for (var fi = 0; fi < fanCnt; fi++) {
+                var offsetAng = ((fi - (fanCnt - 1) * 0.5) / Math.max(1, fanCnt - 1)) * 1.15;
+                var sDir = NS.utils.yawToDir(fanFace + offsetAng);
+                spawnProjectile({
+                  isEnemy: true,
+                  homing: true,
+                  homingTurnRate: 1.55,
+                  applyVoidErosion: !!en.hammerOverheated,
+                  originX: en.x,
+                  originZ: en.z,
+                  x: en.x + sDir.x * 1.1,
+                  z: en.z + sDir.z * 1.1,
+                  vx: sDir.x * 9.8,
+                  vz: sDir.z * 9.8,
+                  range: 15.5,
+                  dmg: pat.dmg || 22,
+                  color: 0xc084fc,
+                  radius: 0.16,
+                  length: 0.78
+                });
+              }
+            }
+          });
+        } else if (pat.type === 'weaver_rift_mines') {
+          var rmTargets = [NS.state.player, NS.state.partner].filter(function (a) { return a && !a.downed; });
+          for (var rmi = 0; rmi < (pat.count || 2); rmi++) {
+            var rmAnchor = rmTargets[rmi % rmTargets.length] || target;
+            var rmx = clampToArenaCoord(rmAnchor.x + (NS.utils.prng() - 0.5) * 1.8);
+            var rmz = clampToArenaCoord(rmAnchor.z + (NS.utils.prng() - 0.5) * 1.8);
+            (function (cx, cz) {
+              spawnTelegraph({
+                type: 'circle', x: cx, z: cz, radius: pat.radius || 2.65, duration: pat.windup || 1.40,
+                onResolve: function () {
+                  if (en.hp <= 0) return;
+                  spawnVfxMesh('ring', { x: cx, z: cz, color: 0xc084fc, targetRadius: pat.radius || 2.65, life: 0.36 });
+                  spawnVfxMesh('ring', { x: cx, z: cz, color: 0xfde68a, targetRadius: (pat.radius || 2.65) * 0.65, life: 0.28 });
+                  var rList = [NS.state.player, NS.state.partner];
+                  for (var rk = 0; rk < rList.length; rk++) {
+                    var rac = rList[rk];
+                    if (rac && !rac.downed && NS.utils.dist2D(cx, cz, rac.x, rac.z) <= (pat.radius || 2.65) + rac.radius) {
+                      applyDamageToActor(rac, pat.dmg || 28, { applyVoidErosion: !!en.hammerOverheated });
+                    }
+                  }
+                }
+              });
+            })(rmx, rmz);
+          }
+        } else if (pat.type === 'weaver_p2_blink_scythe') {
+          var bkx = clampToArenaCoord(target.x - (dx / dist) * 2.1);
+          var bkz = clampToArenaCoord(target.z - (dz / dist) * 2.1);
+          var bkFace = NS.utils.dirToYaw(target.x - bkx, target.z - bkz);
+          var bkDir = NS.utils.yawToDir(bkFace);
+          spawnTelegraph({
+            type: 'cone', x: bkx, z: bkz, facing: bkFace, range: pat.range || 6.2, arc: pat.arc || 2.45, duration: pat.windup || 0.78,
+            onResolve: function () {
+              if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+              spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xa855f7, targetRadius: 2.6, life: 0.28 });
+              var bkSafe = findClearPosition(bkx, bkz, en.radius);
+              en.x = bkSafe.x;
+              en.z = bkSafe.z;
+              en.facing = bkFace;
+              spawnVfxMesh('slash', { x: en.x, z: en.z, facing: bkFace, radius: pat.range || 6.2, arc: pat.arc || 2.45, color: 0xc084fc, life: 0.34 });
+              spawnVfxMesh('slash', { x: en.x, z: en.z, facing: bkFace, radius: (pat.range || 6.2) * 0.85, arc: pat.arc || 2.45, color: 0xfde68a, life: 0.26 });
+              if (NS.engine.camera) NS.engine.camera.addShake(0.32, 0.22);
+              var sList = [NS.state.player, NS.state.partner];
+              for (var sk = 0; sk < sList.length; sk++) {
+                var sac = sList[sk];
+                if (!sac || sac.downed) continue;
+                var sd2 = NS.utils.dist2D(en.x, en.z, sac.x, sac.z);
+                if (sd2 <= (pat.range || 6.2) + sac.radius) {
+                  var sDot = ((sac.x - en.x) * bkDir.x + (sac.z - en.z) * bkDir.z) / Math.max(0.01, sd2);
+                  if (sDot >= Math.cos((pat.arc || 2.45) * 0.5) || sd2 < 1.8) {
+                    applyDamageToActor(sac, pat.dmg || 34, { applyVoidErosion: !!en.hammerOverheated });
+                  }
+                }
+              }
+            }
+          });
+        } else if (pat.type === 'weaver_p2_halo_lasers') {
+          var liveC = 0;
+          for (var lci = 0; lci < NS.state.enemies.length; lci++) {
+            if (NS.state.enemies[lci].defId === 'void_crystal' && NS.state.enemies[lci].hp > 0) liveC += 1;
+          }
+          en.aiState = 'LASER_WINDUP';
+          en.laserActive = 1;
+          en.laserCount = liveC > 0 ? 3 : 2;
+          en.laserAngle = en.facing;
+          en.laserLength = pat.length || 13.4;
+          en.laserTimer = pat.windup || 1.50;
+          if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.6, z: en.z }, '✦ 星界光輪掃射！掩體規避！', 'heavy');
+          if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+            NS.engine.net.pushStateSyncNow();
+          }
+        } else if (pat.type === 'weaver_p2_gravity_pull') {
+          en.aiState = 'GRAVITY_WINDUP';
+          en.gravityActive = true;
+          en.gravityTimer = pat.windup || 0.90;
+          en.gravityStrength = pat.pullStrength || 3.6;
+          en.gravityRadius = pat.radius || 10.5;
+          spawnTelegraph({
+            type: 'circle', x: en.x, z: en.z, radius: 5.5, duration: pat.windup || 0.90,
+            onResolve: function () {}
+          });
+          if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.5, z: en.z }, '✦ 黑洞引力展開！', 'info');
+        } else if (pat.type === 'cone' || pat.type === 'twin_cone' || pat.type === 'p2_wide_sweep') {
           var coneFace = en.facing;
           var coneDir = NS.utils.yawToDir(coneFace);
           var isP2Sweep = (pat.type === 'p2_wide_sweep');
@@ -7169,7 +8262,8 @@
             onResolve: function () {
               if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
               var burnFlagF = !!(pat.isHammer && en.hammerOverheated);
-              spawnVfxMesh('line_fissure', { x: en.x, z: en.z, facing: fisFace, length: pat.length, width: pat.width, color: 0xff5722, life: 0.46 });
+              var isVoidLance = (en.defId === 'void_weaver');
+              spawnVfxMesh('line_fissure', { x: en.x, z: en.z, facing: fisFace, length: pat.length, width: pat.width, color: isVoidLance ? 0xc084fc : 0xff5722, life: 0.46 });
               var listF = [NS.state.player, NS.state.partner];
               for (var kf = 0; kf < listF.length; kf++) {
                 var af = listF[kf];
@@ -7179,7 +8273,7 @@
                 var along = rx * fisDir.x + rz * fisDir.z;
                 var perp = Math.abs(rx * (-fisDir.z) + rz * fisDir.x);
                 if (along >= -0.4 && along <= pat.length + af.radius && perp <= pat.width * 0.5 + af.radius) {
-                  applyDamageToActor(af, pat.dmg, { isLavaHazard: true, applyMoltenBurn: burnFlagF });
+                  applyDamageToActor(af, pat.dmg, { isLavaHazard: !isVoidLance, applyMoltenBurn: burnFlagF, applyVoidErosion: isVoidLance && !!en.hammerOverheated });
                 }
               }
             }
@@ -7339,14 +8433,206 @@
           }
         });
       }
+    } else if (en.archetype === 'stalker') {
+      // Phase 4B.1 Twin-Sickle Star-Shadow Assassin: leaves translucent shadow decoy at origin + 0.85s rift mark behind ranged target -> X-cross dual-sickle slash -> swift lateral phase sidestep!
+      var stDef = NS.data.chapters.enemies[en.defId] || {};
+      if (en.blinkCdTimer > 0) en.blinkCdTimer = Math.max(0, en.blinkCdTimer - dt);
+      if (en.blinkCdTimer <= 0 && dist > 3.2 && dist <= 13.5) {
+        en.blinkCdTimer = stDef.blinkCooldownSec || 4.8;
+        en.aiState = 'WINDUP';
+        var bWarn = stDef.blinkWarnSec || 0.85;
+        en.stateTimer = bWarn + 0.18;
+        var tgtDir = NS.utils.yawToDir(target.facing || 0);
+        var bLand = findClearPosition(target.x - tgtDir.x * 1.45, target.z - tgtDir.z * 1.45, en.radius);
+        var bLandX = bLand.x;
+        var bLandZ = bLand.z;
+        // Leave violet-black star-shadow afterimage decoy at departure point!
+        spawnVfxMesh('ghost', { x: en.x, z: en.z, facing: en.facing, color: 0x6d28d9, opacity: 0.58, life: bWarn + 0.25 });
+        spawnTelegraph({
+          type: 'circle', x: bLandX, z: bLandZ, radius: 1.95, duration: bWarn,
+          onResolve: function () {
+            if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+            spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xa855f7, targetRadius: 1.6, life: 0.24 });
+            var safeL = findClearPosition(bLandX, bLandZ, en.radius);
+            en.x = safeL.x;
+            en.z = safeL.z;
+            en.facing = NS.utils.dirToYaw(target.x - en.x, target.z - en.z);
+            spawnVfxMesh('cross_slash', { x: en.x, z: en.z, facing: en.facing, radius: 2.55, color: 0xc084fc, life: 0.28 });
+            var sParty = [NS.state.player, NS.state.partner];
+            for (var sk2 = 0; sk2 < sParty.length; sk2++) {
+              var sac2 = sParty[sk2];
+              if (sac2 && !sac2.downed && NS.utils.dist2D(en.x, en.z, sac2.x, sac2.z) <= 2.55 + sac2.radius) {
+                applyDamageToActor(sac2, Math.round(en.dmg * 1.15));
+              }
+            }
+            // Swift lateral spatial phase sidestep to re-angle!
+            var fDirS = NS.utils.yawToDir(en.facing);
+            var sideSign = ((en.patternIdx = (en.patternIdx || 0) + 1) % 2 === 0) ? 1 : -1;
+            spawnVfxMesh('ghost', { x: en.x, z: en.z, facing: en.facing, color: 0x7e22ce, opacity: 0.48, life: 0.28 });
+            en.sideDirX = -fDirS.z * sideSign;
+            en.sideDirZ = fDirS.x * sideSign;
+            en.aiState = 'PHASE_SIDESTEP';
+            en.stateTimer = 0.28;
+            en.didPhaseSidestep = true;
+          }
+        });
+      } else {
+        if (dist > en.attackRange - 0.25) {
+          var stSteer = steerMoveDir(en.x, en.z, en.radius, dx / dist, dz / dist, target.x, target.z, en.id);
+          en.x += stSteer.x * en.speed * slowMult * dt;
+          en.z += stSteer.z * en.speed * slowMult * dt;
+        }
+        if (dist <= en.attackRange + 0.3 && en.cdTimer <= 0) {
+          en.aiState = 'WINDUP';
+          en.stateTimer = en.windupSec;
+          var stFace = en.facing;
+          var stDir = NS.utils.yawToDir(stFace);
+          spawnTelegraph({
+            type: 'cone', x: en.x, z: en.z, facing: stFace, range: 2.6, arc: 1.8, duration: en.windupSec,
+            onResolve: function () {
+              if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+              spawnVfxMesh('cross_slash', { x: en.x, z: en.z, facing: stFace, radius: 2.6, color: 0xc084fc, life: 0.24 });
+              var sl3 = [NS.state.player, NS.state.partner];
+              for (var k3 = 0; k3 < sl3.length; k3++) {
+                var a3 = sl3[k3];
+                if (!a3 || a3.downed) continue;
+                var d3 = NS.utils.dist2D(en.x, en.z, a3.x, a3.z);
+                if (d3 <= 2.6 + a3.radius) {
+                  var dot3 = ((a3.x - en.x) * stDir.x + (a3.z - en.z) * stDir.z) / Math.max(0.01, d3);
+                  if (dot3 >= Math.cos(1.8 * 0.5) || d3 < 1.0) applyDamageToActor(a3, en.dmg);
+                }
+              }
+            }
+          });
+        }
+      }
+    } else if (en.archetype === 'arcanist') {
+      // Phase 4B.1 Faceless Star-Chart Priest: 1.8s target-lock anti-jitter + alternates 3-Crystal Staggered Curved Homing Star-Salvo & Delayed Constellation Detonation Sigil!
+      var hasArcLoS = hasLineOfSight(en.x, en.z, target.x, target.z);
+      if (!hasArcLoS) {
+        var alSteer = steerMoveDir(en.x, en.z, en.radius, dx / dist, dz / dist, target.x, target.z, en.id);
+        en.x += alSteer.x * en.speed * slowMult * dt;
+        en.z += alSteer.z * en.speed * slowMult * dt;
+      } else if (dist > en.attackRange) {
+        var arSteer = steerMoveDir(en.x, en.z, en.radius, dx / dist, dz / dist, target.x, target.z, en.id);
+        en.x += arSteer.x * en.speed * slowMult * dt;
+        en.z += arSteer.z * en.speed * slowMult * dt;
+      } else if (dist < 5.2) {
+        var abSteer = steerMoveDir(en.x, en.z, en.radius, -(dx / dist), -(dz / dist), en.x - dx, en.z - dz, en.id);
+        en.x += abSteer.x * en.speed * 0.72 * slowMult * dt;
+        en.z += abSteer.z * en.speed * 0.72 * slowMult * dt;
+      }
+      if (hasArcLoS && dist <= en.attackRange && en.cdTimer <= 0) {
+        en.aiState = 'WINDUP';
+        en.stateTimer = en.windupSec;
+        var aDef = NS.data.chapters.enemies[en.defId] || {};
+        var arcPat = ((en.patternIdx = (en.patternIdx || 0) + 1) % 3);
+        if (arcPat === 0) {
+          // Pattern B: Delayed Constellation Detonation Sigil under target's feet!
+          var sigX = clampToArenaCoord(target.x);
+          var sigZ = clampToArenaCoord(target.z);
+          spawnTelegraph({
+            type: 'circle', x: sigX, z: sigZ, radius: 2.05, duration: 1.25,
+            onResolve: function () {
+              if (en.hp <= 0) return;
+              spawnVfxMesh('ring', { x: sigX, z: sigZ, color: 0xfde047, targetRadius: 2.15, life: 0.34 });
+              var sigParty = [NS.state.player, NS.state.partner];
+              for (var sgi = 0; sgi < sigParty.length; sgi++) {
+                var sga = sigParty[sgi];
+                if (sga && !sga.downed && NS.utils.dist2D(sigX, sigZ, sga.x, sga.z) <= 2.05 + sga.radius) {
+                  applyDamageToActor(sga, Math.round(en.dmg * 1.15));
+                }
+              }
+            }
+          });
+        } else {
+          // Pattern A: 3-Crystal Staggered Curved-Homing 3D Star-Bolts (0s / 0.22s / 0.44s)!
+          var baseFaceA = en.facing;
+          spawnTelegraph({
+            type: 'line', x: en.x, z: en.z, facing: baseFaceA, length: 10.2, width: 1.15, duration: en.windupSec,
+            onResolve: function () {
+              if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+              var spdA = aDef.projSpeed || 9.8;
+              var trA = aDef.homingTurnRate || 2.15;
+              var offsetsA = [-0.30, 0.0, 0.30];
+              en.salvoQueue = en.salvoQueue || [];
+              for (var sbi = 0; sbi < 3; sbi++) {
+                en.salvoQueue.push({
+                  delay: sbi * 0.22,
+                  yaw: baseFaceA + offsetsA[sbi],
+                  speed: spdA,
+                  turnRate: trA,
+                  dmg: Math.round(en.dmg * 0.72)
+                });
+              }
+            }
+          });
+        }
+      }
     } else if (en.archetype === 'bulwark') {
-      // Phase 4A Heavy Iron Bulwark: steady shield advance + frontal shield-bash fan shockwave!
+      // Track frontal linger for Rift Guardian spatial repulse pulse
+      if (en.defId === 'rift_guardian') {
+        var rgFwd = NS.utils.yawToDir(en.facing);
+        var toDot = ((target.x - en.x) * rgFwd.x + (target.z - en.z) * rgFwd.z) / Math.max(0.01, dist);
+        if (dist <= 3.0 && toDot >= 0.5 && en.stunTimer <= 0) {
+          en.frontLingerSec = (en.frontLingerSec || 0) + dt;
+        } else {
+          en.frontLingerSec = Math.max(0, (en.frontLingerSec || 0) - dt * 0.8);
+        }
+      }
       if (dist > en.attackRange - 0.25) {
         var bwSteer = steerMoveDir(en.x, en.z, en.radius, dx / dist, dz / dist, target.x, target.z, en.id);
         en.x += bwSteer.x * en.speed * slowMult * dt;
         en.z += bwSteer.z * en.speed * slowMult * dt;
       }
-      if (dist <= en.attackRange + 0.35 && en.cdTimer <= 0) {
+      if (en.defId === 'rift_guardian' && dist <= 5.8 && en.cdTimer <= 0) {
+        var rgFace = en.facing;
+        var rgDir = NS.utils.yawToDir(rgFace);
+        if ((en.frontLingerSec || 0) >= 2.0 && dist <= 3.1) {
+          // Spatial Repulse Pulse pushing lingering frontal attacker back!
+          en.frontLingerSec = 0;
+          en.aiState = 'WINDUP';
+          en.stateTimer = 0.65;
+          spawnTelegraph({
+            type: 'cone', x: en.x, z: en.z, facing: rgFace, range: 3.4, arc: 2.1, duration: 0.65,
+            onResolve: function () {
+              if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+              spawnVfxMesh('ring', { x: en.x + rgDir.x * 1.0, z: en.z + rgDir.z * 1.0, color: 0xc084fc, targetRadius: 3.4, life: 0.30 });
+              var rpList = [NS.state.player, NS.state.partner];
+              for (var rpk = 0; rpk < rpList.length; rpk++) {
+                var rpa = rpList[rpk];
+                if (!rpa || rpa.downed) continue;
+                var drp = NS.utils.dist2D(en.x, en.z, rpa.x, rpa.z);
+                if (drp <= 3.4 + rpa.radius) {
+                  applyDamageToActor(rpa, Math.round(en.dmg * 0.85));
+                  var pnx = (rpa.x - en.x) / Math.max(0.05, drp);
+                  var pnz = (rpa.z - en.z) / Math.max(0.05, drp);
+                  rpa.x += pnx * 2.6;
+                  rpa.z += pnz * 2.6;
+                  clampActorToArena(rpa, false);
+                }
+              }
+            }
+          });
+        } else {
+          // 0.9s Charge -> Straight High-Speed Astral Lance Dash Thrust!
+          en.aiState = 'WINDUP';
+          en.stateTimer = 0.90;
+          en.chargeDirX = rgDir.x;
+          en.chargeDirZ = rgDir.z;
+          en.lanceHitDone = false;
+          spawnTelegraph({
+            type: 'line', x: en.x, z: en.z, facing: rgFace, length: 6.4, width: 1.15, duration: 0.90,
+            onResolve: function () {
+              if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+              spawnVfxMesh('line_fissure', { x: en.x, z: en.z, facing: rgFace, length: 5.2, width: 1.0, color: 0xfde047, life: 0.28 });
+              en.aiState = 'LANCE_THRUST';
+              en.stateTimer = 0.34;
+              en.didLanceThrust = true;
+            }
+          });
+        }
+      } else if (en.defId !== 'rift_guardian' && dist <= en.attackRange + 0.35 && en.cdTimer <= 0) {
         en.aiState = 'WINDUP';
         en.stateTimer = en.windupSec;
         var bwFace = en.facing;
@@ -7399,6 +8685,7 @@
           type: 'line', x: en.x, z: en.z, facing: en.facing, length: 9.5, width: 0.9, duration: en.windupSec,
           onResolve: function () {
             if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+            if (en.rig && en.rig.triggerRecoil) en.rig.triggerRecoil();
             var spd = (rDef && rDef.projSpeed) || 13.5;
             spawnProjectile({
               isEnemy: true,
@@ -7442,16 +8729,153 @@
           if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: en.x, y: 2.9, z: en.z }, '敲擊鐵砧 · 噴口加速！', 'heavy');
         }
       }
+      // Phase 4B.1 Six-Wing Star-Ring Arbiter: <= 50% HP Phase 2 Transformation (Halberd -> 6 Glowing Purple-Gold Energy Wings + Extra-Long Dual Starblades!)
+      if (en.defId === 'astral_arbiter') {
+        if ((en.phase || 1) < 2 && en.hp > 0 && (en.hp / Math.max(1, en.maxHp)) <= 0.50) {
+          en.phase = 2;
+          en.weaponKey = 'dual_void_greatswords';
+          en.cdTimer = 0.45;
+          if (en.rig && en.rig.setWeaponPhase) en.rig.setWeaponPhase(2);
+          if (NS.engine.audio && NS.engine.audio.playArbiterChime) NS.engine.audio.playArbiterChime();
+          else if (NS.engine.audio && NS.engine.audio.playOverseerPhase2) NS.engine.audio.playOverseerPhase2();
+          spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xc084fc, targetRadius: 5.4, life: 0.46 });
+          spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xfde047, targetRadius: 3.8, life: 0.36 });
+          if (NS.engine.camera) NS.engine.camera.addShake(0.32, 0.24);
+          if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: en.x, y: 3.2, z: en.z }, '星界裁決・六翼解放！', 'heavy');
+          if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+            NS.engine.net.pushStateSyncNow();
+          }
+        }
+      }
       if (dist > en.attackRange) {
         var eSteer = steerMoveDir(en.x, en.z, en.radius, dx / dist, dz / dist, target.x, target.z, en.id);
         en.x += eSteer.x * en.speed * slowMult * dt;
         en.z += eSteer.z * en.speed * slowMult * dt;
       }
-      if (dist <= en.attackRange + 0.6 && en.cdTimer <= 0) {
+      var arbEngageR = (en.defId === 'astral_arbiter') ? 8.2 : (en.attackRange + 0.6);
+      if (dist <= arbEngageR && en.cdTimer <= 0) {
         var isOverseer = (en.defId === 'furnace_overseer');
+        var isArbiter = (en.defId === 'astral_arbiter');
         var isOverseerP2 = isOverseer && (en.phase >= 2);
+        var isArbiterP2 = isArbiter && (en.phase >= 2);
         var pStep = (en.patternIdx++) % 2;
-        if (isOverseerP2) {
+        if (isArbiterP2) {
+          if (pStep === 0) {
+            // Phase 4B.2 Arbiter P2 Attack A: 3-Stage Blink X-Cross Dual-Blade Slash (ARBITER_XSLASH_WINDUP 0.65s -> Blink -> ARBITER_XSLASH_STRIKE 0.42s + Dual Wide Crescent Slash Arcs!)
+            en.aiState = 'ARBITER_XSLASH_WINDUP';
+            en.stateTimer = 0.65;
+            var abLand = findClearPosition(target.x - (dx / Math.max(0.1, dist)) * 1.6, target.z - (dz / Math.max(0.1, dist)) * 1.6, en.radius);
+            var abLx = abLand.x, abLz = abLand.z;
+            var arbFace = NS.utils.dirToYaw(target.x - abLx, target.z - abLz);
+            var arbDir = NS.utils.yawToDir(arbFace);
+            spawnVfxMesh('ghost', { x: en.x, z: en.z, facing: en.facing, color: 0xa855f7, opacity: 0.56, life: 0.55 });
+            if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) NS.engine.net.pushStateSyncNow();
+            spawnTelegraph({
+              type: 'cone', x: abLx, z: abLz, facing: arbFace, range: 5.2, arc: 2.50, duration: en.stateTimer,
+              onResolve: function () {
+                if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+                en.x = abLx; en.z = abLz; en.facing = arbFace;
+                clampEnemyToArena(en);
+                en.aiState = 'ARBITER_XSLASH_STRIKE';
+                en.stateTimer = 0.42;
+                en.didXSlashStrike = true;
+                // Dual wide soft-edge crossed purple-gold crescent slash arcs!
+                spawnVfxMesh('slash', { x: en.x, z: en.z, facing: arbFace, radius: 5.2, arc: 2.50, sweepDir: 1, color: 0xc084fc, life: 0.34 });
+                spawnVfxMesh('slash', { x: en.x, z: en.z, facing: arbFace, radius: 4.8, arc: 2.35, sweepDir: -1, color: 0xfde047, life: 0.32 });
+                spawnVfxMesh('cross_slash', { x: en.x + arbDir.x * 1.7, z: en.z + arbDir.z * 1.7, facing: arbFace, radius: 3.9, color: 0xf5d0fe, life: 0.34 });
+                if (NS.engine.camera) NS.engine.camera.addShake(0.24, 0.18);
+                if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) NS.engine.net.pushStateSyncNow();
+                var al = [NS.state.player, NS.state.partner];
+                for (var ak = 0; ak < al.length; ak++) {
+                  var aar = al[ak];
+                  if (!aar || aar.downed) continue;
+                  var dar = NS.utils.dist2D(en.x, en.z, aar.x, aar.z);
+                  if (dar <= 5.2 + aar.radius) {
+                    var aDot = ((aar.x - en.x) * arbDir.x + (aar.z - en.z) * arbDir.z) / Math.max(0.01, dar);
+                    if (aDot >= Math.cos(2.50 * 0.5) || dar < 1.6) applyDamageToActor(aar, Math.round(en.dmg * 1.22));
+                  }
+                }
+              }
+            });
+          } else {
+            // Phase 4B.2 Arbiter P2 Attack B: Six-Wing Star-Feather Barrage (ARBITER_WING_WINDUP 0.75s -> ARBITER_WING_FIRE 0.35s + 7 Fan Star-Feathers!)
+            en.aiState = 'ARBITER_WING_WINDUP';
+            en.stateTimer = 0.75;
+            var fanFace = en.facing;
+            if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) NS.engine.net.pushStateSyncNow();
+            spawnTelegraph({
+              type: 'cone', x: en.x, z: en.z, facing: fanFace, range: 10.2, arc: 1.50, duration: en.stateTimer,
+              onResolve: function () {
+                if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+                en.aiState = 'ARBITER_WING_FIRE';
+                en.stateTimer = 0.35;
+                spawnVfxMesh('ring', { x: en.x, z: en.z, color: 0xfde047, targetRadius: 3.4, life: 0.28 });
+                for (var fi2 = -3; fi2 <= 3; fi2++) {
+                  var fa2 = fanFace + fi2 * 0.22;
+                  var fd2 = NS.utils.yawToDir(fa2);
+                  spawnProjectile({
+                    isEnemy: true,
+                    originX: en.x,
+                    originZ: en.z,
+                    x: en.x + fd2.x * 0.9,
+                    z: en.z + fd2.z * 0.9,
+                    vx: fd2.x * 13.8,
+                    vz: fd2.z * 13.8,
+                    range: 13.8,
+                    dmg: Math.round(en.dmg * 0.78),
+                    color: fi2 % 2 === 0 ? 0xfde047 : 0xc084fc,
+                    radius: 0.14,
+                    length: 0.85
+                  });
+                }
+                en.didWingBarrage = true;
+                if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) NS.engine.net.pushStateSyncNow();
+              }
+            });
+          }
+        } else if (isArbiter) {
+          // Arbiter P1: Alternates Wide Crescent Rift Wave & Long-Range Telegraphed Spatial Halberd Pierce!
+          en.aiState = 'WINDUP';
+          en.stateTimer = 0.78;
+          var p1Face = en.facing;
+          var p1Dir = NS.utils.yawToDir(p1Face);
+          if (pStep === 0) {
+            spawnTelegraph({
+              type: 'cone', x: en.x, z: en.z, facing: p1Face, range: 5.4, arc: 2.30, duration: en.stateTimer,
+              onResolve: function () {
+                if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+                spawnVfxMesh('slash', { x: en.x, z: en.z, facing: p1Face, radius: 5.4, arc: 2.30, color: 0xc084fc, life: 0.30 });
+                var p1l = [NS.state.player, NS.state.partner];
+                for (var pk1 = 0; pk1 < p1l.length; pk1++) {
+                  var ap1 = p1l[pk1];
+                  if (!ap1 || ap1.downed) continue;
+                  var dp1 = NS.utils.dist2D(en.x, en.z, ap1.x, ap1.z);
+                  if (dp1 <= 5.4 + ap1.radius) {
+                    var pDot = ((ap1.x - en.x) * p1Dir.x + (ap1.z - en.z) * p1Dir.z) / Math.max(0.01, dp1);
+                    if (pDot >= Math.cos(2.30 * 0.5) || dp1 < 1.5) applyDamageToActor(ap1, en.dmg);
+                  }
+                }
+              }
+            });
+          } else {
+            spawnTelegraph({
+              type: 'line', x: en.x, z: en.z, facing: p1Face, length: 8.8, width: 1.75, duration: en.stateTimer,
+              onResolve: function () {
+                if (en.hp <= 0 || en.stunTimer > 0 || en.frozenTimer > 0) return;
+                spawnVfxMesh('line_fissure', { x: en.x, z: en.z, facing: p1Face, length: 8.8, width: 1.75, color: 0xa855f7, life: 0.45 });
+                var pl2 = [NS.state.player, NS.state.partner];
+                for (var pk2 = 0; pk2 < pl2.length; pk2++) {
+                  var ap2 = pl2[pk2];
+                  if (!ap2 || ap2.downed) continue;
+                  var prx = ap2.x - en.x, prz = ap2.z - en.z;
+                  var pAl = prx * p1Dir.x + prz * p1Dir.z;
+                  var pPe = Math.abs(prx * (-p1Dir.z) + prz * p1Dir.x);
+                  if (pAl >= -0.3 && pAl <= 8.8 + ap2.radius && pPe <= 0.92 + ap2.radius) applyDamageToActor(ap2, Math.round(en.dmg * 1.1));
+                }
+              }
+            });
+          }
+        } else if (isOverseerP2) {
           if (pStep === 0) {
             // Phase 2 Attack A: Two-Handed Massive Molten Warhammer Wide Sweep!
             en.aiState = 'HAMMER_SWEEP';
@@ -7590,10 +9014,10 @@
 
     for (var i = 0; i < n; i++) {
       var a = list[i];
-      if (a.hp <= 0 || a.isDummy) continue;
+      if (a.hp <= 0 || a.isDummy || a.isTotem) continue;
       for (var j = i + 1; j < n; j++) {
         var b = list[j];
-        if (b.hp <= 0 || b.isDummy) continue;
+        if (b.hp <= 0 || b.isDummy || b.isTotem) continue;
         var dx = b.x - a.x;
         var dz = b.z - a.z;
         var dist = Math.sqrt(dx * dx + dz * dz);
@@ -7625,7 +9049,8 @@
   }
 
   function clampEnemyToArena(en) {
-    var resolved = resolveCircleAgainstObstacles(en.x, en.z, en.radius);
+    if (en && en.isTotem) return;
+    var resolved = resolveCircleAgainstObstacles(en.x, en.z, en.radius, en && en.id);
     en.x = resolved.x;
     en.z = resolved.z;
   }
@@ -7672,6 +9097,16 @@
     if (actor.cdSkill2 > 0) actor.cdSkill2 = Math.max(0, actor.cdSkill2 - dt);
     if (actor.invulnTimer > 0) actor.invulnTimer = Math.max(0, actor.invulnTimer - dt);
     if (actor.counterBracerCd > 0) actor.counterBracerCd = Math.max(0, actor.counterBracerCd - dt);
+    if (actor.prismBounceCdTimer > 0) actor.prismBounceCdTimer = Math.max(0, actor.prismBounceCdTimer - dt);
+    if (actor.dodgeNextVulnBuff > 0) actor.dodgeNextVulnBuff = Math.max(0, actor.dodgeNextVulnBuff - dt);
+    if ((mods.voidShieldIntervalSec || 0) > 0) {
+      if (!actor.voidCloakReady) {
+        actor.voidShieldCd = Math.max(0, (actor.voidShieldCd || 0) - dt);
+        if (actor.voidShieldCd <= 0) actor.voidCloakReady = true;
+      }
+    } else {
+      actor.voidCloakReady = false;
+    }
     if (actor.postDodgeHasteTimer > 0) actor.postDodgeHasteTimer = Math.max(0, actor.postDodgeHasteTimer - dt);
     if (actor.comboWindowTimer > 0) actor.comboWindowTimer = Math.max(0, actor.comboWindowTimer - dt);
     if (actor.frenzyTimer > 0) {
@@ -7732,6 +9167,36 @@
       }
     }
 
+    // Phase 4B Void Weaver Crystal-Overload Void Erosion DoT (4.0s violet sparks + DoT + +15% dmg taken)
+    if ((actor.voidErosionTimer || 0) > 0) {
+      actor.voidErosionTimer = Math.max(0, actor.voidErosionTimer - dt);
+      actor.voidErosionVfxAccum = (actor.voidErosionVfxAccum || 0) + dt;
+      if (actor.voidErosionVfxAccum >= 0.26) {
+        actor.voidErosionVfxAccum = 0;
+        spawnVfxMesh('lava_spark', {
+          x: actor.x + (NS.utils.prng() - 0.5) * 0.45,
+          y: 0.90 + NS.utils.prng() * 0.65,
+          z: actor.z + (NS.utils.prng() - 0.5) * 0.45,
+          vx: (NS.utils.prng() - 0.5) * 0.8,
+          vy: 1.6 + NS.utils.prng() * 1.1,
+          vz: (NS.utils.prng() - 0.5) * 0.8,
+          gravity: -1.6,
+          color: 0xc084fc,
+          radius: 0.20,
+          life: 0.32
+        });
+      }
+      var netEr = NS.engine.net;
+      var canAuthEr = !netEr || !netEr.isCoopActive() || netEr.isHost();
+      if (canAuthEr && !actor.downed) {
+        actor.voidErosionTickAccum = (actor.voidErosionTickAccum || 0) + dt;
+        if (actor.voidErosionTickAccum >= 0.80) {
+          actor.voidErosionTickAccum = 0;
+          applyDamageToActor(actor, 7, { fromVoidErosion: true });
+        }
+      }
+    }
+
     // Ranged auto-reload & 1.5s idle auto-refill (can move & dodge freely while reloading)
     if (actor.maxAmmo > 0) {
       if (actor.reloading) {
@@ -7752,9 +9217,11 @@
     }
 
     actor.inSlowHazard = false;
-    var hazards = NS.state.hazards || [];
+    var roomSafeCleared = !!(NS.state.run && (NS.state.run.portalOpen || NS.state.run.roomCleared || NS.state.run.bossCleared));
+    var hazards = roomSafeCleared ? [] : (NS.state.hazards || []);
     for (var hi = 0; hi < hazards.length; hi++) {
       var hz = hazards[hi];
+      if (!hz || hz.disabled) continue;
       if (NS.utils.dist2D(actor.x, actor.z, hz.x, hz.z) <= hz.radius) {
         if (!hz.isLavaHazard) actor.inSlowHazard = true;
         if (!actor.downed && hz.dps > 0) {
@@ -8088,6 +9555,34 @@
     // Phase 3B: In online co-op combat, opening Build/Equip drawer does NOT pause shared combat!
     if (NS.state.uiPaused && !coopActiveRun) return;
     if (NS.state.mode === 'map' || NS.state.mode === 'reward' || NS.state.mode === 'summary') {
+      if (NS.state.mode === 'map' && NS.state.run && NS.state.run.active && NS.state.run.routeMapOpen && NS.state.run.routeMapMode === 'select') {
+        var rRun = NS.state.run;
+        if (isCoopRouteConsensusActive() && rRun.routeConsensusTimer > 0 && rRun.routeVotes && rRun.routeVotes.P1 && rRun.routeVotes.P1 === rRun.routeVotes.P2) {
+          rRun.routeConsensusTimer = Math.max(0, rRun.routeConsensusTimer - dt);
+          if (rRun.routeConsensusTimer <= 0) {
+            var commitNodeId = rRun.routeConsensusNodeId || rRun.routeVotes.P1;
+            rRun.routeConsensusNodeId = null;
+            if (net && net.isHost()) {
+              var commitNode = getMapNode(commitNodeId);
+              if (net.broadcastRouteMapCommit) {
+                net.broadcastRouteMapCommit(
+                  commitNodeId,
+                  commitNode ? commitNode.layer : ((rRun.currentLayer || 1) + 1),
+                  commitNode ? (commitNode.sceneId || commitNode.sceneVariant || '') : ''
+                );
+              }
+              enterMapNode(commitNodeId, { suppressStageEnter: true });
+            }
+          }
+        } else if (rRun.routeConsensusTimer > 0 && !isCoopRouteConsensusActive()) {
+          rRun.routeConsensusTimer = 0;
+          rRun.routeConsensusNodeId = null;
+        }
+      }
+      if (_env && _env.update) _env.update(dt);
+      return;
+    }
+    if (NS.state.run && NS.state.run.routeMapOpen && NS.state.run.routeMapMode === 'readonly' && !coopActiveRun) {
       if (_env && _env.update) _env.update(dt);
       return;
     }
@@ -8254,6 +9749,10 @@
         en.shockVulnTimer = Math.max(0, en.shockVulnTimer - dt);
         if (en.shockVulnTimer <= 0) en.shockVulnMult = 1.0;
       }
+      if (en.voidVulnTimer > 0) {
+        en.voidVulnTimer = Math.max(0, en.voidVulnTimer - dt);
+        if (en.voidVulnTimer <= 0) en.voidVulnMult = 1.0;
+      }
       if (en.armorShredTimer > 0) en.armorShredTimer = Math.max(0, en.armorShredTimer - dt);
       if (en.slowTimer > 0) en.slowTimer = Math.max(0, en.slowTimer - dt);
       if (en.tauntTimer > 0) {
@@ -8355,14 +9854,16 @@
 
     var liveBossForTether = null;
     var liveFurnaceCores = 0;
+    var liveVoidCrystals = 0;
     for (var bti = 0; bti < NS.state.enemies.length; bti++) {
       var bCand = NS.state.enemies[bti];
       if (bCand.isBoss && bCand.hp > 0 && !liveBossForTether) liveBossForTether = bCand;
       if (bCand.defId === 'furnace_core' && bCand.hp > 0) liveFurnaceCores += 1;
+      if (bCand.defId === 'void_crystal' && bCand.hp > 0) liveVoidCrystals += 1;
     }
-    if (liveBossForTether && liveBossForTether.defId === 'molten_colossus') {
+    if (liveBossForTether && (liveBossForTether.defId === 'molten_colossus' || liveBossForTether.defId === 'void_weaver')) {
       if (!coopActiveRun || (net && net.isHost())) {
-        var nextOverheat = liveFurnaceCores > 0;
+        var nextOverheat = (liveBossForTether.defId === 'void_weaver') ? (liveVoidCrystals > 0) : (liveFurnaceCores > 0);
         if (liveBossForTether.hammerOverheated !== nextOverheat) {
           liveBossForTether.hammerOverheated = nextOverheat;
           if (coopActiveRun && net && net.isHost() && net.pushStateSyncNow) net.pushStateSyncNow();
@@ -8371,6 +9872,26 @@
       if (liveBossForTether.rig && liveBossForTether.rig.setOverheat) {
         liveBossForTether.rig.setOverheat(!!liveBossForTether.hammerOverheated);
       }
+      if (liveBossForTether.defId === 'void_weaver' && liveBossForTether.rig) {
+        if (liveBossForTether.rig.setLaserState) {
+          var lActive = (liveBossForTether.laserActive || 0) > 0;
+          var lWarn = (liveBossForTether.laserActive || 0) === 1;
+          var lCnt = liveBossForTether.laserCount || (liveBossForTether.hammerOverheated ? 3 : 2);
+          var lAng = liveBossForTether.laserAngle || 0;
+          var lLens = [];
+          if (lActive) {
+            var lMax = liveBossForTether.laserLength || 13.4;
+            for (var ll = 0; ll < lCnt; ll++) {
+              var ba = lAng + (ll / lCnt) * Math.PI * 2;
+              lLens.push(raycastTallObstacleDist(liveBossForTether.x, liveBossForTether.z, Math.sin(ba), Math.cos(ba), lMax));
+            }
+          }
+          liveBossForTether.rig.setLaserState(lActive, lAng, lCnt, lLens, !!liveBossForTether.hammerOverheated, lWarn);
+        }
+        if (liveBossForTether.rig.setGravityVortexVisible) {
+          liveBossForTether.rig.setGravityVortexVisible(!!liveBossForTether.gravityActive);
+        }
+      }
     }
     for (var ri = 0; ri < NS.state.enemies.length; ri++) {
       var ren = NS.state.enemies[ri];
@@ -8378,11 +9899,11 @@
         ren.rig.group.position.set(ren.x, ren.y, ren.z);
         if (!ren.isDummy) ren.rig.group.rotation.y = ren.facing;
         if (ren.isTotem && ren.rig.setTetherTarget) {
-          var targetBeamY = (ren.defId === 'furnace_core') ? 2.26 : 1.75;
+          var targetBeamY = (ren.defId === 'void_crystal') ? 2.74 : ((ren.defId === 'furnace_core') ? 2.26 : 1.75);
           if (liveBossForTether) ren.rig.setTetherTarget(liveBossForTether.x, targetBeamY, liveBossForTether.z);
           else ren.rig.setTetherTarget(null);
         }
-        if (ren.defId === 'furnace_core' && ren.rig.setHpRatio) {
+        if ((ren.defId === 'furnace_core' || ren.defId === 'void_crystal') && ren.rig.setHpRatio) {
           ren.rig.setHpRatio(ren.hp / Math.max(1, ren.maxHp));
         }
         if (ren.rig.setStatuses) {
@@ -8421,6 +9942,27 @@
       var prevX = proj.firstStep ? proj.originX : proj.x;
       var prevZ = proj.firstStep ? proj.originZ : proj.z;
       proj.firstStep = false;
+      // Phase 4B Homing Enemy Starbolts: gently curve toward nearest alive player (blocked by tall cover!)
+      if (proj.isEnemy && proj.homing && (proj.homingTurnRate || 0) > 0) {
+        var hTargets = [p, partner].filter(function (a) { return a && !a.downed && !a.spectating; });
+        var hBest = null;
+        var hBestD = Infinity;
+        for (var hi2 = 0; hi2 < hTargets.length; hi2++) {
+          var hd2 = NS.utils.dist2D(proj.x, proj.z, hTargets[hi2].x, hTargets[hi2].z);
+          if (hd2 < hBestD) { hBestD = hd2; hBest = hTargets[hi2]; }
+        }
+        if (hBest && hBestD > 0.3) {
+          var curYawP = NS.utils.dirToYaw(proj.vx, proj.vz);
+          var desYawP = NS.utils.dirToYaw(hBest.x - proj.x, hBest.z - proj.z);
+          var maxTurnP = proj.homingTurnRate * dt;
+          var dYawP = Math.atan2(Math.sin(desYawP - curYawP), Math.cos(desYawP - curYawP));
+          var nextYawP = curYawP + NS.utils.clamp(dYawP, -maxTurnP, maxTurnP);
+          var spdP = proj.speed || Math.sqrt(proj.vx * proj.vx + proj.vz * proj.vz) || 9.8;
+          proj.vx = Math.sin(nextYawP) * spdP;
+          proj.vz = Math.cos(nextYawP) * spdP;
+          if (proj.mesh) proj.mesh.rotation.y = nextYawP;
+        }
+      }
       var stepX = proj.vx * dt;
       var stepZ = proj.vz * dt;
       proj.x += stepX;
@@ -8476,7 +10018,7 @@
             var ac = targets[tk];
             if (!ac || ac.downed || ac.spectating) continue;
             if (NS.utils.dist2D(proj.x, proj.z, ac.x, ac.z) <= ac.radius + 0.36) {
-              applyDamageToActor(ac, proj.dmg);
+              applyDamageToActor(ac, proj.dmg, { applyVoidErosion: !!proj.applyVoidErosion });
               alive = false;
               break;
             }
@@ -8967,19 +10509,27 @@
 
     if (NS.state.run.active && NS.state.mode === 'noncombat') {
       var itgt = NS.state.run.roomInteractTarget;
+      var proxNear = false;
       if (itgt && !itgt.resolved) {
         var iDist = NS.utils.dist2D(p.x, p.z, itgt.x, itgt.z);
-        NS.state.run.activeInteractPrompt = (iDist <= (itgt.radius || 2.8)) ? itgt : null;
+        var iRad = itgt.radius || 2.8;
+        NS.state.run.activeInteractPrompt = (iDist <= iRad) ? itgt : null;
+        proxNear = (iDist <= iRad) || !!(partner && !partner.downed && NS.utils.dist2D(partner.x, partner.z, itgt.x, itgt.z) <= iRad);
       } else {
         NS.state.run.activeInteractPrompt = null;
       }
+      if (_env && _env.setProximityActive) _env.setProximityActive(proxNear);
       if (NS.state.run.portalOpen) {
         var pp = NS.state.run.portalPos;
-        if (pp && NS.utils.dist2D(p.x, p.z, pp.x, pp.z) < 1.8) confirmNonCombatReady();
+        if (pp && NS.utils.dist2D(p.x, p.z, pp.x, pp.z) < 1.95) triggerPortalRouteMap();
       }
     } else if (NS.state.run) {
       NS.state.run.activeInteractPrompt = null;
+      if (_env && _env.setProximityActive) _env.setProximityActive(false);
     }
+
+    // Phase 4B.3: Keep dynamic Boss furnace_core / void_crystal colliders synchronized with live entities!
+    syncDynamicTotemObstacles(false);
 
     // Phase 4A: Advance timed lava vents (player-only damage + Host-authoritative sync) & temporary magma pool TTL cleanup!
     stepLavaVents(dt);
@@ -9124,14 +10674,29 @@
   }
 
   function getActiveSceneInfo() {
+    var orbitPos = [];
+    if (_env && _env.group && _env.group.userData && Array.isArray(_env.group.userData.orbitPlanets) && window.THREE) {
+      _env.group.updateMatrixWorld(true);
+      var wp = new window.THREE.Vector3();
+      var pls = _env.group.userData.orbitPlanets;
+      for (var pi = 0; pi < pls.length; pi++) {
+        pls[pi].getWorldPosition(wp);
+        orbitPos.push({ r: Number(Math.hypot(wp.x, wp.z).toFixed(2)), y: Number(wp.y.toFixed(2)) });
+      }
+    }
     return {
       sceneVariant: (_env && _env.sceneVariant) || '',
       floorTexKey: (_env && _env.floorTexKey) || '',
       sceneFeatureTags: (_env && _env.sceneFeatureTags) ? Object.assign({}, _env.sceneFeatureTags) : {},
-      portalState: (_env && _env.getPortalState) ? _env.getPortalState() : null
+      portalState: (_env && _env.getPortalState) ? _env.getPortalState() : null,
+      turretStates: (_env && _env.getTrapTurretStates) ? _env.getTrapTurretStates() : [],
+      interactRingMeta: (_env && _env.getInteractRingMeta) ? _env.getInteractRingMeta() : null,
+      proximityResponse: (_env && _env.getProximityResponse) ? _env.getProximityResponse() : 0,
+      orbitPlanets: orbitPos
     };
   }
   function setPortalOpen(open, instant) {
+    if (open) shutdownRoomTraps();
     if (_env && _env.setPortalOpen) _env.setPortalOpen(!!open, !!instant);
   }
 
@@ -9142,6 +10707,15 @@
     startChapterRun: startChapterRun,
     startCoopRunFromHost: startCoopRunFromHost,
     enterMapNode: enterMapNode,
+    openRouteMap: openRouteMap,
+    closeRouteMap: closeRouteMap,
+    triggerPortalRouteMap: triggerPortalRouteMap,
+    voteRouteNode: voteRouteNode,
+    commitSoloRouteNode: commitSoloRouteNode,
+    applyRouteMapCommit: applyRouteMapCommit,
+    onCoopPeerDisconnectedInRouteMap: onCoopPeerDisconnectedInRouteMap,
+    isCoopRouteConsensusActive: isCoopRouteConsensusActive,
+    getValidNextNodeIds: getValidNextNodeIds,
     onBothCoopPlayersReady: onBothCoopPlayersReady,
     finalizeRunSummary: finalizeRunSummary,
     handleRemoteInputAction: handleRemoteInputAction,
@@ -9158,6 +10732,7 @@
     pickClassChange: pickClassChange,
     pickUpgradeCard: pickUpgradeCard,
     pickStageCard: pickStageCard,
+    pickEliteRelic: pickEliteRelic,
     rerollCurrentDraft: rerollCurrentDraft,
     resolveRelicReplace: resolveRelicReplace,
     dropRelicToGround: dropRelicToGround,
@@ -9172,6 +10747,8 @@
     debugJumpRoom: debugJumpRoom,
     triggerEventAmbushVisual: triggerEventAmbushVisual,
     stepLavaVents: stepLavaVents,
+    shutdownRoomTraps: shutdownRoomTraps,
+    syncDynamicTotemObstacles: syncDynamicTotemObstacles,
     spawnTemporaryLavaPool: spawnTemporaryLavaPool,
     spawnMortarShell: spawnMortarShell,
     accelerateRoomLavaVents: accelerateRoomLavaVents,
@@ -9204,6 +10781,7 @@
     findClearPosition: findClearPosition,
     getMaxObstaclePenetration: getMaxObstaclePenetration,
     segmentHitsTallObstacle: segmentHitsTallObstacle,
+    raycastTallObstacleDist: raycastTallObstacleDist,
     hasLineOfSight: hasLineOfSight,
     steerMoveDir: steerMoveDir,
     spawnProjectile: spawnProjectile,

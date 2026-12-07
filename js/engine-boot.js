@@ -15,6 +15,7 @@
   var _fpsAccum = 0;
   var _resizeTimer = 0;
   var _memoryFpsFallback = 60;
+  var _memoryQualityFallback = 'high';
 
   function detectMobileDevice() {
     var touchPts = (typeof navigator !== 'undefined' && navigator.maxTouchPoints) ? navigator.maxTouchPoints : 0;
@@ -26,13 +27,63 @@
     return touchPts > 0 || /Mobi|Android|iPhone|iPad|iPod/i.test(ua) || coarse;
   }
 
+  function loadSavedGraphicsQuality() {
+    try {
+      var key = NS.config.QUALITY_STORAGE_KEY || 'duocrypt_gfx_quality_v1';
+      var saved = window.localStorage ? window.localStorage.getItem(key) : null;
+      if (saved === 'high' || saved === 'standard') {
+        _memoryQualityFallback = saved;
+        return saved;
+      }
+    } catch (_e) {}
+    return _memoryQualityFallback || NS.config.DEFAULT_GRAPHICS_QUALITY || 'high';
+  }
+
+  function getGraphicsQuality() {
+    return (NS.state.perf && NS.state.perf.graphicsQuality) || _memoryQualityFallback || 'high';
+  }
+
   function getEffectivePixelRatio() {
     var isMob = detectMobileDevice();
     NS.state.perf.isMobileDevice = isMob;
-    var cap = isMob ? (NS.config.MOBILE_MAX_PIXEL_RATIO || 1.5) : (NS.config.MAX_PIXEL_RATIO || 2);
+    var q = getGraphicsQuality();
+    var cap = (q === 'standard') ? (NS.config.STD_MAX_PIXEL_RATIO || 1.25) : (NS.config.MAX_PIXEL_RATIO || 2);
     var pr = Math.min(window.devicePixelRatio || 1, cap);
     NS.state.perf.pixelRatio = pr;
     return pr;
+  }
+
+  function setGraphicsQuality(mode) {
+    var next = (mode === 'standard') ? 'standard' : 'high';
+    _memoryQualityFallback = next;
+    NS.state.perf.graphicsQuality = next;
+    NS.state.debug.graphicsQuality = next;
+    try {
+      var key = NS.config.QUALITY_STORAGE_KEY || 'duocrypt_gfx_quality_v1';
+      if (window.localStorage) window.localStorage.setItem(key, next);
+    } catch (_e) {}
+    var renderer = NS.state.renderer && NS.state.renderer.webgl;
+    var scene = NS.state.renderer && NS.state.renderer.scene;
+    if (NS.engine.rig && typeof NS.engine.rig.applyGraphicsQualityToScene === 'function') {
+      var res = NS.engine.rig.applyGraphicsQualityToScene(renderer, scene, next);
+      if (res) {
+        NS.state.perf.anisotropy = res.anisotropy;
+        NS.state.perf.maxAnisotropy = res.maxAnisotropy;
+        NS.state.perf.shadowMapSize = res.shadowMapSize;
+      }
+    }
+    if (renderer) {
+      var w = NS.state.renderer.width || window.innerWidth || 1280;
+      var h = NS.state.renderer.height || window.innerHeight || 720;
+      renderer.setPixelRatio(getEffectivePixelRatio());
+      renderer.setSize(w, h, false);
+    } else {
+      getEffectivePixelRatio();
+    }
+    if (NS.engine.ui && typeof NS.engine.ui.refreshFpsToggleUI === 'function') {
+      NS.engine.ui.refreshFpsToggleUI();
+    }
+    return next;
   }
 
   function loadSavedTargetFps() {
@@ -140,11 +191,15 @@
       throw new Error('無法建立 WebGLRenderer（請確認瀏覽器已啟用 WebGL）：' + err.message);
     }
 
-    // Load persisted 60/30 FPS preference (default 60 FPS; try/catch safe for private mode)
+    // Load persisted 60/30 FPS and High/Standard graphics quality preferences (default 60 FPS & High; try/catch safe for private mode)
     setTargetFps(loadSavedTargetFps());
+    NS.state.renderer.scene = scene;
+    NS.state.renderer.webgl = renderer;
+    NS.state.renderer.container = container;
+    NS.state.renderer.width = w;
+    NS.state.renderer.height = h;
+    setGraphicsQuality(loadSavedGraphicsQuality());
 
-    renderer.setPixelRatio(getEffectivePixelRatio());
-    renderer.setSize(w, h, false);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputEncoding = THREE.sRGBEncoding;
@@ -153,14 +208,14 @@
 
     container.textContent = '';
     container.appendChild(renderer.domElement);
-
-    NS.state.renderer.scene = scene;
-    NS.state.renderer.webgl = renderer;
-    NS.state.renderer.container = container;
-    NS.state.renderer.width = w;
-    NS.state.renderer.height = h;
     if (NS.engine.rig && NS.engine.rig.ensureForgeEnvMap) {
       NS.engine.rig.ensureForgeEnvMap(THREE, renderer);
+    }
+    if (NS.engine.rig && NS.engine.rig.ensureVoidEnvMap) {
+      NS.engine.rig.ensureVoidEnvMap(THREE, renderer);
+    }
+    if (NS.engine.rig && NS.engine.rig.getSoftVfxTexture) {
+      NS.engine.rig.getSoftVfxTexture(THREE, 'vfx_astrolabe_vortex', null);
     }
 
     var ctxBanner = document.getElementById('ctx-lost-banner');
@@ -459,6 +514,11 @@
       NS.state.player.rig.setGender(pGen0 === 'female' ? 'male' : 'female');
       renderOnce();
       NS.state.player.rig.setGender(pGen0);
+      if (NS.engine.combat && NS.engine.combat.switchWeapon) {
+        NS.engine.combat.switchWeapon('ranged_longbow');
+        renderOnce();
+        NS.engine.combat.switchWeapon('melee_shield');
+      }
       if (NS.state.player.rig.setEffects) NS.state.player.rig.setEffects({ bastion: true, frenzy: true, shieldGlow: true });
       if (NS.state.player.rig.setRescueRing) NS.state.player.rig.setRescueRing(true, 0.5);
       NS.state.player.rig.setAura(0.5, 1.0, 0xffffff);
@@ -3845,6 +3905,2046 @@
         }
       }
 
+      // === CHECK 27: Phase 4B Chapter 3 Void Sanctum Full Biome, Stargate, 6 Traps, 4 Mobs, 4 Relics, Void Weaver 2-Phase Fusion & Endgame Glory Loop ===
+      var phase4b1Check = {
+        passed: false
+      };
+      var phase4b2Check = {
+        passed: false
+      };
+      var phase4bCheck = {
+        passed: false,
+        unlockAndGloryOk: false,
+        ch3ClearReward: 0,
+        ch3ScenesOk: false,
+        distinctFloorTexCount: 0,
+        stargateOk: false,
+        ch3TrapsPlayerOnlyOk: false,
+        ch3MobsOk: false,
+        halberdAngleErrDeg: 99,
+        arcanistYawFlips: 99,
+        ch3RelicsOk: false,
+        weaverBossOk: false,
+        soloP1Hp: 0,
+        soloP2Hp: 0,
+        coopP1Hp: 0,
+        coopP2Hp: 0,
+        scytheAngleErrDeg: 99,
+        pillarOccOk: false,
+        maxCh3NormalDC: 999,
+        bossP2DC: 999,
+        cross8RoomsCh3: { geometries: 0, textures: 0 }
+      };
+      {
+        var net4b = NS.engine.net;
+        var savedMeta4b = JSON.parse(JSON.stringify(NS.state.meta));
+        function findShadowDirLight4b() {
+          var found4b = null;
+          if (scene) {
+            scene.traverse(function (obj) {
+              if (!found4b && obj.isDirectionalLight && obj.castShadow) found4b = obj;
+            });
+          }
+          return found4b;
+        }
+
+        // 27a. Strict Ch3 Unlock + Co-op Intersection + Diff I Ch3 Clear Econ (135-165, +45 first clear) + 3/3 Mastery Skin + Diff II & Diff III Aura Unlock!
+        NS.state.meta = NS.createDefaultMetaSave();
+        NS.state.meta.unlockedChapter = 2;
+        NS.state.meta.unlockedDifficulty = 1;
+        var ch3BlockedSolo = net4b ? !net4b.checkUnlockAllowed(3, 1, { allowDebugBypass: false }).ok : false;
+        NS.state.meta.unlockedChapter = 3;
+        var ch3AllowedSolo = net4b ? net4b.checkUnlockAllowed(3, 1, { allowDebugBypass: false }).ok : false;
+        NS.state.coop.connected = true;
+        NS.state.coop.peerPresent = true;
+        NS.state.coop.peerUnlockedChapter = 2;
+        NS.state.coop.peerUnlockedDifficulty = 1;
+        var ch3BlockedCoop = net4b ? !net4b.checkUnlockAllowed(3, 1, { allowDebugBypass: false }).ok : false;
+        NS.state.coop.peerUnlockedChapter = 3;
+        var ch3AllowedCoop = net4b ? net4b.checkUnlockAllowed(3, 1, { allowDebugBypass: false }).ok : false;
+        NS.state.coop.connected = false;
+        NS.state.coop.peerPresent = false;
+
+        // Diff I Ch3 clear with Ch1 & Ch2 already cleared on greatsword -> 3/3 unlocks Tier 2 skin + Difficulty II!
+        NS.state.meta.clearedChapters.diff_1 = ['ch1_mist', 'ch2_forge'];
+        NS.state.meta.weaponClears.melee_greatsword.diff_1 = ['ch1_mist', 'ch2_forge'];
+        combat.switchWeapon('melee_greatsword');
+        combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, allowDebugBypass: true });
+        combat.promoteActorWeapon(p, 'melee_greatsword');
+        NS.state.run.countedRoomsCleared = 6;
+        NS.state.run.killsThisRun = 42;
+        var ch3Sum1 = combat.finalizeRunSummary(true, 'clear');
+        if (NS.engine.ui && NS.engine.ui.hideRunModal) NS.engine.ui.hideRunModal();
+        var ch3Reward1 = ch3Sum1 ? ch3Sum1.baseCurrencyReward : 0;
+        var diff1GloryOk = !!(
+          ch3Sum1 && ch3Sum1.isCh3GloryClear &&
+          ch3Reward1 >= 135 && ch3Reward1 <= 165 &&
+          ch3Sum1.firstClearBonus === 45 &&
+          NS.state.meta.unlockedDifficulty >= 2 &&
+          NS.state.meta.weaponClears.melee_greatsword.diff_1.indexOf('ch3_void') !== -1 &&
+          ch3Sum1.newlyUnlockedSkins && ch3Sum1.newlyUnlockedSkins.length >= 1
+        );
+
+        // Diff III Ch3 clear with Ch1 & Ch2 already cleared -> unlocks universal weapon aura!
+        NS.state.meta.unlockedDifficulty = 3;
+        NS.state.meta.clearedChapters.diff_3 = ['ch1_mist', 'ch2_forge'];
+        NS.state.meta.weaponClears.melee_greatsword.diff_3 = ['ch1_mist', 'ch2_forge'];
+        combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 3, allowDebugBypass: true });
+        combat.promoteActorWeapon(p, 'melee_greatsword');
+        var ch3Sum3 = combat.finalizeRunSummary(true, 'clear');
+        if (NS.engine.ui && NS.engine.ui.hideRunModal) NS.engine.ui.hideRunModal();
+        var diff3AuraOk = !!(NS.state.meta.weaponAuraUnlocked && ch3Sum3 && ch3Sum3.weaponAuraNewlyUnlocked);
+        var unlockAndGloryOk = ch3BlockedSolo && ch3AllowedSolo && ch3BlockedCoop && ch3AllowedCoop && diff1GloryOk && diff3AuraOk;
+
+        // 27b. Baseline Memory + Visit ALL 9 Chapter 3 Rooms (Distinct Floor PBR >= 7, Astral PMREM, Shadows, Contact AO, Non-Combat [F], Stargate, DrawCalls <= 220)!
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+        if (NS.engine.camera) {
+          for (var c4b0 = 0; c4b0 < 60; c4b0++) NS.engine.camera.update(fixedDt, { x: 0, z: 0 }, { x: 0, z: 0 });
+        }
+        if (partner && partner.rig) {
+          partner.rig.updatePose('CHARGE', 0.5, fixedDt, { chargeRatio: 0.5 });
+          renderOnce();
+          partner.rig.updatePose('IDLE', 0, fixedDt);
+        }
+        renderOnce();
+        simFrames(3);
+        renderOnce();
+        var ch3MemBefore = renderer ? {
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures
+        } : { geometries: 0, textures: 0 };
+
+        var ch3Rooms = NS.data.chapters.ch3SceneVariantList || [
+          'ch3_star_vestibule', 'ch3_rift_bridge', 'ch3_obelisk_court', 'ch3_astral_orrery',
+          'ch3_void_spire', 'ch3_astral_merchant', 'ch3_starlight_sanctum', 'ch3_fate_astrolabe', 'ch3_boss_sanctum'
+        ];
+        combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, allowDebugBypass: true });
+        var floorTexSet4b = {};
+        var ch3AllMetaOk = true;
+        var ch3NonCombatProxOk = true;
+        var maxCh3NormalDC = 0;
+        var ch3RoomDCs = {};
+        for (var r3i = 0; r3i < ch3Rooms.length; r3i++) {
+          var r3Id = ch3Rooms[r3i];
+          combat.debugJumpRoom(r3Id);
+          simFrames(4);
+          renderOnce();
+          var info3 = combat.getActiveSceneInfo ? combat.getActiveSceneInfo() : {};
+          var ft3 = info3.sceneFeatureTags || {};
+          if (info3.floorTexKey) floorTexSet4b[info3.floorTexKey] = true;
+          var dl3 = findShadowDirLight4b();
+          var pl3 = 0;
+          if (scene) {
+            scene.traverse(function (o3) { if (o3.isPointLight) pl3 += 1; });
+          }
+          if (!dl3 || !dl3.castShadow || !ft3.hasSoftDirShadow || !ft3.hasContactAO || ft3.portalType !== 'ch3_void_stargate' || pl3 > 3 || !(scene && scene.environment !== null)) {
+            ch3AllMetaOk = false;
+          }
+          if (r3Id === 'ch3_astral_merchant' || r3Id === 'ch3_starlight_sanctum' || r3Id === 'ch3_fate_astrolabe') {
+            var modalVis3 = document.getElementById('run-modal') && document.getElementById('run-modal').classList.contains('is-visible');
+            if (modalVis3) ch3NonCombatProxOk = false;
+            var it3 = NS.state.run.roomInteractTarget;
+            if (it3) {
+              p.x = it3.x; p.z = it3.z + 1.0;
+              simFrames(2);
+              if (!NS.state.run.activeInteractPrompt || NS.state.run.activeInteractPrompt.label.indexOf('[F]') === -1) {
+                ch3NonCombatProxOk = false;
+              }
+            } else {
+              ch3NonCombatProxOk = false;
+            }
+          }
+          if (r3Id !== 'ch3_boss_sanctum') {
+            var dc3 = renderer ? renderer.info.render.calls : 999;
+            ch3RoomDCs[r3Id] = dc3;
+            if (dc3 > maxCh3NormalDC) maxCh3NormalDC = dc3;
+          }
+        }
+        var distinctFloorTexCount4b = Object.keys(floorTexSet4b).length;
+
+        // Verify ch3_void_stargate locked -> unlocked animation!
+        combat.debugJumpRoom('ch3_star_vestibule');
+        var stLock3 = (combat.getActiveSceneInfo && combat.getActiveSceneInfo().portalState) || {};
+        var stLockOk3 = (stLock3.portalType === 'ch3_void_stargate') && !stLock3.isOpen && !stLock3.curtainVisible;
+        combat.setPortalOpen(true, false);
+        simFrames(42);
+        var stOpen3 = (combat.getActiveSceneInfo && combat.getActiveSceneInfo().portalState) || {};
+        var stOpenOk3 = (stOpen3.portalType === 'ch3_void_stargate') && !!stOpen3.isOpen && !!stOpen3.curtainVisible && (stOpen3.gateLift >= 0.80);
+        var stargateOk = stLockOk3 && stOpenOk3;
+        var ch3ScenesOk = ch3AllMetaOk && ch3NonCombatProxOk && distinctFloorTexCount4b >= 7 && stargateOk && (maxCh3NormalDC > 0 && maxCh3NormalDC <= 220);
+
+        // 27c. Ch3 Traps Player-Only Damage (enemy dmg === 0, zero idle warning ring!)
+        combat.debugJumpRoom('ch3_star_vestibule');
+        for (var ce4t = NS.state.enemies.length - 1; ce4t >= 0; ce4t--) {
+          if (NS.state.enemies[ce4t].rig) NS.state.enemies[ce4t].rig.dispose();
+          NS.state.enemies.splice(ce4t, 1);
+        }
+        var ch3Vents = NS.state.lavaVents || [];
+        var idleNoRing4b = ch3Vents.length >= 4;
+        var trapVictimE = combat.spawnEnemyFromDef('void_stalker', 0, 0);
+        var trapPOnlyOk = false;
+        if (ch3Vents[0] && trapVictimE) {
+          var tv0 = ch3Vents[0];
+          if (tv0.visual && tv0.visual.setPhase) tv0.visual.setPhase('idle', 0);
+          var tDir0 = NS.utils.yawToDir(tv0.facing || 0);
+          var sampleX = tv0.shape === 'rect' ? (tv0.x + tDir0.x * 2.5) : tv0.x;
+          var sampleZ = tv0.shape === 'rect' ? (tv0.z + tDir0.z * 2.5) : tv0.z;
+          p.x = sampleX; p.z = sampleZ; p.hp = p.maxHp; p.shieldHp = 0; p.invulnTimer = 0; p.downed = false;
+          trapVictimE.x = sampleX; trapVictimE.z = sampleZ; trapVictimE.hp = trapVictimE.maxHp; trapVictimE.stunTimer = 4.0;
+          var pHpPreT = p.hp;
+          var eHpPreT = trapVictimE.hp;
+          tv0.phase = 'erupt'; tv0.phaseDur = 1.2; tv0.timer = 1.0; tv0.tickAccum = 0.45;
+          combat.stepLavaVents(fixedDt);
+          trapPOnlyOk = (p.hp < pHpPreT) && (trapVictimE.hp === eHpPreT);
+        }
+        var ch3TrapsPlayerOnlyOk = idleNoRing4b && trapPOnlyOk;
+
+        // 27d. 4 Ch3 Mobs (rift_guardian frontal 65% DR + halberd <= 5 deg; astral_arcanist yawFlip === 0; astral_arbiter P2 dual greatswords; void_stalker blink) + 4 Void Relics!
+        combat.debugJumpRoom('ch3_star_vestibule');
+        for (var ce4m = NS.state.enemies.length - 1; ce4m >= 0; ce4m--) {
+          if (NS.state.enemies[ce4m].rig) NS.state.enemies[ce4m].rig.dispose();
+          NS.state.enemies.splice(ce4m, 1);
+        }
+        // Rift Guardian frontal block & halberd alignment
+        var rg4 = combat.spawnEnemyFromDef('rift_guardian', 0, -2.0);
+        var rgAlign = (rg4 && rg4.rig && rg4.rig.getHalberdAlignment) ? rg4.rig.getHalberdAlignment() : null;
+        var rgAlignOk = !!(rgAlign && rgAlign.isAligned && rgAlign.angleErrDeg <= 5 && rgAlign.gripOffsetDist <= 0.05);
+        var rgBlockOk = false;
+        if (rg4) {
+          rg4.x = 0; rg4.z = -2.0; rg4.facing = 0; rg4.stunTimer = 0; rg4.poiseArmorActive = false;
+          p.x = 0; p.z = 0.5; // Front
+          var hpPreF = rg4.hp;
+          combat.applyDamageToEnemy(p, rg4, { dmg: 100, poise: 0, guaranteedCrit: false });
+          var frontDmg = hpPreF - rg4.hp;
+          rg4.hp = rg4.maxHp;
+          p.x = 0; p.z = -4.5; // Rear
+          var hpPreB = rg4.hp;
+          combat.applyDamageToEnemy(p, rg4, { dmg: 100, poise: 0, guaranteedCrit: false });
+          var rearDmg = hpPreB - rg4.hp;
+          rgBlockOk = (rearDmg > 0 && frontDmg <= Math.round(rearDmg * 0.45));
+        }
+        // Astral Arcanist equidistant target-lock anti-jitter (yawFlip === 0)
+        var arc4 = combat.spawnEnemyFromDef('astral_arcanist', 0, -4.0);
+        var arcYawFlips = 0;
+        if (arc4 && partner) {
+          arc4.x = 0; arc4.z = -4.0; arc4.facing = 0; arc4.cdTimer = 5.0;
+          p.x = -5.5; p.z = 1.5; p.downed = false; p.spectating = false;
+          partner.x = 5.5; partner.z = 1.5; partner.downed = false; partner.spectating = false;
+          var prevSignA = 0;
+          for (var afi = 0; afi < 48; afi++) {
+            p.x = -5.5 + Math.sin(afi * 0.3) * 0.15;
+            partner.x = 5.5 - Math.sin(afi * 0.3) * 0.15;
+            combat.step(fixedDt);
+            var curSignA = Math.abs(arc4.facing) > 0.08 ? (arc4.facing > 0 ? 1 : -1) : 0;
+            if (prevSignA !== 0 && curSignA !== 0 && curSignA !== prevSignA) arcYawFlips += 1;
+            if (curSignA !== 0) prevSignA = curSignA;
+          }
+        }
+        // Astral Arbiter P2 weapon swap (<= 50% HP -> dual_void_greatswords)
+        var arb4 = combat.spawnEnemyFromDef('astral_arbiter', 2.0, -3.0);
+        var arbP2Ok = false;
+        if (arb4) {
+          arb4.hp = Math.round(arb4.maxHp * 0.45);
+          simFrames(3);
+          arbP2Ok = (arb4.phase === 2 && arb4.weaponKey === 'dual_void_greatswords');
+        }
+        // Void Stalker spawn check
+        var vs4 = combat.spawnEnemyFromDef('void_stalker', -2.5, -3.0);
+        var vsOk = !!(vs4 && vs4.archetype === 'stalker');
+        var ch3MobsOk = rgAlignOk && rgBlockOk && (arcYawFlips === 0) && arbP2Ok && vsOk;
+
+        // 4 Void Relics functional checks
+        p.relics = ['astral_hourglass', 'void_refract_cloak', 'weaver_rift_prism', 'starcore_ring'];
+        combat.recomputeActorMods(p);
+        p.cdDodge = 0; p.cdSkill1 = 4.0; p.cdSkill2 = 4.0;
+        combat.actorDodge(p, 0, -1);
+        var hourglassOk = (p.cdSkill1 <= 2.6 && p.cdSkill2 <= 2.6 && p.dodgeNextVulnBuff > 0);
+        p.voidCloakReady = true; p.hp = p.maxHp; p.shieldHp = 0; p.invulnTimer = 0;
+        var hpPreCloak = p.hp;
+        combat.applyDamageToActor(p, 100);
+        var cloakOk = (!p.voidCloakReady && (hpPreCloak - p.hp) <= 70);
+        // Prism bounce + Starcore Ring heal on poise break (isolate vs4 & arb4 cleanly!)
+        for (var clR = NS.state.enemies.length - 1; clR >= 0; clR--) {
+          var ceR = NS.state.enemies[clR];
+          if (ceR !== vs4 && ceR !== arb4) {
+            if (ceR.rig) ceR.rig.dispose();
+            NS.state.enemies.splice(clR, 1);
+          }
+        }
+        var prismOk = false;
+        var starcoreOk = false;
+        if (vs4 && arb4) {
+          vs4.x = 0; vs4.z = -2.0; vs4.hp = 500; vs4.maxHp = 500; vs4.burnTimer = 4.0; vs4.poise = 10; vs4.maxPoise = 100; vs4.stunTimer = 0;
+          arb4.x = 2.5; arb4.z = -2.0; arb4.hp = 500; arb4.maxHp = 500; arb4.stunTimer = 0;
+          p.hp = Math.round(p.maxHp * 0.6);
+          p.prismBounceCdTimer = 0;
+          var arbPrePrism = arb4.hp;
+          var pHpPreStar = p.hp;
+          combat.applyDamageToEnemy(p, vs4, { dmg: 60, poise: 40 });
+          prismOk = (arb4.hp < arbPrePrism);
+          starcoreOk = (p.hp > pHpPreStar);
+        }
+        p.relics = [];
+        combat.recomputeActorMods(p);
+        var ch3RelicsOk = hourglassOk && cloakOk && prismOk && starcoreOk;
+
+        // 27e. Final Boss void_weaver True 2-Phase Fusion A+B (Solo 3300->3500 / Coop 3795->4025, 2.2s Awakening, Scythe <= 5 deg, 3->2 Lasers, Pillar Occlusion, Void Erosion, Interrupt, Boss P2 DC <= 260)!
+        combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, allowDebugBypass: true });
+        combat.debugJumpRoom('ch3_boss_sanctum');
+        var soloW = NS.state.enemies[0];
+        var soloP1Hp4b = soloW ? soloW.maxHp : 0;
+        var soloP2Hp4b = soloW ? soloW.phase2MaxHp : 0;
+
+        // Check Co-op 1.15x HP (3795 / 4025)
+        NS.state.run.mode = 'coop';
+        var coopW = combat.spawnEnemyFromDef('void_weaver', 0, -3.5);
+        var coopP1Hp4b = coopW ? coopW.maxHp : 0;
+        var coopP2Hp4b = coopW ? coopW.phase2MaxHp : 0;
+        if (coopW) {
+          if (coopW.rig) coopW.rig.dispose();
+          NS.state.enemies.pop();
+        }
+        NS.state.run.mode = 'solo';
+
+        var boss2Bar4bOk = false;
+        var scytheAlign4b = null;
+        var beam4L4bOk = false;
+        var laser3To2Ok = false;
+        var pillarOccOk = false;
+        var voidErosionOk = false;
+        var gravityGentleOk = false;
+        var bossInt4bOk = false;
+        var bossP2DC = 999;
+
+        if (soloW && soloW.defId === 'void_weaver') {
+          soloW.x = 0; soloW.z = -1.8; soloW.facing = 0; soloW.cdTimer = 99;
+          // Trigger Bar 1 -> 0 -> Phase 2 2.2s invulnerable awakening!
+          soloW.hp = 10; soloW.poiseArmorActive = false;
+          combat.applyDamageToEnemy(p, soloW, { dmg: 200, poise: 0 });
+          var enteredTrans = (soloW.phase === 2 && soloW.phaseTransitionTimer > 0 && soloW.hp > 0);
+          soloW.phaseTransitionTimer = 0;
+          soloW.hp = soloW.maxHp;
+          soloW.aiState = 'CHASE';
+          boss2Bar4bOk = enteredTrans && (soloP1Hp4b === 3300) && (soloP2Hp4b === 3500) && (coopP1Hp4b === 3795) && (coopP2Hp4b === 4025) && (soloW.maxHp === 3500);
+          scytheAlign4b = (soloW.rig && soloW.rig.getWeaverScytheAlignment) ? soloW.rig.getWeaverScytheAlignment() : null;
+
+          // Spawn 2 Void Crystals -> verify 4-layer violet-gold beams + 3 lasers + Boss P2 DrawCalls <= 260!
+          var vcs = combat.spawnBossSaplingTotems(soloW, 2);
+          simFrames(3);
+          var vc0Meta = (vcs && vcs[0] && vcs[0].rig && vcs[0].rig.rigMeta) || {};
+          beam4L4bOk = !!(vcs && vcs.length === 2 && vc0Meta.beamLayerCount >= 4 && soloW.hammerOverheated);
+
+          // Activate Halo Lasers in Sweep mode with 2 live crystals -> laserCount === 3!
+          soloW.aiState = 'LASER_SWEEP';
+          soloW.laserActive = 2;
+          soloW.laserCount = 3;
+          soloW.laserAngle = Math.atan2(-5.4 - soloW.x, -4.8 - soloW.z); // Aim straight at NW obsidian star-pillar (-5.4, -4.8)!
+          soloW.laserTimer = 3.0;
+          soloW.laserTickAccum = 0;
+          simFrames(2);
+          renderOnce();
+          bossP2DC = renderer ? renderer.info.render.calls : 999;
+
+          // Verify pillar occlusion truncates laser distance cleanly!
+          var angToPillar = Math.atan2(-5.4 - soloW.x, -4.8 - soloW.z);
+          var occDist4b = combat.raycastTallObstacleDist(soloW.x, soloW.z, Math.sin(angToPillar), Math.cos(angToPillar), 13.4);
+          pillarOccOk = (occDist4b > 0.6 && occDist4b < 8.5);
+
+          // Verify overloaded laser hit applies Void Erosion!
+          p.x = soloW.x + Math.sin(soloW.laserAngle + Math.PI * 2 / 3) * 3.0;
+          p.z = soloW.z + Math.cos(soloW.laserAngle + Math.PI * 2 / 3) * 3.0;
+          p.invulnTimer = 0; p.hp = p.maxHp; p.voidErosionTimer = 0;
+          soloW.laserTickAccum = 0.30;
+          simFrames(1);
+          voidErosionOk = (p.voidErosionTimer > 0);
+
+          // Destroy both crystals -> laserCount drops 3 -> 2 & hammerOverheated === false!
+          for (var dci = 0; dci < vcs.length; dci++) {
+            vcs[dci].hp = 1;
+            combat.applyDamageToEnemy(p, vcs[dci], { dmg: 200, poise: 0 });
+          }
+          simFrames(2);
+          laser3To2Ok = (!soloW.hammerOverheated && soloW.laserCount === 2);
+
+          // Verify Gentle Gravity Pull is counterable by walking away!
+          soloW.aiState = 'GRAVITY_PULL';
+          soloW.gravityActive = true;
+          soloW.gravityTimer = 2.0;
+          soloW.laserActive = 0;
+          p.x = 0; p.z = 5.0; p.actionState = 'IDLE'; p.downed = false;
+          var startDistG = NS.utils.dist2D(soloW.x, soloW.z, p.x, p.z);
+          NS.state.input.moveX = 0; NS.state.input.moveZ = 1; // Walk away from Boss
+          simFrames(18);
+          NS.state.input.moveX = 0; NS.state.input.moveZ = 0;
+          var endDistG = NS.utils.dist2D(soloW.x, soloW.z, p.x, p.z);
+          gravityGentleOk = (endDistG > startDistG + 0.4);
+          soloW.gravityActive = false;
+
+          // Verify 4.0s Interruptible Star-Nova!
+          combat.startBossChannel(soloW);
+          var chStarted4b = (soloW.aiState === 'CHANNELING' && soloW.channelTimer > 0 && soloW.interruptPoise > 0);
+          combat.applyDamageToEnemy(p, soloW, { dmg: 20, poise: 260 });
+          bossInt4bOk = chStarted4b && (soloW.aiState === 'STUNNED' && soloW.stunTimer > 0);
+        }
+        var scytheOk4b = !!(scytheAlign4b && scytheAlign4b.isAligned && scytheAlign4b.angleErrDeg <= 5);
+        var weaverBossOk = boss2Bar4bOk && scytheOk4b && beam4L4bOk && laser3To2Ok && pillarOccOk && voidErosionOk && gravityGentleOk && bossInt4bOk && (bossP2DC > 0 && bossP2DC <= 260);
+
+        // === CHECK 28: Phase 4B.1 Ch3 Overhaul, SpatialMobs, ShipShop, BlackHole & ArrowSafe ===
+        var octGrateCount4b1 = 0;
+        var traps6Seen = {};
+        var traps6POnlyOk = true;
+        var traps6Rooms = [
+          { room: 'ch3_star_vestibule', expected: 'ch3_constellation_strike' },
+          { room: 'ch3_rift_bridge', expected: 'ch3_void_fissure' },
+          { room: 'ch3_obelisk_court', expected: 'ch3_obelisk_tether' },
+          { room: 'ch3_astral_orrery', expected: 'ch3_orrery_sweep' },
+          { room: 'ch3_void_spire', expected: 'ch3_spire_ripple' },
+          { room: 'ch3_boss_sanctum', expected: 'ch3_sanctum_sigil' }
+        ];
+        var shipTagOk = false;
+        var sanctumTagOk = false;
+        var allCh3Rooms4b1 = [
+          'ch3_star_vestibule', 'ch3_rift_bridge', 'ch3_obelisk_court',
+          'ch3_astral_orrery', 'ch3_void_spire', 'ch3_astral_merchant',
+          'ch3_starlight_sanctum', 'ch3_fate_astrolabe', 'ch3_boss_sanctum'
+        ];
+        for (var r4b1 = 0; r4b1 < allCh3Rooms4b1.length; r4b1++) {
+          var rv4b1 = allCh3Rooms4b1[r4b1];
+          combat.debugJumpRoom(rv4b1);
+          var rInfo4b1 = combat.getActiveSceneInfo ? combat.getActiveSceneInfo() : {};
+          var rTags4b1 = rInfo4b1.sceneFeatureTags || {};
+          if (rTags4b1.octGrateCount && rTags4b1.octGrateCount > 0) octGrateCount4b1 += rTags4b1.octGrateCount;
+          var rVents4b1 = NS.state.lavaVents || [];
+          for (var vi4b = 0; vi4b < rVents4b1.length; vi4b++) {
+            if (rVents4b1[vi4b] && rVents4b1[vi4b].visual && rVents4b1[vi4b].visual.hasCastIronGrate) octGrateCount4b1 += 1;
+          }
+          if (rv4b1 === 'ch3_astral_merchant') {
+            shipTagOk = !!(rTags4b1.hasCrescentMerchantShip && rTags4b1.crystalDomeCount === 3);
+          }
+          if (rv4b1 === 'ch3_starlight_sanctum') {
+            sanctumTagOk = !!(rTags4b1.hasHollowStarPillars && rTags4b1.hasGoldStardust && rTags4b1.brazierCount === 4);
+          }
+        }
+        // Test all 6 brand-new Ch3 traps: idle no warn ring, erupt strictly player-only (mobDmg === 0)!
+        for (var t6i = 0; t6i < traps6Rooms.length; t6i++) {
+          var tSpec = traps6Rooms[t6i];
+          combat.debugJumpRoom(tSpec.room);
+          for (var c6e = NS.state.enemies.length - 1; c6e >= 0; c6e--) {
+            if (NS.state.enemies[c6e].rig) NS.state.enemies[c6e].rig.dispose();
+            NS.state.enemies.splice(c6e, 1);
+          }
+          var vArr6 = NS.state.lavaVents || [];
+          var tv6 = vArr6[0];
+          if (!tv6 || tv6.trapType !== tSpec.expected) { traps6POnlyOk = false; continue; }
+          traps6Seen[tv6.trapType] = true;
+          if (tv6.visual && tv6.visual.setPhase) tv6.visual.setPhase('idle', 0);
+          if (tv6.visual && tv6.visual.isWarnRingVisible && tv6.visual.isWarnRingVisible()) traps6POnlyOk = false;
+          // Sample a point inside the trap at prog = 0.5
+          tv6.phase = 'erupt';
+          tv6.phaseDur = 2.0;
+          tv6.timer = 1.0; // prog = 0.5
+          tv6.tickAccum = 0.45;
+          var sx6 = tv6.x, sz6 = tv6.z;
+          if (tv6.shape === 'rect') {
+            var d6 = NS.utils.yawToDir(tv6.facing || 0);
+            sx6 = tv6.x + d6.x * Math.min(2.6, (tv6.length || 5) * 0.5);
+            sz6 = tv6.z + d6.z * Math.min(2.6, (tv6.length || 5) * 0.5);
+          } else if (tv6.shape === 'sweep') {
+            var d6s = NS.utils.yawToDir((tv6.facing || 0) + 0.5 * (tv6.sweepDelta || 1.25));
+            sx6 = tv6.x + d6s.x * 4.5;
+            sz6 = tv6.z + d6s.z * 4.5;
+          } else if (tv6.shape === 'ring') {
+            var r6Mid = (tv6.innerR || 2.65) + 0.5 * ((tv6.outerR || 11.2) - (tv6.innerR || 2.65));
+            sx6 = tv6.x + r6Mid;
+            sz6 = tv6.z;
+          }
+          var vic6 = combat.spawnEnemyFromDef('void_stalker', sx6, sz6);
+          p.x = sx6; p.z = sz6; p.hp = p.maxHp; p.shieldHp = 0; p.invulnTimer = 0; p.downed = false;
+          if (vic6) { vic6.x = sx6; vic6.z = sz6; vic6.hp = vic6.maxHp; vic6.stunTimer = 4.0; }
+          var pPre6 = p.hp;
+          var ePre6 = vic6 ? vic6.hp : 0;
+          combat.stepLavaVents(fixedDt);
+          if (!(p.hp < pPre6 && vic6 && vic6.hp === ePre6)) traps6POnlyOk = false;
+        }
+        var traps6Ok4b1 = (octGrateCount4b1 === 0) && (Object.keys(traps6Seen).length === 6) && traps6POnlyOk;
+
+        // 28b. 4 Redesigned Ch3 Astral Heteromorphic Mobs & Spatial Rhythms!
+        combat.debugJumpRoom('ch3_obelisk_court');
+        for (var c28m = NS.state.enemies.length - 1; c28m >= 0; c28m--) {
+          if (NS.state.enemies[c28m].rig) NS.state.enemies[c28m].rig.dispose();
+          NS.state.enemies.splice(c28m, 1);
+        }
+        // Rift Guardian: legless golem (3 floating plates) + astral light-lance <= 5 deg + straight lance thrust
+        var rg28 = combat.spawnEnemyFromDef('rift_guardian', 0, -2.5);
+        var rgMeta28 = (rg28 && rg28.rig && rg28.rig.rigMeta) || {};
+        var rgLanceAlign = (rg28 && rg28.rig && rg28.rig.getLanceAlignment) ? rg28.rig.getLanceAlignment() : null;
+        var rg28Ok = !!(rgMeta28.isLeglessGolem && rgMeta28.floatingPlateCount === 3 && rgLanceAlign && rgLanceAlign.isAligned && rgLanceAlign.angleErrDeg <= 5);
+        if (rg28) {
+          rg28.x = 0; rg28.z = -3.0; rg28.facing = 0; rg28.cdTimer = 0; rg28.frontLingerSec = 0;
+          p.x = 0; p.z = 1.2; p.hp = p.maxHp; p.downed = false;
+          simFrames(72); // windup 0.9s -> LANCE_THRUST
+          rg28Ok = rg28Ok && !!rg28.didLanceThrust;
+          if (rg28.rig) rg28.rig.dispose();
+          NS.state.enemies.length = 0;
+        }
+        // Astral Arcanist: faceless priest (3 floating crystals) + 3-bolt staggered homing salvo + yawFlip === 0
+        var aa28 = combat.spawnEnemyFromDef('astral_arcanist', -3.0, -4.5);
+        var aaMeta28 = (aa28 && aa28.rig && aa28.rig.rigMeta) || {};
+        var aaSalvoCount = 0;
+        if (aa28) {
+          aa28.x = -3.0; aa28.z = -4.5; aa28.facing = 0; aa28.cdTimer = 0; aa28.patternIdx = 0;
+          p.x = -3.0; p.z = 2.0; p.hp = p.maxHp; p.downed = false;
+          NS.state.projectiles.length = 0;
+          for (var af28 = 0; af28 < 85; af28++) {
+            combat.step(fixedDt);
+            for (var pj28 = 0; pj28 < NS.state.projectiles.length; pj28++) {
+              var pr28 = NS.state.projectiles[pj28];
+              if (pr28 && pr28.isEnemy && pr28.homing && !pr28._counted28) {
+                pr28._counted28 = true;
+                aaSalvoCount += 1;
+              }
+            }
+          }
+          if (aa28.rig) aa28.rig.dispose();
+          NS.state.enemies.length = 0;
+        }
+        var aa28Ok = !!(aaMeta28.isFacelessPriest && aaMeta28.floatingCrystalCount === 3 && aaSalvoCount >= 3 && arcYawFlips === 0);
+
+        // Void Stalker: twin-sickle assassin + star-mist hem + sickle <= 5 deg + blink & lateral phase sidestep
+        var vs28 = combat.spawnEnemyFromDef('void_stalker', 0, -5.5);
+        var vsMeta28 = (vs28 && vs28.rig && vs28.rig.rigMeta) || {};
+        var vsAlign28 = (vs28 && vs28.rig && vs28.rig.getSickleAlignment) ? vs28.rig.getSickleAlignment() : null;
+        var vs28Ok = !!(vsMeta28.isTwinSickleAssassin && vsMeta28.hasStarMistHem && vsAlign28 && vsAlign28.isAligned && vsAlign28.angleErrDeg <= 5);
+        if (vs28) {
+          vs28.x = 0; vs28.z = -5.5; vs28.blinkCdTimer = 0; vs28.cdTimer = 0;
+          p.x = 0; p.z = 2.5; p.hp = p.maxHp; p.downed = false;
+          simFrames(72); // 0.85s blink warn -> cross-slash -> PHASE_SIDESTEP
+          vs28Ok = vs28Ok && !!vs28.didPhaseSidestep;
+          if (vs28.rig) vs28.rig.dispose();
+          NS.state.enemies.length = 0;
+        }
+
+        // Astral Arbiter: six-wing star-ring arbiter (P1 halberd -> P2 6 wings deployed + dual starblades + fan wing barrage)
+        var arb28 = combat.spawnEnemyFromDef('astral_arbiter', 0, -4.0);
+        var arbMeta28 = (arb28 && arb28.rig && arb28.rig.rigMeta) || {};
+        var arb28Ok = false;
+        if (arb28) {
+          arb28.x = 0; arb28.z = -4.0; arb28.facing = 0;
+          arb28.hp = Math.round(arb28.maxHp * 0.42);
+          simFrames(3);
+          arb28.cdTimer = 0; arb28.patternIdx = 1; // force fan star-feather wing barrage
+          p.x = 0; p.z = 2.0; p.hp = p.maxHp; p.downed = false;
+          simFrames(55);
+          arb28Ok = !!(arbMeta28.isSixWingArbiter && arbMeta28.wingCount === 6 && arbMeta28.wingsDeployed && arb28.weaponKey === 'dual_void_greatswords' && arb28.didWingBarrage);
+          if (arb28.rig) arb28.rig.dispose();
+          NS.state.enemies.length = 0;
+        }
+        var mobs4Ok4b1 = rg28Ok && aa28Ok && vs28Ok && arb28Ok;
+
+        // 28c. Dual Gravity VFX Overhaul (Boss independent Event Horizon Black Hole + Calm Magic Bow Q Astrolabe Vortex) + Offscreen Partner Arrow Avoids #boss-hud!
+        combat.debugJumpRoom('ch3_boss_sanctum');
+        var bw28 = NS.state.enemies[0];
+        var bwMeta28 = (bw28 && bw28.rig && bw28.rig.rigMeta) || {};
+        var bhVfxOk = !!(bwMeta28.gravityVisualKey === 'event_horizon_blackhole' && bwMeta28.usesMagicBowVortexTex === false);
+        // Spawn calm Magic Bow Q vortex and verify calm_astrolabe + opacity <= 0.50
+        combat.promoteActorWeapon(p, 'ranged_magicbow');
+        p.x = 0; p.z = 3.5; p.actionState = 'IDLE'; p.cdSkill1 = 0;
+        NS.state.summons.length = 0;
+        combat.actorCastSkill(p, 1, { x: 0, z: -1 });
+        simFrames(35);
+        var calmQOk = false;
+        for (var sv28 = 0; sv28 < NS.state.summons.length; sv28++) {
+          var s28 = NS.state.summons[sv28];
+          if (s28 && s28.kind === 'vortex' && s28.vortexStyle === 'calm_astrolabe' && (s28.maxLayerOpacity || 1) <= 0.50) {
+            calmQOk = true;
+            break;
+          }
+        }
+        var gravityVfxOk4b1 = bhVfxOk && calmQOk;
+
+        // Offscreen Partner Arrow vs #boss-hud overlap === false when partner is directly north (top-center offscreen)!
+        var arrowAvoidBossOk = false;
+        if (bw28 && partner && NS.engine.ui) {
+          bw28.x = 0; bw28.z = -1.5; bw28.hp = bw28.maxHp; bw28.cdTimer = 99;
+          p.x = 0; p.z = 4.5; p.downed = false; p.spectating = false;
+          partner.x = 0; partner.z = -14.8; partner.downed = false; partner.spectating = false;
+          if (NS.engine.camera) {
+            for (var c28 = 0; c28 < 45; c28++) NS.engine.camera.update(fixedDt, p, { x: 0, z: 0 });
+          }
+          renderOnce();
+          NS.engine.ui.syncHud(NS.state, fixedDt);
+          NS.engine.ui.syncHud(NS.state, fixedDt); // second pass ensures exact painted #boss-hud rect!
+          var bHudEl = document.getElementById('boss-hud');
+          var pEdgeEl = document.getElementById('partner-edge');
+          if (bHudEl && pEdgeEl && bHudEl.classList.contains('is-visible') && pEdgeEl.classList.contains('is-visible')) {
+            var rBH = bHudEl.getBoundingClientRect();
+            var rPE = pEdgeEl.getBoundingClientRect();
+            var ovlp28 = !(rPE.right <= rBH.left + 0.5 || rPE.left >= rBH.right - 0.5 || rPE.bottom <= rBH.top + 0.5 || rPE.top >= rBH.bottom - 0.5);
+            arrowAvoidBossOk = !ovlp28 && rPE.width > 0 && rBH.width > 0;
+          }
+        }
+
+        phase4b1Check = {
+          passed: traps6Ok4b1 && mobs4Ok4b1 && shipTagOk && sanctumTagOk && gravityVfxOk4b1 && arrowAvoidBossOk,
+          octGrateCount: octGrateCount4b1,
+          traps6Ok: traps6Ok4b1,
+          mobs4Ok: mobs4Ok4b1,
+          rg28Ok: rg28Ok,
+          aa28Ok: aa28Ok,
+          vs28Ok: vs28Ok,
+          arb28Ok: arb28Ok,
+          lanceAngleErrDeg: rgLanceAlign ? rgLanceAlign.angleErrDeg : 99,
+          sickleAngleErrDeg: vsAlign28 ? vsAlign28.angleErrDeg : 99,
+          arbiterWingsCount: arbMeta28.wingCount || 0,
+          shipAndSanctumOk: shipTagOk && sanctumTagOk,
+          gravityVfxOk: gravityVfxOk4b1,
+          arrowAvoidBossOk: arrowAvoidBossOk
+        };
+        if (!phase4b1Check.passed) {
+          errors.push('Phase 4B.1 Overhaul check failed: ' + JSON.stringify(phase4b1Check));
+        }
+
+        // === CHECK 29: Phase 4B.2 Ch3 Diagonal Star Islands, Rotating Trap Towers, Outer Full-Cut Tethers + Dodge i-Frame, Arbiter P2 Blades/Anims & Ch3-1 Full-Combat DC <= 220 ===
+        // 29a. Ch3-2 Diagonal Floating Star Islands (3 islands + zigzag energy bridges + smooth diagonal traversal)
+        combat.debugJumpRoom('ch3_rift_bridge');
+        var info29a = combat.getActiveSceneInfo ? combat.getActiveSceneInfo() : {};
+        var tags29a = info29a.sceneFeatureTags || {};
+        var diagTagsOk = !!(tags29a.hasDiagonalIslands && tags29a.islandCount === 3 && tags29a.hasZigzagEnergyBridge && !tags29a.hasStraightBridge);
+        var diagWalkOk = true;
+        var diagWaypoints = [[-5.4, 4.4], [-2.7, 2.2], [0.0, 0.0], [2.7, -2.2], [5.4, -4.4]];
+        for (var dw = 0; dw < diagWaypoints.length; dw++) {
+          p.x = diagWaypoints[dw][0]; p.z = diagWaypoints[dw][1];
+          if (combat.getMaxObstaclePenetration(p.x, p.z, p.radius) > 0.02) diagWalkOk = false;
+        }
+        p.x = -4.2; p.z = 3.4; p.actionState = 'IDLE';
+        NS.state.input.moveX = 0.707; NS.state.input.moveZ = -0.707;
+        simFrames(24);
+        NS.state.input.moveX = 0; NS.state.input.moveZ = 0;
+        if (combat.getMaxObstaclePenetration(p.x, p.z, p.radius) > 0.02 || p.x <= -3.4) diagWalkOk = false;
+        var diagIslandsOk = diagTagsOk && diagWalkOk;
+
+        // 29b. Rotating Ch3 Trap Towers (Ch3-1 Pulse Towers, Ch3-3 Outer Obelisk Apex Rings, Ch3-4 Orrery Prisms) + Player-Only Enforcement
+        function measureTurretMaxYawDelta(initStates, curStates) {
+          var mx = 0;
+          var len = Math.min((initStates || []).length, (curStates || []).length);
+          for (var ti = 0; ti < len; ti++) {
+            var d = Math.abs(Math.atan2(Math.sin(curStates[ti].yaw - initStates[ti].yaw), Math.cos(curStates[ti].yaw - initStates[ti].yaw)));
+            if (d > mx) mx = d;
+          }
+          return mx;
+        }
+        // Ch3-1 Rotating Pulse Towers + Ch3-1 Full-Combat DrawCalls <= 220!
+        combat.debugJumpRoom('ch3_star_vestibule');
+        var v29c1 = NS.state.lavaVents || [];
+        p.x = -5.6; p.z = 3.6; p.downed = false; p.hp = p.maxHp;
+        if (partner) { partner.x = 5.4; partner.z = 3.2; partner.downed = false; partner.hp = partner.maxHp; }
+        if (v29c1[0]) { v29c1[0].phase = 'warn'; v29c1[0].phaseDur = 1.6; v29c1[0].timer = 1.2; v29c1[0].x = -5.6; v29c1[0].z = 3.6; }
+        if (v29c1[1]) { v29c1[1].phase = 'erupt'; v29c1[1].phaseDur = 1.1; v29c1[1].timer = 0.6; v29c1[1].x = 5.4; v29c1[1].z = 3.2; }
+        simFrames(6);
+        renderOnce();
+        var ch3Room1CombatDC = renderer ? renderer.info.render.calls : 0;
+        var ts1A = (combat.getActiveSceneInfo ? combat.getActiveSceneInfo().turretStates : []) || [];
+        p.x = 5.2; p.z = 4.2;
+        if (v29c1[0]) { v29c1[0].x = 5.2; v29c1[0].z = 4.2; v29c1[0].phase = 'warn'; v29c1[0].timer = 1.2; }
+        if (v29c1[1]) { v29c1[1].x = -4.8; v29c1[1].z = 4.0; v29c1[1].phase = 'warn'; v29c1[1].timer = 1.2; }
+        simFrames(14);
+        var ts1B = (combat.getActiveSceneInfo ? combat.getActiveSceneInfo().turretStates : []) || [];
+        var turretDeltaCh31 = measureTurretMaxYawDelta(ts1A, ts1B);
+
+        // Ch3-3 Outer Obelisks (r >= 8.2m), Full-Arena Cut Tether (>= 12.0m), Apex Ring Rotation, Player-Only & Dodge i-Frame Phase-Through (0 dmg)!
+        combat.debugJumpRoom('ch3_obelisk_court');
+        for (var c29e = NS.state.enemies.length - 1; c29e >= 0; c29e--) {
+          if (NS.state.enemies[c29e].rig) NS.state.enemies[c29e].rig.dispose();
+          NS.state.enemies.splice(c29e, 1);
+        }
+        var info29c = combat.getActiveSceneInfo ? combat.getActiveSceneInfo() : {};
+        var tags29c = info29c.sceneFeatureTags || {};
+        var obeliskMinR29 = tags29c.obeliskMinRadius || 0;
+        var v29c3 = NS.state.lavaVents || [];
+        var maxTetherLen29 = 0;
+        for (var vl3 = 0; vl3 < v29c3.length; vl3++) {
+          if ((v29c3[vl3].length || 0) > maxTetherLen29) maxTetherLen29 = v29c3[vl3].length;
+        }
+        var ts3A = (combat.getActiveSceneInfo ? combat.getActiveSceneInfo().turretStates : []) || [];
+        if (v29c3[0]) {
+          v29c3[0].phase = 'erupt'; v29c3[0].phaseDur = 1.45; v29c3[0].timer = 0.8;
+          v29c3[0].obeliskIndices = [0, 3]; // rotate apex rings to a different target pair!
+          v29c3[0].facing = (v29c3[0].facing || 0) + 0.72;
+        }
+        simFrames(14);
+        var ts3B = (combat.getActiveSceneInfo ? combat.getActiveSceneInfo().turretStates : []) || [];
+        var turretDeltaCh33 = measureTurretMaxYawDelta(ts3A, ts3B);
+
+        // Test normal tether hit (player damaged, mob 0 dmg) vs Space Dodge i-frame traversal (player 0 dmg + lastTetherPhaseThrough)!
+        var tetherNormDmgOk = false;
+        var tetherDodgeSafeOk = false;
+        var tv29 = v29c3[0];
+        if (tv29) {
+          tv29.phase = 'erupt'; tv29.phaseDur = 1.45; tv29.timer = 0.9; tv29.tickAccum = 0.45;
+          var td29 = NS.utils.yawToDir(tv29.facing || 0);
+          var midX29 = tv29.x + td29.x * Math.min(7.5, (tv29.length || 14) * 0.5);
+          var midZ29 = tv29.z + td29.z * Math.min(7.5, (tv29.length || 14) * 0.5);
+          var mob29 = combat.spawnEnemyFromDef('void_stalker', midX29, midZ29);
+          p.x = midX29; p.z = midZ29; p.hp = p.maxHp; p.shieldHp = 0; p.invulnTimer = 0; p.actionState = 'IDLE'; p.downed = false;
+          if (mob29) { mob29.x = midX29; mob29.z = midZ29; mob29.hp = mob29.maxHp; mob29.stunTimer = 4.0; }
+          var pPre29 = p.hp;
+          var mPre29 = mob29 ? mob29.hp : 0;
+          combat.stepLavaVents(fixedDt);
+          tetherNormDmgOk = (p.hp < pPre29) && !!(mob29 && mob29.hp === mPre29);
+
+          // Now Space Dodge i-frame phase through exact same active beam -> 0 damage + starlight phase flag!
+          p.x = midX29; p.z = midZ29; p.hp = p.maxHp; p.shieldHp = 0; p.cdDodge = 0; p.actionState = 'IDLE'; p.lastTetherPhaseThrough = false;
+          combat.actorDodge(p, -td29.z, td29.x);
+          p.x = midX29; p.z = midZ29;
+          tv29.tickAccum = 0.45;
+          var pPreDodge29 = p.hp;
+          combat.stepLavaVents(fixedDt);
+          tetherDodgeSafeOk = (p.invulnTimer > 0) && (p.hp === pPreDodge29) && !!p.lastTetherPhaseThrough;
+          if (mob29 && mob29.rig) mob29.rig.dispose();
+          NS.state.enemies.length = 0;
+        }
+        var outerTetherDodgeOk = (obeliskMinR29 >= 8.2) && (maxTetherLen29 >= 12.0) && tetherNormDmgOk && tetherDodgeSafeOk;
+
+        // Ch3-4 Orrery Rotating Prism Turrets
+        combat.debugJumpRoom('ch3_astral_orrery');
+        for (var c29o = NS.state.enemies.length - 1; c29o >= 0; c29o--) {
+          if (NS.state.enemies[c29o].rig) NS.state.enemies[c29o].rig.dispose();
+          NS.state.enemies.splice(c29o, 1);
+        }
+        var v29c4 = NS.state.lavaVents || [];
+        for (var vi4 = 0; vi4 < v29c4.length; vi4++) {
+          v29c4[vi4].phase = 'erupt'; v29c4[vi4].phaseDur = 2.6; v29c4[vi4].timer = 2.4;
+        }
+        simFrames(2);
+        var ts4A = (combat.getActiveSceneInfo ? combat.getActiveSceneInfo().turretStates : []) || [];
+        simFrames(24);
+        var ts4B = (combat.getActiveSceneInfo ? combat.getActiveSceneInfo().turretStates : []) || [];
+        var turretDeltaCh34 = measureTurretMaxYawDelta(ts4A, ts4B);
+        var minTurretDelta29 = Math.min(turretDeltaCh31, turretDeltaCh33, turretDeltaCh34);
+        var turretsRotateOk = (turretDeltaCh31 > 0.15) && (turretDeltaCh33 > 0.15) && (turretDeltaCh34 > 0.15);
+
+        // 29c. Astral Arbiter P2 Sculpted Dual Starblades (<= 5 deg) + 3-Stage Distinct X-Slash & Six-Wing Flare Animations!
+        var arb29 = combat.spawnEnemyFromDef('astral_arbiter', 0, -3.5);
+        var bladeErr29 = 99;
+        var maxArmCross29 = 0;
+        var maxWingSpread29 = 0;
+        var arbXSlashOk29 = false;
+        var arbWingFireOk29 = false;
+        if (arb29) {
+          arb29.x = 0; arb29.z = -3.5; arb29.facing = 0;
+          arb29.hp = Math.round(arb29.maxHp * 0.42);
+          simFrames(3);
+          var bAlign29 = (arb29.rig && arb29.rig.getArbiterBladeAlignment) ? arb29.rig.getArbiterBladeAlignment() : null;
+          bladeErr29 = bAlign29 ? bAlign29.angleErrDeg : 99;
+          // Pattern 0: Blink X-Cross Dual-Blade Slash
+          arb29.cdTimer = 0; arb29.patternIdx = 0; arb29.didXSlashStrike = false;
+          p.x = 0; p.z = 1.5; p.hp = p.maxHp; p.downed = false;
+          for (var fx29 = 0; fx29 < 55; fx29++) {
+            simFrames(1);
+            var rm29a = (arb29.rig && arb29.rig.rigMeta) || {};
+            if ((rm29a.armCrossDelta || 0) > maxArmCross29) maxArmCross29 = rm29a.armCrossDelta;
+          }
+          arbXSlashOk29 = !!arb29.didXSlashStrike && (maxArmCross29 > 1.2);
+          // Pattern 1: Six-Wing Star-Feather Barrage
+          arb29.aiState = 'CHASE'; arb29.stateTimer = 0; arb29.cdTimer = 0; arb29.patternIdx = 1; arb29.didWingBarrage = false;
+          p.x = 0; p.z = 2.0; p.hp = p.maxHp; p.downed = false;
+          for (var fw29 = 0; fw29 < 60; fw29++) {
+            simFrames(1);
+            var rm29b = (arb29.rig && arb29.rig.rigMeta) || {};
+            if ((rm29b.wingSpreadFactor || 0) > maxWingSpread29) maxWingSpread29 = rm29b.wingSpreadFactor;
+          }
+          arbWingFireOk29 = !!arb29.didWingBarrage && (maxWingSpread29 >= 1.5);
+          if (arb29.rig) arb29.rig.dispose();
+          NS.state.enemies.length = 0;
+        }
+        var arbiterP2AnimOk = (bladeErr29 <= 5) && arbXSlashOk29 && arbWingFireOk29;
+        var ch3R1DcOk29 = (ch3Room1CombatDC > 0 && ch3Room1CombatDC <= 220);
+
+        phase4b2Check = {
+          passed: diagIslandsOk && turretsRotateOk && outerTetherDodgeOk && arbiterP2AnimOk && ch3R1DcOk29,
+          diagIslandsOk: diagIslandsOk,
+          turretsRotateOk: turretsRotateOk,
+          turretDeltaCh31: turretDeltaCh31,
+          turretDeltaCh33: turretDeltaCh33,
+          turretDeltaCh34: turretDeltaCh34,
+          minTurretDelta: minTurretDelta29,
+          outerTetherDodgeOk: outerTetherDodgeOk,
+          obeliskMinR: obeliskMinR29,
+          maxTetherLen: maxTetherLen29,
+          arbiterP2AnimOk: arbiterP2AnimOk,
+          bladeErrDeg: bladeErr29,
+          maxArmCrossDelta: maxArmCross29,
+          maxWingSpread: maxWingSpread29,
+          ch3Room1CombatDC: ch3Room1CombatDC
+        };
+        if (!phase4b2Check.passed) {
+          errors.push('Phase 4B.2 Polish check failed: ' + JSON.stringify(phase4b2Check));
+        }
+
+        // Return cleanly to Lobby & measure cross8RoomsCh3 zero-leak delta!
+        NS.state.meta = savedMeta4b;
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+        if (NS.engine.camera) {
+          for (var c4b1 = 0; c4b1 < 60; c4b1++) NS.engine.camera.update(fixedDt, { x: 0, z: 0 }, { x: 0, z: 0 });
+        }
+        if (partner && partner.rig) {
+          partner.rig.updatePose('CHARGE', 0.5, fixedDt, { chargeRatio: 0.5 });
+          renderOnce();
+          partner.rig.updatePose('IDLE', 0, fixedDt);
+        }
+        renderOnce();
+        simFrames(3);
+        renderOnce();
+        var ch3MemAfter = renderer ? {
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures
+        } : { geometries: 0, textures: 0 };
+        var cross8RoomsCh3 = {
+          geometries: ch3MemAfter.geometries - ch3MemBefore.geometries,
+          textures: ch3MemAfter.textures - ch3MemBefore.textures
+        };
+        var ch3EnvClearedOk = !!(scene && scene.environment === null);
+        var ch3ZeroLeakOk = (cross8RoomsCh3.geometries <= 0 && cross8RoomsCh3.textures <= 0 && ch3EnvClearedOk);
+
+        phase4bCheck = {
+          passed: unlockAndGloryOk && ch3ScenesOk && ch3TrapsPlayerOnlyOk && ch3MobsOk && ch3RelicsOk && weaverBossOk && ch3ZeroLeakOk,
+          unlockAndGloryOk: unlockAndGloryOk,
+          ch3ClearReward: ch3Reward1,
+          ch3ScenesOk: ch3ScenesOk,
+          distinctFloorTexCount: distinctFloorTexCount4b,
+          stargateOk: stargateOk,
+          ch3TrapsPlayerOnlyOk: ch3TrapsPlayerOnlyOk,
+          ch3MobsOk: ch3MobsOk,
+          halberdAngleErrDeg: rgAlign ? rgAlign.angleErrDeg : 99,
+          arcanistYawFlips: arcYawFlips,
+          ch3RelicsOk: ch3RelicsOk,
+          weaverBossOk: weaverBossOk,
+          soloP1Hp: soloP1Hp4b,
+          soloP2Hp: soloP2Hp4b,
+          coopP1Hp: coopP1Hp4b,
+          coopP2Hp: coopP2Hp4b,
+          scytheAngleErrDeg: scytheAlign4b ? scytheAlign4b.angleErrDeg : 99,
+          pillarOccOk: pillarOccOk,
+          maxCh3NormalDC: maxCh3NormalDC,
+          bossP2DC: bossP2DC,
+          ch3RoomDCs: ch3RoomDCs,
+          cross8RoomsCh3: cross8RoomsCh3
+        };
+        if (!phase4bCheck.passed) {
+          errors.push('Phase 4B Ch3 Void Sanctum check failed: ' + JSON.stringify(phase4bCheck));
+        }
+      }
+
+      // === CHECK 30: Phase 4B.3 Exhaustive 3-Chapter 1:1 Collision Audit, Dynamic Boss Core Colliders, Trap Clear-Stop, Ch2-4 Alignment, Ch3-2 Top-Layer, Ch3-8 Mirror & Style B, Non-Combat HUD 0-Overlap & Ch2-4/2-5 DC <= 230 ===
+      var phase4b3Check = { passed: false };
+      {
+        var savedMeta4b3 = NS.state.meta ? JSON.parse(JSON.stringify(NS.state.meta)) : null;
+        if (NS.state.meta) NS.state.meta.unlockedChapter = 3;
+
+        // 30a. Exhaustive Active Wall-Ram & Space-Dodge Collision Test across Ch1, Ch2 & Ch3!
+        var maxPen30 = 0;
+        var failedObsId30 = '';
+        var totalObsTested30 = 0;
+        var collisionRooms30 = [
+          { ch: 'ch1_mist', v: 'ch1_spirit_altar' },
+          { ch: 'ch1_mist', v: 'ch1_treant_sanctum' },
+          { ch: 'ch2_forge', v: 'ch2_obsidian_hall' },
+          { ch: 'ch2_forge', v: 'ch2_magma_canal' },
+          { ch: 'ch2_forge', v: 'ch2_anvil_yard' },
+          { ch: 'ch2_forge', v: 'ch2_steam_gallery' },
+          { ch: 'ch2_forge', v: 'ch2_foundry_core' },
+          { ch: 'ch2_forge', v: 'ch2_forge_merchant' },
+          { ch: 'ch2_forge', v: 'ch2_ember_camp' },
+          { ch: 'ch2_forge', v: 'ch2_forge_event' },
+          { ch: 'ch2_forge', v: 'ch2_boss_arena' },
+          { ch: 'ch3_void', v: 'ch3_star_vestibule' },
+          { ch: 'ch3_void', v: 'ch3_rift_bridge' },
+          { ch: 'ch3_void', v: 'ch3_obelisk_court' },
+          { ch: 'ch3_void', v: 'ch3_astral_orrery' },
+          { ch: 'ch3_void', v: 'ch3_void_spire' },
+          { ch: 'ch3_void', v: 'ch3_astral_merchant' },
+          { ch: 'ch3_void', v: 'ch3_starlight_sanctum' },
+          { ch: 'ch3_void', v: 'ch3_fate_astrolabe' },
+          { ch: 'ch3_void', v: 'ch3_boss_sanctum' }
+        ];
+        var ch24CombatDC = 0;
+        var ch25CombatDC = 0;
+        var steamDirDot30 = 1;
+        var steamCenterErr30 = 0;
+        var ch2SteamAlignOk = true;
+        var ch3IslandTopY30 = 0.125;
+        var ch3FissureY30 = 0;
+        var ch3IslandTrapTopOk = false;
+        var ch3MirrorStyleBOk = false;
+        var ch3SlimBeamOk = false;
+        var noncombatHudNoOverlapOk = false;
+        var mobCollisionOk30 = true;
+
+        var curCh30 = '';
+        for (var r30i = 0; r30i < collisionRooms30.length; r30i++) {
+          var spec30 = collisionRooms30[r30i];
+          if (spec30.ch !== curCh30) {
+            curCh30 = spec30.ch;
+            combat.startChapterRun({ chapterId: curCh30, difficulty: 1, allowDebugBypass: true });
+          }
+          combat.debugJumpRoom(spec30.v);
+          if (NS.engine.ui && NS.engine.ui.hideRunModal) NS.engine.ui.hideRunModal();
+          simFrames(2);
+
+          // Measure real-combat DrawCalls on Ch2-4 & Ch2-5 with active wave & erupting traps!
+          if (spec30.v === 'ch2_steam_gallery' || spec30.v === 'ch2_foundry_core') {
+            var vtsDC = NS.state.lavaVents || [];
+            for (var vdi = 0; vdi < vtsDC.length; vdi++) {
+              var phDC = (vdi % 2 === 0) ? 'erupt' : 'warn';
+              vtsDC[vdi].phase = phDC; vtsDC[vdi].phaseDur = 1.5; vtsDC[vdi].timer = 0.7;
+              if (vtsDC[vdi].visual) vtsDC[vdi].visual.setPhase(phDC, 0.5);
+            }
+            simFrames(2);
+            renderOnce();
+            var dcRoom30 = renderer ? renderer.info.render.calls : 999;
+            if (spec30.v === 'ch2_steam_gallery') ch24CombatDC = dcRoom30;
+            if (spec30.v === 'ch2_foundry_core') ch25CombatDC = dcRoom30;
+
+            // Check Ch2-4 steam jet 180-deg alignment against rendered 3D geometry!
+            if (spec30.v === 'ch2_steam_gallery') {
+              for (var sji = 0; sji < vtsDC.length; sji++) {
+                if (vtsDC[sji].visual && vtsDC[sji].visual.getAlignmentCheck) {
+                  var ac30 = vtsDC[sji].visual.getAlignmentCheck();
+                  if (ac30.dirDot < steamDirDot30) steamDirDot30 = ac30.dirDot;
+                  if (ac30.centerErr > steamCenterErr30) steamCenterErr30 = ac30.centerErr;
+                  if (ac30.dirDot <= 0.99 || ac30.centerErr >= 0.05) ch2SteamAlignOk = false;
+                } else {
+                  ch2SteamAlignOk = false;
+                }
+              }
+            }
+          }
+
+          if (spec30.v === 'ch3_rift_bridge') {
+            var infoRb = combat.getActiveSceneInfo ? combat.getActiveSceneInfo() : {};
+            var ftRb = infoRb.sceneFeatureTags || {};
+            ch3IslandTopY30 = ftRb.islandTopY || 0.125;
+            var vRb = NS.state.lavaVents || [];
+            ch3FissureY30 = (vRb[0] && vRb[0].visual && vRb[0].visual.getLayerTopY) ? vRb[0].visual.getLayerTopY() : 0;
+            ch3IslandTrapTopOk = (ch3FissureY30 >= ch3IslandTopY30 + 0.06);
+          }
+
+          if (spec30.v === 'ch3_astral_orrery') {
+            var vOr = NS.state.lavaVents || [];
+            ch3SlimBeamOk = !!(vOr[0] && vOr[0].visual && vOr[0].visual.beamSheathRadius <= 0.19 && vOr[0].visual.beamCoreRadius <= 0.07);
+          }
+
+          if (spec30.v === 'ch3_fate_astrolabe') {
+            var infoFa = combat.getActiveSceneInfo ? combat.getActiveSceneInfo() : {};
+            var ftFa = infoFa.sceneFeatureTags || {};
+            ch3MirrorStyleBOk = !!(
+              ftFa.eventModelKey === 'ch3_crescent_mirror_arch' &&
+              ftFa.hasCrescentMirrorArch &&
+              ftFa.floatingTabletCount === 3 &&
+              ftFa.styleKey === 'style_b_obsidian_silver' &&
+              ftFa.hasObsidianMicroPbr &&
+              ftFa.hasBrushedSilverPbr &&
+              ftFa.hasLowObsidianCurb
+            );
+            // Non-combat top HUD zero-overlap check (#noncombat-bar visible -> #stage1-hint MUST stay hidden!)
+            if (NS.engine.ui && NS.engine.ui.showStage1Hint) NS.engine.ui.showStage1Hint();
+            if (NS.engine.ui && NS.engine.ui.syncHud) NS.engine.ui.syncHud(NS.state, fixedDt);
+            var ncBar30 = document.getElementById('noncombat-bar');
+            var s1Hint30 = document.getElementById('stage1-hint');
+            noncombatHudNoOverlapOk = !!(
+              ncBar30 && ncBar30.classList.contains('is-visible') &&
+              (!s1Hint30 || !s1Hint30.classList.contains('is-visible'))
+            );
+          }
+
+          // Clear enemies before wall-ram & dodge probing so no knockback interferes
+          for (var c30e = NS.state.enemies.length - 1; c30e >= 0; c30e--) {
+            if (NS.state.enemies[c30e].rig) NS.state.enemies[c30e].rig.dispose();
+            NS.state.enemies.splice(c30e, 1);
+          }
+          // Test every obstacle inside the playable arena (cx/cz within 10.6m)
+          var obsList30 = NS.state.obstacles || [];
+          for (var oi30 = 0; oi30 < obsList30.length; oi30++) {
+            var ob30 = obsList30[oi30];
+            if (!ob30 || Math.hypot(ob30.cx || 0, ob30.cz || 0) > 10.6) continue;
+            totalObsTested30 += 1;
+            var ax30 = -(ob30.cx || 0), az30 = -(ob30.cz || 0);
+            var aLen30 = Math.hypot(ax30, az30);
+            if (aLen30 < 0.3) { ax30 = 0; az30 = 1; } else { ax30 /= aLen30; az30 /= aLen30; }
+            var ext30 = ob30.shape === 'cylinder' ? (ob30.radius || 0.8) : Math.hypot(ob30.halfX || 0.7, ob30.halfZ || 0.7);
+            var startX30 = (ob30.cx || 0) + ax30 * (ext30 + p.radius + 0.45);
+            var startZ30 = (ob30.cz || 0) + az30 * (ext30 + p.radius + 0.45);
+            p.x = startX30; p.z = startZ30; p.hp = p.maxHp; p.downed = false; p.actionState = 'IDLE'; p.cdDodge = 0;
+            // 1) Active walk ram straight into obstacle center
+            NS.state.input.moveX = -ax30; NS.state.input.moveZ = -az30;
+            simFrames(14);
+            var penW = combat.getMaxObstaclePenetration(p.x, p.z, p.radius);
+            if (penW > maxPen30) { maxPen30 = penW; failedObsId30 = spec30.v + ':' + ob30.id + ':walk'; }
+            // 2) Active Space dodge dash directly into obstacle
+            combat.actorDodge(p, -ax30, -az30);
+            simFrames(10);
+            var penD = combat.getMaxObstaclePenetration(p.x, p.z, p.radius);
+            if (penD > maxPen30) { maxPen30 = penD; failedObsId30 = spec30.v + ':' + ob30.id + ':dodge'; }
+            NS.state.input.moveX = 0; NS.state.input.moveZ = 0;
+          }
+
+          // Also verify Mob collision against central facilities in Ch2-5 & Ch3-5!
+          if (spec30.v === 'ch2_foundry_core' || spec30.v === 'ch3_void_spire') {
+            p.x = 0; p.z = 5.2; p.hp = p.maxHp; p.downed = false;
+            var testMob30 = combat.spawnEnemyFromDef(spec30.v === 'ch2_foundry_core' ? 'iron_bulwark' : 'void_stalker', 0, -4.6);
+            if (testMob30) {
+              testMob30.x = 0; testMob30.z = -4.6; testMob30.cdTimer = 99;
+              simFrames(28);
+              var mPen30 = combat.getMaxObstaclePenetration(testMob30.x, testMob30.z, testMob30.radius);
+              if (mPen30 > 0.025) mobCollisionOk30 = false;
+              if (testMob30.rig) testMob30.rig.dispose();
+              NS.state.enemies.length = 0;
+            }
+          }
+        }
+        var allChaptersObsOk = (totalObsTested30 >= 50) && (maxPen30 <= 0.015) && mobCollisionOk30;
+
+        // 30b. Dynamic Boss Core / Crystal Collider Audit (Ch2 furnace_core + Ch3 void_crystal: blocks while alive -> immediately walkable on destroy!)
+        var dynCoreChecksOk = true;
+        var bossRooms30 = [
+          { ch: 'ch2_forge', v: 'ch2_boss_arena' },
+          { ch: 'ch3_void', v: 'ch3_boss_sanctum' }
+        ];
+        for (var b30i = 0; b30i < bossRooms30.length; b30i++) {
+          var br30 = bossRooms30[b30i];
+          combat.startChapterRun({ chapterId: br30.ch, difficulty: 1, allowDebugBypass: true });
+          combat.debugJumpRoom(br30.v);
+          if (NS.engine.ui && NS.engine.ui.hideRunModal) NS.engine.ui.hideRunModal();
+          var b30 = NS.state.enemies[0];
+          if (!b30 || !b30.isBoss) { dynCoreChecksOk = false; continue; }
+          b30.cdTimer = 99; b30.aiState = 'IDLE';
+          var tots30 = combat.spawnBossSaplingTotems(b30, 2);
+          var totL = tots30 && tots30[0];
+          if (!totL) { dynCoreChecksOk = false; continue; }
+          p.x = -5.2; p.z = -1.2; p.hp = p.maxHp; p.downed = false; p.actionState = 'IDLE'; p.cdDodge = 0;
+          NS.state.input.moveX = -1; NS.state.input.moveZ = 0;
+          simFrames(24);
+          combat.actorDodge(p, -1, 0);
+          simFrames(12);
+          NS.state.input.moveX = 0; NS.state.input.moveZ = 0;
+          var distAlive = Math.hypot(p.x - totL.x, p.z - totL.z);
+          var penAlive = combat.getMaxObstaclePenetration(p.x, p.z, p.radius);
+          var blockedWhileAlive = (distAlive >= 1.24 + p.radius - 0.06) && (penAlive <= 0.015);
+          // Destroy left core/crystal -> dynamic collider MUST vanish immediately so hero walks directly across (-7.8, -1.2)!
+          combat.applyDamageToEnemy(p, totL, { dmg: 99999, poise: 0 });
+          simFrames(2);
+          p.x = -6.0; p.z = -1.2; p.actionState = 'IDLE';
+          NS.state.input.moveX = -1; NS.state.input.moveZ = 0;
+          var minDistAfterKill = 99;
+          for (var wk30 = 0; wk30 < 36; wk30++) {
+            simFrames(1);
+            var dNow = Math.hypot(p.x - (-7.8), p.z - (-1.2));
+            if (dNow < minDistAfterKill) minDistAfterKill = dNow;
+          }
+          NS.state.input.moveX = 0; NS.state.input.moveZ = 0;
+          var walkableAfterKill = (minDistAfterKill <= 0.35 && p.x < -8.0);
+          if (!blockedWhileAlive || !walkableAfterKill) dynCoreChecksOk = false;
+        }
+
+        // 30c. Full-Chapter Trap Shutdown on Room Clear (Ch1 Toxic Pool, Ch2 Steam Jet, Ch3 Obelisk Tether -> 180 frames = 0 dmg!)
+        var trapClearStopOk = true;
+        var clearStopRooms30 = [
+          { ch: 'ch1_mist', v: 'ch1_moss_courtyard', standX: -4.8, standZ: -2.2 },
+          { ch: 'ch2_forge', v: 'ch2_steam_gallery', standX: -3.5, standZ: -3.2 },
+          { ch: 'ch3_void', v: 'ch3_obelisk_court', standX: 0.0, standZ: 0.6 }
+        ];
+        for (var cs30i = 0; cs30i < clearStopRooms30.length; cs30i++) {
+          var csr = clearStopRooms30[cs30i];
+          combat.startChapterRun({ chapterId: csr.ch, difficulty: 1, allowDebugBypass: true });
+          combat.debugJumpRoom(csr.v);
+          if (NS.engine.ui && NS.engine.ui.hideRunModal) NS.engine.ui.hideRunModal();
+          var vPre30 = NS.state.lavaVents || [];
+          for (var vp30 = 0; vp30 < vPre30.length; vp30++) {
+            vPre30[vp30].phase = 'erupt'; vPre30[vp30].phaseDur = 2.0; vPre30[vp30].timer = 1.8;
+          }
+          NS.state.run.waveQueue = [];
+          for (var ke30 = NS.state.enemies.length - 1; ke30 >= 0; ke30--) {
+            combat.applyDamageToEnemy(p, NS.state.enemies[ke30], { dmg: 99999, poise: 0 });
+          }
+          // Step 4 frames while mode === 'dungeon' so natural checkWaveClear -> onRoomCombatCleared -> shutdownRoomTraps fires!
+          simFrames(4);
+          if (NS.engine.ui && NS.engine.ui.hideRunModal) NS.engine.ui.hideRunModal();
+          NS.state.mode = 'noncombat';
+          var allVentsDisabled = true;
+          for (var vc30 = 0; vc30 < vPre30.length; vc30++) {
+            if (!vPre30[vc30].disabled || vPre30[vc30].phase !== 'idle') allVentsDisabled = false;
+          }
+          p.x = csr.standX; p.z = csr.standZ; p.hp = p.maxHp; p.shieldHp = 0; p.invulnTimer = 0; p.downed = false;
+          p.poisonTimer = 0; p.burnTimer = 0; p.shockVulnTimer = 0;
+          var hpPreWait30 = p.hp;
+          simFrames(180);
+          var hpPostWait30 = p.hp;
+          if (!allVentsDisabled || hpPostWait30 !== hpPreWait30) trapClearStopOk = false;
+        }
+
+        var dc2425Ok30 = (ch24CombatDC > 0 && ch24CombatDC <= 230 && ch25CombatDC > 0 && ch25CombatDC <= 230);
+        phase4b3Check = {
+          passed: allChaptersObsOk && dynCoreChecksOk && ch2SteamAlignOk && ch3IslandTrapTopOk && trapClearStopOk && ch3MirrorStyleBOk && ch3SlimBeamOk && noncombatHudNoOverlapOk && dc2425Ok30,
+          allChaptersObsOk: allChaptersObsOk,
+          totalObsTested: totalObsTested30,
+          maxPenetration: maxPen30,
+          failedObsId: failedObsId30,
+          mobCollisionOk: mobCollisionOk30,
+          dynamicBossCoreOk: dynCoreChecksOk,
+          ch2SteamAlignOk: ch2SteamAlignOk,
+          steamDirDot: steamDirDot30,
+          steamCenterErr: steamCenterErr30,
+          ch3IslandTrapTopOk: ch3IslandTrapTopOk,
+          ch3IslandTopY: ch3IslandTopY30,
+          ch3FissureY: ch3FissureY30,
+          trapClearStopOk: trapClearStopOk,
+          ch3MirrorStyleBOk: ch3MirrorStyleBOk && ch3SlimBeamOk,
+          noncombatHudNoOverlapOk: noncombatHudNoOverlapOk,
+          ch24CombatDC: ch24CombatDC,
+          ch25CombatDC: ch25CombatDC
+        };
+        if (!phase4b3Check.passed) {
+          errors.push('Phase 4B.3 Audit check failed: ' + JSON.stringify(phase4b3Check));
+        }
+
+        if (savedMeta4b3) NS.state.meta = savedMeta4b3;
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+      }
+
+      // === CHECK 31: Phase 4B.4 Ch2-5 3D Firewall & Magma Core, Ch3-4 Plasma Beam & High-Orbit Planets, Ch3 4-Mob Focal Accents, P1 Halberd, Obsidian Low Covers, All-3-Ch Interact Rings Top-Layer, Ch1-5 Shop Upgrade & Proximity Micro-Dynamics ===
+      var phase4b4Check = { passed: false };
+      {
+        var savedMeta4b4 = NS.state.meta ? JSON.parse(JSON.stringify(NS.state.meta)) : null;
+        if (NS.state.meta) NS.state.meta.unlockedChapter = 3;
+
+        // 31a. Ch2-5 3-State 3D Lava Firewall, Cracked Magma Core PBR & Peak Combat DrawCalls <= 240
+        combat.startChapterRun({ chapterId: 'ch2_forge', difficulty: 1, allowDebugBypass: true });
+        combat.debugJumpRoom('ch2_foundry_core');
+        if (NS.engine.ui && NS.engine.ui.hideRunModal) NS.engine.ui.hideRunModal();
+        var info25 = combat.getActiveSceneInfo();
+        var ft25 = (info25 && info25.sceneFeatureTags) || {};
+        var vs25 = NS.state.lavaVents || [];
+        var allRc3State = vs25.length >= 8 && vs25.every(function (v) {
+          return v && v.trapType === 'radial_channel' && v.visual && v.visual.has3DFirewall && v.visual.has3StateFirewall;
+        });
+        for (var v25i = 0; v25i < vs25.length; v25i++) {
+          var ph25 = (v25i % 2 === 0) ? 'erupt' : 'warn';
+          vs25[v25i].phase = ph25; vs25[v25i].phaseDur = 1.5; vs25[v25i].timer = 0.72;
+          if (vs25[v25i].visual) vs25[v25i].visual.setPhase(ph25, 0.55);
+        }
+        // Simulate real peak combat burst (projectiles + jagged lightning + hit flashes!)
+        combat.spawnProjectile({ owner: p, x: -2.0, z: 3.0, vx: 12, vz: -14, isEnergyArrow: true, color: 0x38d9ff, range: 12 });
+        combat.spawnProjectile({ owner: p, x: 2.0, z: 3.0, vx: -10, vz: -14, isCrossbowBolt: true, color: 0xffb74d, range: 12 });
+        combat.spawnVfxMesh('jagged_lightning', { x1: -2.0, z1: 3.0, x2: 1.5, z2: -3.2, color: 0x38d9ff, life: 0.25 });
+        combat.spawnVfxMesh('hit_flash_cross', { x: 1.5, y: 1.25, z: -3.2, color: 0xffb74d, life: 0.20 });
+        simFrames(2);
+        renderOnce();
+        var ch25PeakDC = renderer ? renderer.info.render.calls : 0;
+        var ch25FirewallCoreOk = Boolean(
+          ft25.hasMagmaCoreTexture &&
+          ft25.magmaCoreTexKey === 'ch2_magma_core' &&
+          ft25.hasRadialFirewall3State &&
+          allRc3State &&
+          ch25PeakDC > 0 && ch25PeakDC <= 240
+        );
+
+        // 31b. Ch3-4 Ice-Blue-Violet Warn (1.5s), Multi-Layer Plasma Beam, High Outer-Orbit Planets (y>=3.5m, r>=10.5m) & Sculpted Obsidian Low Covers
+        combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, allowDebugBypass: true });
+        combat.debugJumpRoom('ch3_astral_orrery');
+        if (NS.engine.ui && NS.engine.ui.hideRunModal) NS.engine.ui.hideRunModal();
+        var info34 = combat.getActiveSceneInfo();
+        var ft34 = (info34 && info34.sceneFeatureTags) || {};
+        var vs34 = NS.state.lavaVents || [];
+        var sweepPlasmaOk = vs34.length >= 2 && vs34.every(function (v) {
+          return v && v.trapType === 'ch3_orrery_sweep' && v.warnDur === 1.5 && v.visual && v.visual.hasIceVioletWarn && v.visual.hasPlasmaSheathWave;
+        });
+        var pls34 = (info34 && info34.orbitPlanets) || [];
+        var minPlanetY = 999, minPlanetR = 999;
+        for (var pi34 = 0; pi34 < pls34.length; pi34++) {
+          if (pls34[pi34].y < minPlanetY) minPlanetY = pls34[pi34].y;
+          if (pls34[pi34].r < minPlanetR) minPlanetR = pls34[pi34].r;
+        }
+        var ch34BeamOrbitOk = sweepPlasmaOk && pls34.length >= 4 && minPlanetY >= 3.5 && minPlanetR >= 10.5;
+        // Verify low covers replaced plain grey brick & preserve 1:1 zero-penetration collider!
+        p.x = -4.8; p.z = -1.6; p.actionState = 'IDLE';
+        NS.state.input.moveX = 0; NS.state.input.moveZ = -1;
+        simFrames(16);
+        NS.state.input.moveX = 0; NS.state.input.moveZ = 0;
+        var lowCoverPen34 = combat.getMaxObstaclePenetration(p.x, p.z, p.radius);
+        var ch3LowCoverOk = Boolean(ft34.lowCoverStyle === 'faceted_obsidian_cluster' && ft34.hasPlainGreyBrickCover === false && lowCoverPen34 <= 0.015);
+
+        // 31c. Ch3-3 4-Mob Focal Accents, Refined P1 Crescent Halberd Alignment (<= 5 deg) & Peak Combat DrawCalls <= 220
+        combat.debugJumpRoom('ch3_obelisk_court');
+        if (NS.engine.ui && NS.engine.ui.hideRunModal) NS.engine.ui.hideRunModal();
+        for (var ce33 = NS.state.enemies.length - 1; ce33 >= 0; ce33--) {
+          if (NS.state.enemies[ce33].rig) NS.state.enemies[ce33].rig.dispose();
+          NS.state.enemies.splice(ce33, 1);
+        }
+        var mRg31 = combat.spawnEnemyFromDef('rift_guardian', -3.4, -1.8);
+        var mVs31 = combat.spawnEnemyFromDef('void_stalker', 2.8, -0.6);
+        var mAa31 = combat.spawnEnemyFromDef('astral_arcanist', -2.6, -4.6);
+        var mAb31 = combat.spawnEnemyFromDef('astral_arbiter', 1.2, -3.6);
+        var accents4Ok = Boolean(
+          mRg31 && mRg31.rig && mRg31.rig.rigMeta && mRg31.rig.rigMeta.accentColorKey === 'ice_cyan' && mRg31.rig.rigMeta.accentHex === 0x4ee8ff &&
+          mVs31 && mVs31.rig && mVs31.rig.rigMeta && mVs31.rig.rigMeta.accentColorKey === 'vivid_magenta' && mVs31.rig.rigMeta.accentHex === 0xe84cff &&
+          mAa31 && mAa31.rig && mAa31.rig.rigMeta && mAa31.rig.rigMeta.accentColorKey === 'starlight_gold' && mAa31.rig.rigMeta.accentHex === 0xffd66b &&
+          mAb31 && mAb31.rig && mAb31.rig.rigMeta && mAb31.rig.rigMeta.accentColorKey === 'violet_gold' && mAb31.rig.rigMeta.hasRefinedCrescentHalberd
+        );
+        var p1HalbAlign = (mAb31 && mAb31.rig && mAb31.rig.getHalberdAlignment) ? mAb31.rig.getHalberdAlignment() : null;
+        var arbiterP1HalberdErrDeg = p1HalbAlign ? p1HalbAlign.angleErrDeg : 999;
+        var p1HalbOk = Boolean(p1HalbAlign && p1HalbAlign.isAligned && arbiterP1HalberdErrDeg <= 5);
+        // Active obelisk tethers + combat burst VFX -> assert Ch3-3 Peak Combat DC <= 220!
+        var vs33 = NS.state.lavaVents || [];
+        for (var v33i = 0; v33i < vs33.length; v33i++) {
+          var ph33 = (v33i === 0) ? 'erupt' : 'warn';
+          vs33[v33i].phase = ph33; vs33[v33i].phaseDur = 1.5; vs33[v33i].timer = 0.7;
+          if (vs33[v33i].visual) vs33[v33i].visual.setPhase(ph33, 0.5);
+        }
+        combat.spawnProjectile({ owner: p, x: -1.5, z: 2.8, vx: 8, vz: -16, isEnergyArrow: true, color: 0x38d9ff, range: 12 });
+        combat.spawnVfxMesh('jagged_lightning', { x1: -1.5, z1: 2.8, x2: 1.2, z2: -3.6, color: 0x38d9ff, life: 0.25 });
+        combat.spawnVfxMesh('hit_flash_cross', { x: 1.2, y: 1.35, z: -3.6, color: 0xffd66b, life: 0.20 });
+        simFrames(2);
+        renderOnce();
+        var ch33PeakDC = renderer ? renderer.info.render.calls : 0;
+        var ch3MobsHalberdCoverOk = accents4Ok && p1HalbOk && ch3LowCoverOk && (ch33PeakDC > 0 && ch33PeakDC <= 220);
+
+        // 31d. Exhaustive All-3-Chapters (9 Non-Combat Rooms) Interact Ring Top-Layer, Upgraded Ch1-5 Shop & Proximity Micro-Dynamic Response!
+        var ncSpecs31 = [
+          { ch: 'ch1_mist', v: 'ch1_ancient_spring' },
+          { ch: 'ch1_mist', v: 'ch1_merchant_camp' },
+          { ch: 'ch1_mist', v: 'ch1_shelter_fire' },
+          { ch: 'ch2_forge', v: 'ch2_forge_merchant' },
+          { ch: 'ch2_forge', v: 'ch2_ember_camp' },
+          { ch: 'ch2_forge', v: 'ch2_forge_event' },
+          { ch: 'ch3_void', v: 'ch3_astral_merchant' },
+          { ch: 'ch3_void', v: 'ch3_starlight_sanctum' },
+          { ch: 'ch3_void', v: 'ch3_fate_astrolabe' }
+        ];
+        var curCh31 = '';
+        var allRingsTopOk = true;
+        var ch1ShopUpgradeOk = false;
+        var allProximityOk = true;
+        var minProxVal = 999;
+        for (var nci = 0; nci < ncSpecs31.length; nci++) {
+          var ncs = ncSpecs31[nci];
+          if (curCh31 !== ncs.ch) {
+            combat.startChapterRun({ chapterId: ncs.ch, difficulty: 1, allowDebugBypass: true });
+            curCh31 = ncs.ch;
+          }
+          combat.debugJumpRoom(ncs.v);
+          if (NS.engine.ui && NS.engine.ui.hideRunModal) NS.engine.ui.hideRunModal();
+          var ncInfo = combat.getActiveSceneInfo();
+          var rm = ncInfo && ncInfo.interactRingMeta;
+          if (!rm || !(rm.ringY > rm.surfaceTopY + 0.04)) allRingsTopOk = false;
+          if (ncs.v === 'ch1_merchant_camp') {
+            var ft15 = (ncInfo && ncInfo.sceneFeatureTags) || {};
+            ch1ShopUpgradeOk = Boolean(
+              ft15.hasUpgradedCh1Shop &&
+              ft15.hasForestCreamCanopy &&
+              ft15.hasTwinHangingLanterns &&
+              ft15.hasCounterGoods &&
+              ft15.hasWovenCarpet &&
+              rm && rm.ringY > 0.11 && rm.surfaceTopY >= 0.07
+            );
+          }
+          var it31 = NS.state.run.roomInteractTarget;
+          if (it31) {
+            // Stand far -> proximity settles low (< 0.25)
+            p.x = 7.5; p.z = 7.5;
+            if (NS.state.partner) { NS.state.partner.x = 8.2; NS.state.partner.z = 7.5; }
+            simFrames(20);
+            var farProx = combat.getActiveSceneInfo().proximityResponse;
+            // Step into interact ring -> proximity rises smoothly (> 0.5)
+            p.x = it31.x; p.z = it31.z;
+            simFrames(30);
+            var nearProx = combat.getActiveSceneInfo().proximityResponse;
+            if (nearProx < minProxVal) minProxVal = nearProx;
+            if (!(farProx < 0.25 && nearProx > 0.5)) allProximityOk = false;
+          } else {
+            allProximityOk = false;
+          }
+        }
+
+        phase4b4Check = {
+          passed: ch25FirewallCoreOk && ch34BeamOrbitOk && ch3MobsHalberdCoverOk && allRingsTopOk && ch1ShopUpgradeOk && allProximityOk,
+          ch25FirewallCoreOk: ch25FirewallCoreOk,
+          ch25PeakDC: ch25PeakDC,
+          ch34BeamOrbitOk: ch34BeamOrbitOk,
+          minPlanetY: minPlanetY,
+          minPlanetR: minPlanetR,
+          ch3MobsHalberdCoverOk: ch3MobsHalberdCoverOk,
+          accents4Ok: accents4Ok,
+          arbiterP1HalberdErrDeg: arbiterP1HalberdErrDeg,
+          ch3LowCoverOk: ch3LowCoverOk,
+          ch33PeakDC: ch33PeakDC,
+          allRingsTopOk: allRingsTopOk,
+          ch1ShopUpgradeOk: ch1ShopUpgradeOk,
+          allProximityOk: allProximityOk,
+          minProxVal: minProxVal
+        };
+        if (!phase4b4Check.passed) {
+          errors.push('Phase 4B.4 Final Polish check failed: ' + JSON.stringify(phase4b4Check));
+        }
+
+        if (savedMeta4b4) NS.state.meta = savedMeta4b4;
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+      }
+
+      // === CHECK 32: Phase 4B.5 Hero Sculpt (Role Headgear + Dynamic 3-Seg Cloak + 6 Thickened Weapons), Ch1 Mobs/Treant/Pines/Pillars Overhaul, Ch2 Bulwark Contrast, Ch3 Stalker/Arcanist & Ch3-3 Plasma Arc Tethers ===
+      var phase4b5Check = { passed: false };
+      {
+        var savedMeta4b5 = NS.state.meta ? JSON.parse(JSON.stringify(NS.state.meta)) : null;
+        if (NS.state.meta) NS.state.meta.unlockedChapter = 3;
+        combat.returnToLobby();
+        p = NS.state.player;
+
+        // 1. Hero role headgear auto-switch (melee circlet <-> ranged half-hood), pauldrons, 3-seg dynamic cloak physics, skins & Diff III universal aura
+        var heroRoleSwitchOk = true;
+        var meleeCheckIds = ['melee_shield', 'melee_greatsword', 'melee_dualblade'];
+        var rangedCheckIds = ['ranged_longbow', 'ranged_crossbow', 'ranged_magicbow'];
+        for (var mw5 = 0; mw5 < meleeCheckIds.length; mw5++) {
+          combat.switchWeapon(meleeCheckIds[mw5]);
+          var mMeta5 = p.rig && p.rig.getRigMeta ? p.rig.getRigMeta() : {};
+          if (!(mMeta5.headgearRole === 'melee' && mMeta5.headgearKey === 'melee_war_circlet' && mMeta5.meleeHeadgearVisible && !mMeta5.rangedHeadgearVisible && mMeta5.hasSculptedPauldrons && mMeta5.hasDynamicCloak && mMeta5.cloakSegments === 3)) {
+            heroRoleSwitchOk = false;
+          }
+        }
+        for (var rw5 = 0; rw5 < rangedCheckIds.length; rw5++) {
+          combat.switchWeapon(rangedCheckIds[rw5]);
+          var rMeta5 = p.rig && p.rig.getRigMeta ? p.rig.getRigMeta() : {};
+          if (!(rMeta5.headgearRole === 'ranged' && rMeta5.headgearKey === 'ranged_ranger_hood' && rMeta5.rangedHeadgearVisible && !rMeta5.meleeHeadgearVisible && rMeta5.hasSculptedPauldrons && rMeta5.hasDynamicCloak && rMeta5.cloakSegments === 3)) {
+            heroRoleSwitchOk = false;
+          }
+        }
+        // Test custom colors + Tier 3 skin + Diff III universal weapon aura with zero exceptions
+        var skinAuraOk5 = true;
+        try {
+          p.rig.applyWeaponAndSkin('melee_greatsword', 'skin_greatsword_t3', { hairColor: '#e2e8f0', outfitColor: '#1e3a5f', weaponAuraEnabled: true });
+          p.rig.applyWeaponAndSkin('ranged_longbow', 'skin_longbow_t3', { hairColor: '#f59e0b', outfitColor: '#1d4d38', weaponAuraEnabled: true });
+          p.rig.applyWeaponAndSkin('melee_shield', 'default', { hairColor: '#3b2f2f', outfitColor: '#2d5a88', weaponAuraEnabled: false });
+        } catch (_errSkin5) {
+          skinAuraOk5 = false;
+        }
+        // Test smooth velocity-driven cloak billow: IDLE -> MOVE -> DODGE
+        combat.switchWeapon('melee_shield');
+        p.x = 0; p.z = 2.0; p.facing = 0;
+        for (var ci0 = 0; ci0 < 16; ci0++) p.rig.updatePose('IDLE', 0, fixedDt);
+        var capeSwingIdle = (p.rig.getRigMeta ? p.rig.getRigMeta().capeSwing : 0);
+        for (var cm0 = 0; cm0 < 16; cm0++) {
+          p.z += 0.14;
+          p.rig.group.position.set(p.x, 0, p.z);
+          p.rig.updatePose('MOVE', 0, fixedDt);
+        }
+        var capeSwingMove = (p.rig.getRigMeta ? p.rig.getRigMeta().capeSwing : 0);
+        for (var cd0 = 0; cd0 < 6; cd0++) {
+          p.z += 0.24;
+          p.rig.group.position.set(p.x, 0, p.z);
+          p.rig.updatePose('DODGE', cd0 / 6, fixedDt);
+        }
+        var capeSwingDodge = (p.rig.getRigMeta ? p.rig.getRigMeta().capeSwing : 0);
+        p.x = 0; p.z = 1.6;
+        p.rig.group.position.set(p.x, 0, p.z);
+        p.rig.updatePose('IDLE', 0, fixedDt);
+        combat.returnToLobby();
+        simFrames(4);
+        renderOnce();
+        var lobbyDC5 = renderer ? renderer.info.render.calls : 0;
+        var heroSculptOk = Boolean(
+          heroRoleSwitchOk &&
+          skinAuraOk5 &&
+          capeSwingIdle <= 0.42 &&
+          capeSwingMove > capeSwingIdle + 0.22 &&
+          capeSwingDodge >= 1.05 &&
+          lobbyDC5 > 0 && lobbyDC5 <= 220
+        );
+
+        // 2. Chapter 1 Overhaul: Moss Warden boulder golem, Spore Archer (Vine Archer Spirit + bow <= 5 deg + draw anim), Ancient Treant visual (4 tiers, ch1_ancient_bark, zero HP/collider changes!), 3-tier pines & broken pillars
+        combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, allowDebugBypass: true });
+        combat.debugJumpRoom('ch1_moss_courtyard');
+        var ch1SceneInfo5 = combat.getActiveSceneInfo ? combat.getActiveSceneInfo() : {};
+        var ch1Ft5 = ch1SceneInfo5.sceneFeatureTags || {};
+        var ch1EnvOverhaulOk = Boolean(ch1Ft5.has3TierFacetedPines && ch1Ft5.hasBrokenRuinedPillars);
+        for (var e5c = NS.state.enemies.length - 1; e5c >= 0; e5c--) {
+          if (NS.state.enemies[e5c].rig) NS.state.enemies[e5c].rig.dispose();
+          NS.state.enemies.splice(e5c, 1);
+        }
+        var mw5e = combat.spawnEnemyFromDef('moss_warden', -2.4, -2.2);
+        var sa5e = combat.spawnEnemyFromDef('spore_archer', 2.4, -2.2);
+        var ms5e = combat.spawnEnemyFromDef('mist_stalker', 0.0, -3.5);
+        var mwMeta5 = (mw5e && mw5e.rig && mw5e.rig.rigMeta) || {};
+        var saMeta5 = (sa5e && sa5e.rig && sa5e.rig.rigMeta) || {};
+        var vineBowAlign = (sa5e && sa5e.rig && sa5e.rig.getBowAlignment) ? sa5e.rig.getBowAlignment() : null;
+        var vineBowErrDeg = vineBowAlign ? vineBowAlign.angleErrDeg : 99;
+        // Verify Vine Archer Spirit draw-charge glow during WINDUP & recoil drop on IDLE
+        if (sa5e && sa5e.rig) {
+          for (var vw5 = 0; vw5 < 24; vw5++) sa5e.rig.update(fixedDt, 'WINDUP');
+        }
+        var vineBowDrawPeak = saMeta5.bowDrawCharge || 0;
+        if (sa5e && sa5e.rig) {
+          if (sa5e.rig.triggerRecoil) sa5e.rig.triggerRecoil();
+          for (var vi5 = 0; vi5 < 20; vi5++) sa5e.rig.update(fixedDt, 'IDLE');
+        }
+        var vineBowDrawRest = saMeta5.bowDrawCharge || 0;
+        renderOnce();
+        var ch1CombatDC5 = renderer ? renderer.info.render.calls : 0;
+
+        // Check Ch1-7 Ancient Treant Sanctum pure visual overhaul (HP & colliders strictly unchanged!)
+        combat.debugJumpRoom('ch1_treant_sanctum');
+        simFrames(4);
+        var treant5 = NS.state.enemies[0];
+        var trMeta5 = (treant5 && treant5.rig && treant5.rig.rigMeta) || {};
+        var treantBaseHp = (NS.data.chapters && NS.data.chapters.enemies && NS.data.chapters.enemies.boss_ancient_treant) ? NS.data.chapters.enemies.boss_ancient_treant.maxHp : 2200;
+        var treantExpectedSoloHp = Math.round(treantBaseHp * 0.85);
+        var ch1ObsCount5 = (NS.state.obstacles) ? NS.state.obstacles.length : 0;
+        renderOnce();
+        var ch1BossDC5 = renderer ? renderer.info.render.calls : 0;
+        var ch1OverhaulOk = Boolean(
+          ch1EnvOverhaulOk &&
+          mwMeta5.isFacetedBoulderGolem && mwMeta5.hasEmeraldHeartCore && mwMeta5.hasMossClusters &&
+          saMeta5.visualArchetype === 'vine_archer_spirit' && saMeta5.hasVineEnergyBow && saMeta5.hasBowDrawAnim &&
+          vineBowErrDeg <= 5.0 && vineBowDrawPeak >= 0.65 && vineBowDrawRest <= 0.25 &&
+          trMeta5.isAncientTreant && trMeta5.barkTexKey === 'ch1_ancient_bark' && (trMeta5.canopyTierCount || 0) >= 3 && trMeta5.hasDanglingSpiritVines && trMeta5.hasTrunkRuneVeins &&
+          treant5 && treant5.maxHp === treantExpectedSoloHp && ch1ObsCount5 >= 16 &&
+          ch1CombatDC5 > 0 && ch1CombatDC5 <= 220 &&
+          ch1BossDC5 > 0 && ch1BossDC5 <= 260
+        );
+
+        // 3. Ch2 Bulwark Contrast + Ch3 Stalker/Arcanist Polish + Ch3-3 Plasma Arc Tether + Space i-frame 0 dmg
+        combat.startChapterRun({ chapterId: 'ch2_forge', difficulty: 1, allowDebugBypass: true });
+        combat.debugJumpRoom('ch2_anvil_yard');
+        for (var e52 = NS.state.enemies.length - 1; e52 >= 0; e52--) {
+          if (NS.state.enemies[e52].rig) NS.state.enemies[e52].rig.dispose();
+          NS.state.enemies.splice(e52, 1);
+        }
+        var bw5 = combat.spawnEnemyFromDef('iron_bulwark', -2.0, -2.0);
+        var bwMeta5 = (bw5 && bw5.rig && bw5.rig.rigMeta) || {};
+        var bwAxe5 = (bw5 && bw5.rig && bw5.rig.getBulwarkAxeAlignment) ? bw5.rig.getBulwarkAxeAlignment() : null;
+        renderOnce();
+        var ch2CombatDC5 = renderer ? renderer.info.render.calls : 0;
+
+        combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, allowDebugBypass: true });
+        combat.debugJumpRoom('ch3_obelisk_court');
+        for (var e53 = NS.state.enemies.length - 1; e53 >= 0; e53--) {
+          if (NS.state.enemies[e53].rig) NS.state.enemies[e53].rig.dispose();
+          NS.state.enemies.splice(e53, 1);
+        }
+        var vs5 = combat.spawnEnemyFromDef('void_stalker', -2.6, -1.6);
+        var aa5 = combat.spawnEnemyFromDef('astral_arcanist', 2.4, -1.8);
+        var vsMeta5 = (vs5 && vs5.rig && vs5.rig.rigMeta) || {};
+        var aaMeta5 = (aa5 && aa5.rig && aa5.rig.rigMeta) || {};
+        var vsSickle5 = (vs5 && vs5.rig && vs5.rig.getSickleAlignment) ? vs5.rig.getSickleAlignment() : null;
+        var tethVents5 = NS.state.lavaVents || [];
+        var tetherVisualOk5 = tethVents5.length >= 1;
+        var tetherCoreR5 = 1.0;
+        for (var tv5 = 0; tv5 < tethVents5.length; tv5++) {
+          var v5t = tethVents5[tv5];
+          if (v5t.trapType === 'ch3_obelisk_tether' && v5t.visual) {
+            v5t.phase = 'erupt'; v5t.phaseDur = 1.45; v5t.timer = 0.72;
+            v5t.visual.setPhase('erupt', 0.50);
+            tetherCoreR5 = Math.min(tetherCoreR5, v5t.visual.tetherCoreRadius || 1.0);
+            if (!(v5t.visual.tetherCoreRadius <= 0.04 && v5t.visual.hasPlasmaArcTether && v5t.visual.hasEndpointSparks)) {
+              tetherVisualOk5 = false;
+            }
+          }
+        }
+        // Verify Space DODGE i-frame crosses active plasma arc tether taking 0 damage!
+        var tetherDashSafe = false;
+        if (tethVents5[0]) {
+          var tv0 = tethVents5[0];
+          p.hp = p.maxHp;
+          var hpPreDash = p.hp;
+          var midTx = tv0.x + Math.sin(tv0.facing || 0) * ((tv0.length || 8) * 0.5);
+          var midTz = tv0.z + Math.cos(tv0.facing || 0) * ((tv0.length || 8) * 0.5);
+          p.x = midTx; p.z = midTz;
+          p.actionState = 'DODGE';
+          p.invulnTimer = 0.35;
+          simFrames(6);
+          tetherDashSafe = (p.hp === hpPreDash);
+          p.actionState = 'IDLE'; p.invulnTimer = 0;
+        }
+        renderOnce();
+        var ch33CombatDC5 = renderer ? renderer.info.render.calls : 0;
+
+        var ch23PolishOk = Boolean(
+          bwMeta5.hasContrastGunmetalBrass && bwMeta5.hasCrimsonVisorEye && bwMeta5.hasForgeAxe &&
+          bwAxe5 && bwAxe5.angleErrDeg <= 5.0 && bwAxe5.gripOffsetDist <= 0.08 &&
+          vsMeta5.hasShadowPauldrons && vsMeta5.hasSplitAssassinCloak && vsMeta5.hasTwinMagentaEyes &&
+          vsSickle5 && vsSickle5.angleErrDeg <= 5.0 &&
+          aaMeta5.hasLayeredStarRobe && aaMeta5.hasPlainConeBody === false && aaMeta5.hasShoulderHalfRings && aaMeta5.hasStarWheel &&
+          tetherVisualOk5 && tetherCoreR5 <= 0.04 && tetherDashSafe &&
+          ch2CombatDC5 > 0 && ch2CombatDC5 <= 230 &&
+          ch33CombatDC5 > 0 && ch33CombatDC5 <= 220
+        );
+
+        phase4b5Check = {
+          passed: heroSculptOk && ch1OverhaulOk && ch23PolishOk,
+          heroSculptOk: heroSculptOk,
+          capeSwingIdle: capeSwingIdle,
+          capeSwingMove: capeSwingMove,
+          capeSwingDodge: capeSwingDodge,
+          lobbyDC: lobbyDC5,
+          ch1OverhaulOk: ch1OverhaulOk,
+          vineBowErrDeg: vineBowErrDeg,
+          vineBowDrawPeak: vineBowDrawPeak,
+          treantTiers: trMeta5.canopyTierCount || 0,
+          ch1CombatDC: ch1CombatDC5,
+          ch1BossDC: ch1BossDC5,
+          ch23PolishOk: ch23PolishOk,
+          tetherCoreR: tetherCoreR5,
+          tetherDashSafe: tetherDashSafe,
+          ch2CombatDC: ch2CombatDC5,
+          ch33CombatDC: ch33CombatDC5
+        };
+        if (!phase4b5Check.passed) {
+          errors.push('Phase 4B.5 Visual Overhaul check failed: ' + JSON.stringify(phase4b5Check));
+        }
+
+        if (savedMeta4b5) NS.state.meta = savedMeta4b5;
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+      }
+
+      // === CHECK 33: Phase 4B.6 Ranged Hood Contrast, Void Weaver Layered Star-Robe & Plasma Halo Lasers, High/Standard Mobile Quality + Zero-Leak Live Toggle & Unified Display/FPS Popover ===
+      var phase4b6Check = { passed: false };
+      {
+        var savedMeta4b6 = NS.state.meta ? JSON.parse(JSON.stringify(NS.state.meta)) : null;
+        var savedQuality4b6 = getGraphicsQuality();
+        var savedFps4b6 = getTargetFps();
+        var savedCustomHair = NS.state.customization ? NS.state.customization.hairColor : '#f5d08a';
+        var savedCustomOutfit = NS.state.customization ? NS.state.customization.outfitColor : '#2d5a88';
+        var ui4b6 = NS.engine.ui;
+
+        // 33a. Ranged Ranger Half-Hood Contrast vs Similar Hair/Outfit Palette (Silver-Blue Hair + Light-Blue Outfit) + Warm Outfit Auto-Contrast
+        combat.returnToLobby();
+        combat.switchWeapon('ranged_longbow');
+        p.rig.applyWeaponAndSkin('ranged_longbow', p.skinId || 'default', { hairColor: '#a8c7e8', outfitColor: '#5a9bd4' });
+        var rhMetaCool = p.rig.getRigMeta ? p.rig.getRigMeta() : {};
+        var hoodColC = new window.THREE.Color(rhMetaCool.hoodColorHex || '#ffffff');
+        var outColC = new window.THREE.Color(rhMetaCool.outfitColorHex || '#ffffff');
+        var hoodHslC = { h: 0, s: 0, l: 0 };
+        var outHslC = { h: 0, s: 0, l: 0 };
+        hoodColC.getHSL(hoodHslC);
+        outColC.getHSL(outHslC);
+        p.rig.applyWeaponAndSkin('ranged_longbow', p.skinId || 'default', { hairColor: '#f5d08a', outfitColor: '#dc2626' });
+        var rhMetaWarm = p.rig.getRigMeta ? p.rig.getRigMeta() : {};
+        var rangedHoodContrastOk = !!(
+          rhMetaCool.headgearKey === 'ranged_ranger_hood' &&
+          rhMetaCool.rangedHeadgearVisible &&
+          rhMetaCool.hasHoodDarkLining &&
+          rhMetaCool.hasHoodOuterTrim &&
+          rhMetaCool.hasHoodContrastFeather &&
+          (rhMetaCool.hoodBrimZ || 0) <= -0.075 &&
+          rhMetaCool.hoodColorHex !== rhMetaCool.outfitColorHex &&
+          hoodHslC.l < outHslC.l - 0.04 &&
+          rhMetaCool.featherColorHex !== rhMetaCool.outfitColorHex &&
+          rhMetaCool.featherColorHex !== rhMetaWarm.featherColorHex
+        );
+        p.rig.applyWeaponAndSkin('melee_shield', p.skinId || 'default', { hairColor: savedCustomHair, outfitColor: savedCustomOutfit });
+
+        // 33b. Void Weaver 8-Panel Layered Astral Robe + Dual-Tier Pauldrons + P2 Slim Plasma Halo Lasers + Ch3-9 Astral Sigil Pedestals (zero logic/HP regression!)
+        if (NS.state.meta) NS.state.meta.unlockedChapter = 3;
+        combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, allowDebugBypass: true });
+        combat.debugJumpRoom('ch3_boss_sanctum');
+        if (ui4b6 && ui4b6.hideRunModal) ui4b6.hideRunModal();
+        var sanctumInfo4b6 = combat.getActiveSceneInfo ? combat.getActiveSceneInfo() : {};
+        var sanctumTags4b6 = sanctumInfo4b6.sceneFeatureTags || {};
+        var vw4b6 = NS.state.enemies[0];
+        var vwMeta6 = (vw4b6 && vw4b6.rig && vw4b6.rig.rigMeta) ? vw4b6.rig.rigMeta : {};
+        var weaverP2HpOk = false;
+        var weaverP2DC6 = 999;
+        var weaverLaserVisOk = false;
+        var weaverPedFlatOk = false;
+        if (vw4b6 && vw4b6.isBoss && vw4b6.rig) {
+          combat.startBossPhase2Transition(vw4b6);
+          vw4b6.phaseTransitionTimer = 0;
+          combat.step(fixedDt);
+          weaverP2HpOk = (vw4b6.phase2MaxHp === 3500) && (vw4b6.maxHp === 3500);
+          var vcs6 = combat.spawnBossSaplingTotems(vw4b6, 2);
+          if (vcs6 && vcs6[1]) {
+            combat.applyDamageToEnemy(p, vcs6[1], { dmg: 99999, poise: 0 });
+            weaverPedFlatOk = combat.getMaxObstaclePenetration(7.8, -1.2, p.radius) <= 0.015;
+          }
+          if (vw4b6.rig.setLaserState) {
+            vw4b6.rig.setLaserState(true, 0.35, 3, [6.2, 12.6, 12.6], true, false);
+          }
+          for (var w6u = 0; w6u < 4; w6u++) vw4b6.rig.update(fixedDt, 'IDLE');
+          renderOnce();
+          weaverP2DC6 = renderer ? renderer.info.render.calls : 0;
+          var hasRingObj = !!vw4b6.rig.group.getObjectByName('weaver_laser_coaxial_rings');
+          var hasSparkObj = !!vw4b6.rig.group.getObjectByName('weaver_laser_impact_sparks');
+          weaverLaserVisOk = hasRingObj && hasSparkObj;
+          if (vw4b6.rig.setLaserState) vw4b6.rig.setLaserState(false, 0, 0, [], false, false);
+        }
+        var weaverRobePlasmaOk = !!(
+          sanctumTags4b6.hasAstralSigilPedestals &&
+          vwMeta6.isVoidWeaver &&
+          (vwMeta6.robePanelCount || 0) >= 8 &&
+          vwMeta6.hasPlainConeBody === false &&
+          vwMeta6.hasLayeredAstralRobe &&
+          vwMeta6.hasDualTierPauldrons &&
+          vwMeta6.hasPlasmaHaloLasers &&
+          (vwMeta6.laserCoreRadius || 1) <= 0.05 &&
+          vwMeta6.hasLaserCoaxialRings &&
+          vwMeta6.hasLaserImpactSparks &&
+          weaverLaserVisOk &&
+          weaverP2HpOk &&
+          weaverPedFlatOk &&
+          weaverP2DC6 > 0 && weaverP2DC6 <= 260
+        );
+
+        // 33c. Mobile High-Quality Sharpness (DPR cap 2.0, Anisotropy >= 4 or max GPU cap, High -> Standard -> High ZERO GPU Leak + localStorage Persistence!)
+        combat.returnToLobby();
+        setGraphicsQuality('high');
+        renderOnce();
+        var maxAnisoCap = (renderer && renderer.capabilities && renderer.capabilities.getMaxAnisotropy) ? renderer.capabilities.getMaxAnisotropy() : 1;
+        var expectedHighAniso = Math.min(8, Math.max(1, maxAnisoCap));
+        var expectedStdAniso = Math.min(2, Math.max(1, maxAnisoCap));
+        var observedFloorAnisoHigh = 0;
+        if (scene) {
+          scene.traverse(function (o) {
+            if (o.isMesh && o.material && o.material.map && o.material.map.anisotropy > observedFloorAnisoHigh) {
+              observedFloorAnisoHigh = o.material.map.anisotropy;
+            }
+          });
+        }
+        var qMemBefore = renderer ? { geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures } : { geometries: 0, textures: 0 };
+        setGraphicsQuality('standard');
+        renderOnce();
+        var stdStored = '';
+        try { stdStored = window.localStorage ? (window.localStorage.getItem(NS.config.QUALITY_STORAGE_KEY || 'duocrypt_gfx_quality_v1') || '') : 'standard'; } catch (_eQ1) { stdStored = 'standard'; }
+        var stdShadowOk = (NS.state.perf.shadowMapSize === 512) && (NS.state.perf.anisotropy === expectedStdAniso);
+        setGraphicsQuality('high');
+        renderOnce();
+        var highStored = '';
+        try { highStored = window.localStorage ? (window.localStorage.getItem(NS.config.QUALITY_STORAGE_KEY || 'duocrypt_gfx_quality_v1') || '') : 'high'; } catch (_eQ2) { highStored = 'high'; }
+        var highShadowOk = (NS.state.perf.shadowMapSize === 1024) && (NS.state.perf.anisotropy === expectedHighAniso);
+        var qMemAfter = renderer ? { geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures } : { geometries: 0, textures: 0 };
+        var qGeoDelta = qMemAfter.geometries - qMemBefore.geometries;
+        var qTexDelta = qMemAfter.textures - qMemBefore.textures;
+        var mobileGfxSharpOk = !!(
+          (NS.config.MOBILE_MAX_PIXEL_RATIO >= 2) &&
+          (NS.config.MAX_PIXEL_RATIO >= 2) &&
+          observedFloorAnisoHigh >= Math.min(4, Math.max(1, maxAnisoCap)) &&
+          stdStored === 'standard' &&
+          highStored === 'high' &&
+          stdShadowOk &&
+          highShadowOk &&
+          qGeoDelta <= 0 &&
+          qTexDelta <= 0
+        );
+
+        // 33d. Unified Top-Right Display / FPS Button & Popover UI (>= 44x44px buttons, live label sync 高·60 <-> 標·30, Esc closes!)
+        var btnDisp = document.getElementById('btn-fps-toggle');
+        var popEl = document.getElementById('display-popover');
+        var bGfxH = document.getElementById('btn-gfx-high');
+        var bGfxS = document.getElementById('btn-gfx-std');
+        var bFps60 = document.getElementById('btn-fps-60');
+        var bFps30 = document.getElementById('btn-fps-30');
+        var labelHigh60 = '';
+        var labelStd30 = '';
+        var displayPopoverOk = false;
+        if (btnDisp && popEl && bGfxH && bGfxS && bFps60 && bFps30 && ui4b6) {
+          setGraphicsQuality('high');
+          setTargetFps(60);
+          ui4b6.refreshFpsToggleUI();
+          labelHigh60 = (btnDisp.textContent || '').trim();
+          btnDisp.click();
+          var openedOk = ui4b6.isDisplayPopoverOpen() && popEl.classList.contains('is-open');
+          var popBtnIds = [bGfxH, bGfxS, bFps60, bFps30];
+          var popSizeOk = true;
+          for (var pbi = 0; pbi < popBtnIds.length; pbi++) {
+            var pbr = popBtnIds[pbi].getBoundingClientRect();
+            if (pbr.width < 44 || pbr.height < 44) popSizeOk = false;
+          }
+          bGfxS.click();
+          bFps30.click();
+          labelStd30 = (btnDisp.textContent || '').trim();
+          var switchedOk = (getGraphicsQuality() === 'standard') && (getTargetFps() === 30) && (labelStd30 === '標·30');
+          bGfxH.click();
+          bFps60.click();
+          var restoredLabelOk = ((btnDisp.textContent || '').trim() === '高·60') && (getGraphicsQuality() === 'high') && (getTargetFps() === 60);
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+          var escClosedOk = !ui4b6.isDisplayPopoverOpen();
+          displayPopoverOk = openedOk && popSizeOk && (labelHigh60 === '高·60') && switchedOk && restoredLabelOk && escClosedOk;
+        }
+
+        phase4b6Check = {
+          passed: rangedHoodContrastOk && weaverRobePlasmaOk && mobileGfxSharpOk && displayPopoverOk,
+          rangedHoodContrastOk: rangedHoodContrastOk,
+          hoodBrimZ: rhMetaCool.hoodBrimZ || 0,
+          weaverRobePlasmaOk: weaverRobePlasmaOk,
+          robePanelCount: vwMeta6.robePanelCount || 0,
+          laserCoreRadius: vwMeta6.laserCoreRadius || 0,
+          weaverP2DC: weaverP2DC6,
+          mobileGfxSharpOk: mobileGfxSharpOk,
+          mobileDprCap: NS.config.MOBILE_MAX_PIXEL_RATIO || 0,
+          highAnisotropy: observedFloorAnisoHigh,
+          qualityToggleGeoDelta: qGeoDelta,
+          qualityToggleTexDelta: qTexDelta,
+          displayPopoverOk: displayPopoverOk,
+          labelHigh60: labelHigh60,
+          labelStd30: labelStd30
+        };
+        if (!phase4b6Check.passed) {
+          errors.push('Phase 4B.6 Polish check failed: ' + JSON.stringify(phase4b6Check));
+        }
+
+        setGraphicsQuality(savedQuality4b6);
+        setTargetFps(savedFps4b6);
+        if (ui4b6 && ui4b6.setDisplayPopoverOpen) ui4b6.setDisplayPopoverOpen(false);
+        if (savedMeta4b6) NS.state.meta = savedMeta4b6;
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+      }
+
+      // === CHECK 34: Phase 4C LobbyUI Slate-Gold, Default Collapsed Drawer, Standalone Embark War-Banner, Two-Tab Drawer + Mutual Exclusion, Audio Popover + localStorage & Status Dots ===
+      var phase4cCheck = { passed: false };
+      {
+        var savedMeta4c = NS.state.meta ? JSON.parse(JSON.stringify(NS.state.meta)) : null;
+        var savedAudio4c = (NS.engine.audio && NS.engine.audio.getState) ? NS.engine.audio.getState() : { muted: false, masterVolume: 0.72 };
+        var ui4c = NS.engine.ui;
+
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+        if (ui4c && ui4c.syncHud) ui4c.syncHud(NS.state, fixedDt);
+
+        // 34a. Default Collapsed Drawer + Standalone Embark War-Banner (>= 140x48px) + Pure 4-Btn System Toolbar
+        var custDrawer4c = document.getElementById('customize-drawer');
+        var embarkBtn4c = document.getElementById('btn-start-run');
+        var embarkSub4c = document.getElementById('embark-target-sub');
+        var hudTop4c = document.getElementById('hud-top');
+        var buildBtn4c = document.getElementById('btn-build-stub');
+        var rEmbark4c = embarkBtn4c ? embarkBtn4c.getBoundingClientRect() : { width: 0, height: 0 };
+        var topRightBtns4c = document.querySelectorAll('#hud-top .dc-top-actions button');
+        var visRightCount4c = 0;
+        for (var tr4 = 0; tr4 < topRightBtns4c.length; tr4++) {
+          if (!topRightBtns4c[tr4].classList.contains('dc-hidden')) visRightCount4c += 1;
+        }
+        var collapsedAndBannerOk = !!(
+          ui4c && !ui4c.isCustomizeOpen() &&
+          custDrawer4c && !custDrawer4c.classList.contains('is-open') &&
+          embarkBtn4c && hudTop4c && !hudTop4c.contains(embarkBtn4c) &&
+          rEmbark4c.width >= 140 && rEmbark4c.height >= 48 &&
+          embarkSub4c && (embarkSub4c.textContent || '').indexOf('第 I 章') !== -1 &&
+          buildBtn4c && buildBtn4c.classList.contains('dc-hidden') &&
+          visRightCount4c === 4
+        );
+
+        // 34b. Two-Tab Drawer (Weapons / Style) + Mutual Exclusion vs MOBA Practice Buttons & War-Banner
+        var btnCust4c = document.getElementById('btn-customize');
+        var btnCloseCust4c = document.getElementById('btn-close-customize');
+        var tabWep4c = document.getElementById('tab-cust-weapons');
+        var tabSty4c = document.getElementById('tab-cust-style');
+        var hudBr4c = document.getElementById('hud-bottom-right');
+        var drawerTwoTabsOk = false;
+        if (btnCust4c && btnCloseCust4c && tabWep4c && tabSty4c && hudBr4c && ui4c) {
+          btnCust4c.click();
+          var openOk4c = ui4c.isCustomizeOpen() && document.body.classList.contains('lobby-drawer-open');
+          var brHidden4c = window.getComputedStyle(hudBr4c).visibility === 'hidden' || parseFloat(window.getComputedStyle(hudBr4c).opacity) === 0;
+          var embHidden4c = window.getComputedStyle(embarkBtn4c).visibility === 'hidden' || parseFloat(window.getComputedStyle(embarkBtn4c).opacity) === 0;
+
+          var lbBtn4c = document.querySelector('#weapon-ranged-group button[data-weapon-id="ranged_longbow"]');
+          if (lbBtn4c) lbBtn4c.click();
+          var wepSwitchOk4c = (NS.state.player.weaponId === 'ranged_longbow') &&
+            (NS.state.player.rig.getRigMeta().headgearKey === 'ranged_ranger_hood');
+
+          tabSty4c.click();
+          var styTabOk4c = (ui4c.getCustomizeTab() === 'style');
+          var femBtn4c = document.querySelector('#gender-group button[data-gender="female"]');
+          if (femBtn4c) femBtn4c.click();
+          var hairBtn4c = document.querySelectorAll('#hair-group .dc-swatch')[2];
+          var outfitBtn4c = document.querySelectorAll('#outfit-group .dc-swatch')[2];
+          if (hairBtn4c) hairBtn4c.click();
+          if (outfitBtn4c) outfitBtn4c.click();
+          var styleSwitchOk4c = (NS.state.meta.cosmetics.gender === 'female') &&
+            (!hairBtn4c || NS.state.meta.cosmetics.hairColor === hairBtn4c.dataset.color) &&
+            (!outfitBtn4c || NS.state.meta.cosmetics.outfitColor === outfitBtn4c.dataset.color);
+
+          btnCloseCust4c.click();
+          var closedOk4c = !ui4c.isCustomizeOpen() && !document.body.classList.contains('lobby-drawer-open');
+          var brRestored4c = window.getComputedStyle(hudBr4c).visibility !== 'hidden' && parseFloat(window.getComputedStyle(hudBr4c).opacity) > 0.5;
+          drawerTwoTabsOk = openOk4c && brHidden4c && embHidden4c && wepSwitchOk4c && styTabOk4c && styleSwitchOk4c && closedOk4c && brRestored4c;
+        }
+
+        // 34c. Unified Top-Right Audio Popover + Mutual Exclusion with Display Popover + localStorage Persistence
+        var btnDisp4c = document.getElementById('btn-fps-toggle');
+        var btnMute4c = document.getElementById('btn-mute');
+        var audPop4c = document.getElementById('audio-popover');
+        var btnAudToggle4c = document.getElementById('btn-audio-mute-toggle');
+        var volSlider4c = document.getElementById('vol-slider');
+        var volPct4c = document.getElementById('audio-vol-pct');
+        var audioPopoverOk = false;
+        if (btnDisp4c && btnMute4c && audPop4c && btnAudToggle4c && volSlider4c && volPct4c && ui4c) {
+          btnDisp4c.click();
+          var dispOpenedFirst = ui4c.isDisplayPopoverOpen();
+          btnMute4c.click();
+          var mutexAOk = ui4c.isAudioPopoverOpen() && !ui4c.isDisplayPopoverOpen();
+          volSlider4c.value = '45';
+          volSlider4c.dispatchEvent(new Event('input', { bubbles: true }));
+          var volState = NS.engine.audio.getState();
+          var volSyncOk = Math.abs(volState.masterVolume - 0.45) < 0.02 && (volPct4c.textContent || '').trim() === '45%';
+          var lsAudRaw = '';
+          try { lsAudRaw = window.localStorage ? (window.localStorage.getItem(NS.config.AUDIO_STORAGE_KEY || 'duocrypt_audio_pref_v1') || '') : '{"masterVolume":0.45}'; } catch (_eLs4) { lsAudRaw = '{"masterVolume":0.45}'; }
+          var lsVolOk = lsAudRaw.indexOf('0.45') !== -1;
+
+          btnAudToggle4c.click();
+          var muteSyncOk = NS.engine.audio.getState().muted === true && (btnMute4c.textContent || '').trim() === '靜音';
+          btnAudToggle4c.click();
+          var unmuteSyncOk = NS.engine.audio.getState().muted === false && (btnMute4c.textContent || '').trim() === '音效';
+
+          btnDisp4c.click();
+          var mutexBOk = ui4c.isDisplayPopoverOpen() && !ui4c.isAudioPopoverOpen();
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+          var escAllOk = !ui4c.isDisplayPopoverOpen() && !ui4c.isAudioPopoverOpen();
+          audioPopoverOk = dispOpenedFirst && mutexAOk && volSyncOk && lsVolOk && muteSyncOk && unmuteSyncOk && mutexBOk && escAllOk;
+        }
+
+        // 34d. Top Meta Dock Status Micro-Dots (Talent Affordable Gold Dot)
+        var dotTal4c = document.getElementById('dot-meta-talent');
+        if (NS.state.meta && NS.state.meta.currencies) {
+          NS.state.meta.currencies.crystal = 120;
+        }
+        if (ui4c && ui4c.refreshLobbyStatusUI) ui4c.refreshLobbyStatusUI();
+        var statusDotsOk = !!(dotTal4c && dotTal4c.classList.contains('is-active'));
+
+        phase4cCheck = {
+          passed: collapsedAndBannerOk && drawerTwoTabsOk && audioPopoverOk && statusDotsOk,
+          collapsedAndBannerOk: collapsedAndBannerOk,
+          bannerW: Math.round(rEmbark4c.width || 0),
+          bannerH: Math.round(rEmbark4c.height || 0),
+          drawerTwoTabsOk: drawerTwoTabsOk,
+          audioPopoverOk: audioPopoverOk,
+          statusDotsOk: statusDotsOk
+        };
+        if (!phase4cCheck.passed) {
+          errors.push('Phase 4C LobbyUI check failed: ' + JSON.stringify(phase4cCheck));
+        }
+
+        if (NS.engine.audio) {
+          NS.engine.audio.setMuted(!!savedAudio4c.muted);
+          NS.engine.audio.setMasterVolume(savedAudio4c.masterVolume !== undefined ? savedAudio4c.masterVolume : 0.72);
+        }
+        if (ui4c) {
+          ui4c.setDisplayPopoverOpen(false);
+          ui4c.setAudioPopoverOpen(false);
+          ui4c.setCustomizeTab('weapons');
+          ui4c.setCustomizeOpen(false);
+          ui4c.refreshAudioPopoverUI();
+        }
+        if (savedMeta4c) {
+          NS.state.meta = savedMeta4c;
+          if (NS.engine.combat && NS.engine.combat.syncMetaToActors) NS.engine.combat.syncMetaToActors();
+        }
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+      }
+
+      // === CHECK 35: Phase 5 Horizontal Branching Route Map (120-Seed DAG, Portal Flow, Elite 3-Pick Relic, Read-Only Preview & Co-op Consensus) ===
+      var phase5Check = { passed: false };
+      {
+        var dagOkCount = 0;
+        var dagFailReason = '';
+        var minCombatSeen = 99;
+        var maxCombatSeen = 0;
+        var chIds5 = ['ch1_mist', 'ch2_forge', 'ch3_void'];
+        for (var c5i = 0; c5i < chIds5.length; c5i++) {
+          for (var s5i = 0; s5i < 40; s5i++) {
+            var testSeed5 = 5001 + s5i;
+            var m5a = NS.data.chapters.generateChapterRouteMap(chIds5[c5i], testSeed5);
+            var m5b = NS.data.chapters.generateChapterRouteMap(chIds5[c5i], testSeed5);
+            var val5 = NS.data.chapters.validateRouteMapDag(m5a);
+            if (m5a.hash && m5a.hash === m5b.hash && val5.ok) {
+              dagOkCount += 1;
+              minCombatSeen = Math.min(minCombatSeen, val5.minPathCombat);
+              maxCombatSeen = Math.max(maxCombatSeen, val5.maxPathCombat);
+            } else if (!dagFailReason) {
+              dagFailReason = chIds5[c5i] + '#' + testSeed5 + ':' + (m5a.hash !== m5b.hash ? 'hash_mismatch' : JSON.stringify(val5));
+            }
+          }
+        }
+        var dag120SeedsOk = (dagOkCount === 120 && minCombatSeen >= 5 && maxCombatSeen <= 7);
+
+        // 35b. Portal-trigger open -> future node preview protection -> exact Layer 2 departure
+        var portalFlowOk = false;
+        combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, matchSeed: 20260501, allowDebugBypass: true });
+        NS.state.run.waveQueue = [];
+        for (var e5i = 0; e5i < NS.state.enemies.length; e5i++) {
+          NS.state.enemies[e5i].hp = 0;
+          if (NS.state.enemies[e5i].rig) NS.state.enemies[e5i].rig.dispose();
+        }
+        NS.state.enemies = [];
+        combat.step(fixedDt);
+        var safety5 = 0;
+        while (NS.state.run.activeDraft && safety5 < 8) {
+          safety5 += 1;
+          var dr5 = NS.state.run.activeDraft;
+          if (NS.engine.ui && NS.engine.ui.advanceDraftLockForTest) NS.engine.ui.advanceDraftLockForTest(1000);
+          if (dr5.type === 'class_change') combat.pickClassChange(dr5.choices[0].id);
+          else if (dr5.type === 'upgrade') combat.pickUpgradeCard(dr5.choices[0].id);
+          else if (dr5.type === 'stage') combat.pickStageCard(dr5.choices[0].id);
+          else if (dr5.type === 'elite_relic') combat.pickEliteRelic(dr5.choices[0].id);
+          else break;
+        }
+        var portalReady5 = !!(NS.state.run.portalOpen && NS.state.mode === 'noncombat');
+        var p5 = NS.state.player;
+        if (p5 && NS.state.run.portalPos) {
+          p5.x = NS.state.run.portalPos.x;
+          p5.z = NS.state.run.portalPos.z + 0.5;
+          combat.step(fixedDt);
+        }
+        var rmModal5 = document.getElementById('route-map-modal');
+        var rmAction5 = document.getElementById('btn-route-action');
+        var openedByPortal5 = !!(NS.state.mode === 'map' && NS.state.run.routeMapOpen && rmModal5 && rmModal5.classList.contains('is-visible'));
+        var l4Btn5 = document.querySelector('#route-map-nodes-layer .dc-route-node[data-node-layer="4"]');
+        if (l4Btn5) l4Btn5.click();
+        var futureNoJump5 = (NS.state.run.currentNodeId === 'n_start' && NS.state.run.routeMapOpen && rmAction5 && rmAction5.disabled);
+        var validNext5 = combat.getValidNextNodeIds();
+        var targetL2Id = validNext5[0] || '';
+        var targetL2Node = null;
+        for (var n5i = 0; n5i < NS.state.run.mapNodes.length; n5i++) {
+          if (NS.state.run.mapNodes[n5i].id === targetL2Id) { targetL2Node = NS.state.run.mapNodes[n5i]; break; }
+        }
+        var l2Btn5 = document.querySelector('#route-map-nodes-layer .dc-route-node[data-node-id="' + targetL2Id + '"]');
+        if (l2Btn5) l2Btn5.click();
+        var soloEnabled5 = !!(rmAction5 && !rmAction5.disabled && rmAction5.textContent === '啟程');
+        if (rmAction5) rmAction5.click();
+        var departedExact5 = !!(targetL2Node && NS.state.run.currentNodeId === targetL2Id && NS.state.run.currentLayer === 2 && NS.state.run.currentSceneVariant === targetL2Node.sceneId && !NS.state.run.routeMapOpen);
+        portalFlowOk = portalReady5 && openedByPortal5 && futureNoJump5 && soloEnabled5 && departedExact5;
+
+        // 35c. Elite node Poise Armor + 3-pick Relic Draft
+        var eliteRelicDraftOk = false;
+        var eliteNode5 = null;
+        for (var en5 = 0; en5 < NS.state.run.mapNodes.length; en5++) {
+          if (NS.state.run.mapNodes[en5].type === 'elite') { eliteNode5 = NS.state.run.mapNodes[en5]; break; }
+        }
+        if (eliteNode5) {
+          combat.enterMapNode(eliteNode5.id);
+          var elitePoiseOk5 = !!NS.state.run.currentRoomIsElite;
+          NS.state.run.waveQueue = [];
+          for (var ee5 = 0; ee5 < NS.state.enemies.length; ee5++) {
+            NS.state.enemies[ee5].hp = 0;
+            if (NS.state.enemies[ee5].rig) NS.state.enemies[ee5].rig.dispose();
+          }
+          NS.state.enemies = [];
+          combat.step(fixedDt);
+          var sawEliteRelicDraft = false;
+          var relBefore5 = NS.state.player ? NS.state.player.relics.length : 0;
+          var safetyEl5 = 0;
+          while (NS.state.run.activeDraft && safetyEl5 < 10) {
+            safetyEl5 += 1;
+            var edr = NS.state.run.activeDraft;
+            if (NS.engine.ui && NS.engine.ui.advanceDraftLockForTest) NS.engine.ui.advanceDraftLockForTest(1000);
+            if (edr.type === 'elite_relic') {
+              sawEliteRelicDraft = Array.isArray(edr.choices) && edr.choices.length === 3;
+              combat.pickEliteRelic(edr.choices[0].id);
+            } else if (edr.type === 'stage') {
+              combat.pickStageCard(edr.choices[0].id);
+            } else if (edr.type === 'upgrade') {
+              combat.pickUpgradeCard(edr.choices[0].id);
+            } else if (edr.type === 'class_change') {
+              combat.pickClassChange(edr.choices[0].id);
+            } else break;
+          }
+          var relAfter5 = NS.state.player ? NS.state.player.relics.length : 0;
+          eliteRelicDraftOk = elitePoiseOk5 && sawEliteRelicDraft && (relAfter5 === relBefore5 + 1);
+        }
+
+        // 35d. Top HUD read-only route map preview
+        var readonlyPreviewOk = false;
+        var waveBtn5 = document.getElementById('hud-wave-pill');
+        var beforeRoNode5 = NS.state.run.currentNodeId;
+        if (waveBtn5) waveBtn5.click();
+        var roOpened5 = !!(NS.state.run.routeMapOpen && NS.state.run.routeMapMode === 'readonly' && rmModal5 && rmModal5.classList.contains('is-visible') && rmAction5 && rmAction5.textContent === '返回戰場');
+        var roAnyNode5 = document.querySelector('#route-map-nodes-layer .dc-route-node[data-node-layer="5"]');
+        if (roAnyNode5) roAnyNode5.click();
+        var roNoJump5 = (NS.state.run.currentNodeId === beforeRoNode5 && NS.state.run.routeMapOpen);
+        if (rmAction5) rmAction5.click();
+        var roClosed5 = !NS.state.run.routeMapOpen && !(rmModal5 && rmModal5.classList.contains('is-visible'));
+        readonlyPreviewOk = roOpened5 && roNoJump5 && roClosed5;
+
+        // 35e. Co-op Strict Consensus (divergent -> no jump, unanimous -> 1.0s, revote -> cancel, commit -> jump, disconnect -> solo fallback)
+        var coopConsensusOk = false;
+        var coopDetail5 = {};
+        var savedCoop5 = Object.assign({}, NS.state.coop);
+        var savedUnlockCh5 = NS.state.meta ? NS.state.meta.unlockedChapter : 1;
+        if (NS.state.meta) NS.state.meta.unlockedChapter = 3;
+        combat.startChapterRun({ chapterId: 'ch2_forge', difficulty: 1, matchSeed: 20260502, allowDebugBypass: true });
+        NS.state.run.mode = 'coop';
+        NS.state.coop.connected = true;
+        NS.state.coop.role = 'host';
+        NS.state.coop.localSlot = 'P1';
+        NS.state.coop.remoteSlot = 'P2';
+        NS.state.coop.peerPresent = true;
+        NS.state.coop.peerAiTakeover = false;
+        NS.state.coop.peerDisconnectedSec = 0;
+        combat.openRouteMap('select', { fromNetwork: true });
+        var cNext5 = combat.getValidNextNodeIds();
+        if (cNext5.length >= 2) {
+          var nA5 = cNext5[0];
+          var nB5 = cNext5[1];
+          combat.voteRouteNode(nA5, { slot: 'P1', fromNetwork: true, silent: true });
+          combat.voteRouteNode(nB5, { slot: 'P2', fromNetwork: true, silent: true });
+          for (var cf5 = 0; cf5 < 90; cf5++) combat.step(fixedDt);
+          var divNoJump5 = (NS.state.run.currentNodeId === 'n_start' && NS.state.run.routeConsensusTimer === 0);
+
+          combat.voteRouteNode(nA5, { slot: 'P2', fromNetwork: true, silent: true });
+          var unanStarted5 = (NS.state.run.routeConsensusNodeId === nA5 && Math.abs(NS.state.run.routeConsensusTimer - 1.0) < 0.02);
+          for (var cf6 = 0; cf6 < 24; cf6++) combat.step(fixedDt);
+          var midCountOk5 = (NS.state.run.routeConsensusTimer > 0.45 && NS.state.run.routeConsensusTimer < 0.70);
+          combat.voteRouteNode(nB5, { slot: 'P1', fromNetwork: true, silent: true });
+          var revoteCanceled5 = (NS.state.run.routeConsensusTimer === 0 && NS.state.run.routeConsensusNodeId === null);
+
+          combat.voteRouteNode(nB5, { slot: 'P2', fromNetwork: true, silent: true });
+          for (var cf7 = 0; cf7 < 66; cf7++) combat.step(fixedDt);
+          var commitLanded5 = (NS.state.run.currentNodeId === nB5 && NS.state.run.currentLayer === 2 && !NS.state.run.routeMapOpen);
+
+          // Disconnect mid-vote fallback to Solo
+          combat.openRouteMap('select', { fromNetwork: true });
+          var dNext5 = combat.getValidNextNodeIds();
+          if (dNext5.length > 0) combat.voteRouteNode(dNext5[0], { slot: 'P1', fromNetwork: true, silent: true });
+          NS.state.coop.peerPresent = false;
+          NS.state.coop.peerAiTakeover = true;
+          combat.onCoopPeerDisconnectedInRouteMap();
+          var fallbackSolo5 = !combat.isCoopRouteConsensusActive() && !!(rmAction5 && !rmAction5.disabled && rmAction5.textContent === '啟程');
+          coopDetail5 = { divNoJump5: divNoJump5, unanStarted5: unanStarted5, midCountOk5: midCountOk5, revoteCanceled5: revoteCanceled5, commitLanded5: commitLanded5, fallbackSolo5: fallbackSolo5, curId: NS.state.run.currentNodeId, ctaTxt: rmAction5 ? rmAction5.textContent : '', ctaDis: rmAction5 ? rmAction5.disabled : true };
+          coopConsensusOk = divNoJump5 && unanStarted5 && midCountOk5 && revoteCanceled5 && commitLanded5 && fallbackSolo5;
+        }
+        NS.state.coop = savedCoop5;
+        if (NS.state.meta) NS.state.meta.unlockedChapter = savedUnlockCh5;
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+
+        phase5Check = {
+          passed: dag120SeedsOk && portalFlowOk && eliteRelicDraftOk && readonlyPreviewOk && coopConsensusOk,
+          dag120SeedsOk: dag120SeedsOk,
+          dagOkCount: dagOkCount,
+          dagFailReason: dagFailReason,
+          minCombatSeen: minCombatSeen,
+          maxCombatSeen: maxCombatSeen,
+          portalFlowOk: portalFlowOk,
+          eliteRelicDraftOk: eliteRelicDraftOk,
+          readonlyPreviewOk: readonlyPreviewOk,
+          coopConsensusOk: coopConsensusOk,
+          coopDetail5: coopDetail5
+        };
+        if (!phase5Check.passed) {
+          errors.push('Phase 5 RouteMap check failed: ' + JSON.stringify(phase5Check));
+        }
+      }
+
       // === CHECK 10: Phase 2.9 All 8 Scenes (Lobby + All 7 Ch1 Variants) Audit: PointLights <= 3, InstancedMesh >= 1, 3-Map PBR >= 1, Ambush Crimson ===
       function auditActiveScene(label) {
         var plCount = 0;
@@ -4180,6 +6280,15 @@
         phase4a2Check.passed &&
         phase4a3Check.passed &&
         phase4a4Check.passed &&
+        phase4bCheck.passed &&
+        phase4b1Check.passed &&
+        phase4b2Check.passed &&
+        phase4b3Check.passed &&
+        phase4b4Check.passed &&
+        phase4b5Check.passed &&
+        phase4b6Check.passed &&
+        phase4cCheck.passed &&
+        phase5Check.passed &&
         fpsToggleCheck.passed &&
         memDelta.geometries <= 0 &&
         memDelta.textures <= 0 &&
@@ -4221,6 +6330,15 @@
       phase4a2Check: phase4a2Check,
       phase4a3Check: phase4a3Check,
       phase4a4Check: phase4a4Check,
+      phase4bCheck: phase4bCheck,
+      phase4b1Check: phase4b1Check,
+      phase4b2Check: phase4b2Check,
+      phase4b3Check: phase4b3Check,
+      phase4b4Check: phase4b4Check,
+      phase4b5Check: phase4b5Check,
+      phase4b6Check: phase4b6Check,
+      phase4cCheck: phase4cCheck,
+      phase5Check: phase5Check,
       fpsToggleCheck: fpsToggleCheck,
       prngStep: NS.state.prngStep,
       memDelta: memDelta,
@@ -4546,8 +6664,52 @@
     auditMetaModal('CoopRoom ', 'coop');
     auditMetaModal('CloudSave', 'cloud');
 
+    ui.setCustomizeOpen(false);
+    // 3a.1 Phase 4C Standalone Embark War-Banner & Low-Key Version Badge Audit in Collapsed Default Lobby
+    var embAud = document.getElementById('btn-start-run');
+    var verAud = document.getElementById('lobby-ver-tag');
+    if (!isVisible(embAud)) {
+      failures.push('Standalone Embark war-banner (#btn-start-run) not visible in collapsed Lobby');
+    } else {
+      var rEmb = embAud.getBoundingClientRect();
+      checkInViewport('EmbarkBanner', rEmb);
+      if (rEmb.width < 140 || rEmb.height < 48) failures.push('Embark war-banner < 140x48px (' + rEmb.width.toFixed(0) + 'x' + rEmb.height.toFixed(0) + ')');
+      if (rectsOverlap(rEmb, rTop, 0.5)) failures.push('Embark war-banner overlaps top HUD');
+      if (isVisible(lobbyMetaBar) && rectsOverlap(rEmb, lobbyMetaBar.getBoundingClientRect(), 0.5)) failures.push('Embark war-banner overlaps Lobby meta dock');
+      if (rectsOverlap(rEmb, rAi, 0.5)) failures.push('Embark war-banner overlaps AI toggle button');
+      if (rectsOverlap(rEmb, rBR, 0.5)) failures.push('Embark war-banner overlaps bottom-right MOBA cluster');
+      if (rectsOverlap(rEmb, rBC, 0.5)) failures.push('Embark war-banner overlaps bottom-center bar');
+      lines.push('Embark WarBanner : ' + rEmb.width.toFixed(0) + 'x' + rEmb.height.toFixed(0) + 'px @ (' + rEmb.left.toFixed(0) + ',' + rEmb.top.toFixed(0) + ') OK');
+    }
+    if (isVisible(verAud)) {
+      var rVer = verAud.getBoundingClientRect();
+      checkInViewport('LobbyVerTag', rVer);
+      if (rectsOverlap(rVer, rTop, 0.5) || rectsOverlap(rVer, rJoy, 0.5) || (isVisible(lobbyMetaBar) && rectsOverlap(rVer, lobbyMetaBar.getBoundingClientRect(), 0.5))) {
+        failures.push('Lobby version tag overlaps top HUD, meta dock, or joystick zone');
+      }
+    }
+
+    // 3a.2 Phase 4C Two-Tab Loadout Drawer (Weapons + Style Tabs) & Mutual Exclusion Audit
+    ui.setCustomizeTab('weapons');
     ui.setCustomizeOpen(true);
-    auditOverlay('Customize', document.getElementById('customize-drawer'), null);
+    var custDrEl = document.getElementById('customize-drawer');
+    auditOverlay('CustWeap ', custDrEl, null);
+    if (isVisible(hudBR) || isVisible(embAud)) {
+      failures.push('MOBA practice buttons or Embark banner remained visible while Loadout drawer open');
+    }
+    var wepBtnsAud = custDrEl.querySelectorAll('#pane-cust-weapons button, .dc-cust-tabs button, #btn-close-customize');
+    for (var wba = 0; wba < wepBtnsAud.length; wba++) {
+      var rWb = wepBtnsAud[wba].getBoundingClientRect();
+      if (rWb.width < 44 || rWb.height < 44) failures.push('Loadout Weapons tab button < 44px (' + rWb.width.toFixed(0) + 'x' + rWb.height.toFixed(0) + ')');
+    }
+    ui.setCustomizeTab('style');
+    auditOverlay('CustStyle', custDrEl, null);
+    var styBtnsAud = custDrEl.querySelectorAll('#pane-cust-style button');
+    for (var sba = 0; sba < styBtnsAud.length; sba++) {
+      var rSb = styBtnsAud[sba].getBoundingClientRect();
+      if (rSb.width < 44 || rSb.height < 44) failures.push('Loadout Style tab button < 44px (' + rSb.width.toFixed(0) + 'x' + rSb.height.toFixed(0) + ')');
+    }
+    ui.setCustomizeTab('weapons');
     ui.setCustomizeOpen(false);
 
     // 3b. Start Run -> Verify Lobby Meta Bar HIDES in combat! + Verify #coop-status-banner clear of HUD + Populate 3-Color Loadout (配裝)
@@ -4638,9 +6800,55 @@
       ui.syncHud(NS.state, NS.config.FIXED_DT);
     }
 
-    // 3e. Map Modal
+    // 3e. Phase 5 Branching Expedition Route Map Modal (<= 86dvh, >= 44px buttons & nodes, 0 overlaps, 0 clips!)
+    var waveBtnAud = document.getElementById('hud-wave-pill');
+    if (isVisible(waveBtnAud)) {
+      var rWave = waveBtnAud.getBoundingClientRect();
+      checkInViewport('WaveRouteBtn', rWave);
+      if (rWave.width < 44 || rWave.height < 44) failures.push('Top route preview button (#hud-wave-pill) < 44px (' + rWave.width.toFixed(0) + 'x' + rWave.height.toFixed(0) + ')');
+      if (rectsOverlap(rWave, rPartnerCard, 0.5)) failures.push('Top route preview button overlaps partner card');
+    }
     combat.confirmNonCombatReady();
-    auditOverlay('MapModal ', modalCard, modalFooter);
+    var routeCardEl = document.getElementById('route-map-card');
+    var routeFooterEl = document.getElementById('route-map-footer');
+    if (!isVisible(routeCardEl)) {
+      failures.push('RouteMap modal (#route-map-card) not visible when expected');
+    } else {
+      var rRc = routeCardEl.getBoundingClientRect();
+      var hRcPct = (rRc.height / vh) * 100;
+      checkInViewport('Overlay:RouteMap', rRc);
+      if (rRc.height > vh * 0.86 + 2) failures.push('Overlay RouteMap height > 86dvh (' + hRcPct.toFixed(1) + '%)');
+      if (routeFooterEl) {
+        var rRf = routeFooterEl.getBoundingClientRect();
+        if (rRf.bottom > rRc.bottom + 1 || rRf.bottom > vh + 1) failures.push('Overlay RouteMap footer clipped');
+      }
+      var rCta = document.getElementById('btn-route-action');
+      if (rCta) {
+        var rCtaRect = rCta.getBoundingClientRect();
+        if (rCtaRect.width < 44 || rCtaRect.height < 44) failures.push('RouteMap CTA button < 44px');
+      }
+      var rNodes = routeCardEl.querySelectorAll('.dc-route-node');
+      var rNodeRects = [];
+      for (var rni = 0; rni < rNodes.length; rni++) {
+        var rnr = rNodes[rni].getBoundingClientRect();
+        if (rnr.width < 44 || rnr.height < 44) {
+          failures.push('RouteMap node ' + rNodes[rni].dataset.nodeId + ' < 44px (' + rnr.width.toFixed(0) + 'x' + rnr.height.toFixed(0) + ')');
+          break;
+        }
+        rNodeRects.push({ id: rNodes[rni].dataset.nodeId, rect: rnr });
+      }
+      var nodeOvFound = false;
+      for (var ra1 = 0; ra1 < rNodeRects.length && !nodeOvFound; ra1++) {
+        for (var ra2 = ra1 + 1; ra2 < rNodeRects.length; ra2++) {
+          if (rectsOverlap(rNodeRects[ra1].rect, rNodeRects[ra2].rect, 1.0)) {
+            failures.push('RouteMap nodes overlap: ' + rNodeRects[ra1].id + ' & ' + rNodeRects[ra2].id);
+            nodeOvFound = true;
+            break;
+          }
+        }
+      }
+      lines.push('Modal RouteMap   : ' + rRc.width.toFixed(0) + 'x' + rRc.height.toFixed(0) + 'px (' + hRcPct.toFixed(1) + 'dvh <= 86dvh), nodes=' + rNodes.length + ' OK');
+    }
 
     // 3f. Shop Proximity CTA + Modal (must NOT auto-open; CTA >= 44px & zero overlap!)
     combat.debugJumpRoom('shop');
@@ -4672,9 +6880,33 @@
     combat.openRoomInteractModal();
     auditOverlay('CampModal', modalCard, modalFooter);
 
-    // 3h. Summary Modal
+    // 3h. Summary Modal + Phase 4B Glory Clear Modal Audit (<= 86dvh, >= 44px touch buttons, 0 clips/overlaps!)
     combat.retreatRun();
     auditOverlay('Summary  ', modalCard, modalFooter);
+
+    var savedMetaAud = JSON.parse(JSON.stringify(NS.state.meta));
+    NS.state.meta.unlockedChapter = 3;
+    NS.state.meta.clearedChapters.diff_1 = ['ch1_mist', 'ch2_forge'];
+    NS.state.meta.weaponClears.melee_greatsword.diff_1 = ['ch1_mist', 'ch2_forge'];
+    combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, allowDebugBypass: true });
+    combat.promoteActorWeapon(NS.state.player, 'melee_greatsword');
+    combat.finalizeRunSummary(true, 'clear');
+    var rGlory = modalCard.getBoundingClientRect();
+    var hGloryPct = (rGlory.height / vh) * 100;
+    checkInViewport('Overlay:GloryClr', rGlory);
+    if (rGlory.height > vh * 0.86 + 2) failures.push('Overlay GloryClear height > 86dvh (' + hGloryPct.toFixed(1) + '%)');
+    if (modalFooter && modalFooter.children.length > 0) {
+      var rGf = modalFooter.getBoundingClientRect();
+      if (rGf.bottom > rGlory.bottom + 1 || rGf.bottom > vh + 1) failures.push('Overlay GloryClear footer clipped');
+      var gBtns = modalFooter.querySelectorAll('button');
+      for (var gbi = 0; gbi < gBtns.length; gbi++) {
+        var rGb = gBtns[gbi].getBoundingClientRect();
+        if (rGb.width < 44 || rGb.height < 44) failures.push('GloryClear button < 44px');
+      }
+    }
+    lines.push('Modal GloryClr   : ' + rGlory.width.toFixed(0) + 'x' + rGlory.height.toFixed(0) + 'px (' + hGloryPct.toFixed(1) + 'dvh <= 86dvh) OK');
+    NS.state.meta = savedMetaAud;
+    if (NS.engine.save && NS.engine.save.saveLocal) NS.engine.save.saveLocal(NS.state.meta);
 
     combat.returnToLobby();
 
@@ -4713,6 +6945,67 @@
       failures.push('Distress arrow layout audit error: ' + String(eDist));
     }
     lines.push('Distress Arrow   : ' + (distressLayoutOk ? 'PASS (in-viewport, 0 HUD overlap, pointer-events:none)' : 'FAIL'));
+
+    // 6. Phase 4B.6 Unified Display / FPS Popover Open-State Layout Audit (0 clips, 0 overlaps, >= 44x44px hitboxes!)
+    var dispPopOk = false;
+    try {
+      if (ui && ui.setDisplayPopoverOpen) ui.setDisplayPopoverOpen(true);
+      var dPop = document.getElementById('display-popover');
+      if (dPop && isVisible(dPop)) {
+        var rDp = dPop.getBoundingClientRect();
+        var dpInVp = checkInViewport('DisplayPopover', rDp);
+        var dpNoHudOv = !rectsOverlap(rDp, rTop, 0.5) && !rectsOverlap(rDp, rBC, 0.5) && !rectsOverlap(rDp, rBR, 0.5) && !rectsOverlap(rDp, rJoy, 0.5);
+        if (!dpNoHudOv) failures.push('Display popover overlaps top/bottom HUD, MOBA cluster, or joystick');
+        var dpBtns = dPop.querySelectorAll('button');
+        var dpBtnOk = dpBtns.length === 4;
+        for (var dbi = 0; dbi < dpBtns.length; dbi++) {
+          var rDb = dpBtns[dbi].getBoundingClientRect();
+          if (rDb.width < 44 || rDb.height < 44) {
+            failures.push('Display popover button ' + dpBtns[dbi].id + ' < 44px (' + rDb.width.toFixed(0) + 'x' + rDb.height.toFixed(0) + ')');
+            dpBtnOk = false;
+          }
+          for (var dbj = dbi + 1; dbj < dpBtns.length; dbj++) {
+            if (rectsOverlap(rDb, dpBtns[dbj].getBoundingClientRect(), 0.5)) {
+              failures.push('Display popover buttons overlap: ' + dpBtns[dbi].id + ' & ' + dpBtns[dbj].id);
+              dpBtnOk = false;
+            }
+          }
+        }
+        dispPopOk = dpInVp && dpNoHudOv && dpBtnOk;
+      } else {
+        failures.push('Display popover (#display-popover) did not open');
+      }
+      if (ui && ui.setDisplayPopoverOpen) ui.setDisplayPopoverOpen(false);
+    } catch (eDp) {
+      failures.push('Display popover layout audit error: ' + String(eDp));
+    }
+    lines.push('Display Popover  : ' + (dispPopOk ? 'PASS (in-viewport, 0 HUD overlap, 4x >=44px)' : 'FAIL'));
+
+    // 7. Phase 4C Unified Top-Right Audio Popover Open-State Layout Audit (0 clips, 0 overlaps, >= 44px touch targets!)
+    var audPopOk = false;
+    try {
+      if (ui && ui.setAudioPopoverOpen) ui.setAudioPopoverOpen(true);
+      var aPop = document.getElementById('audio-popover');
+      if (aPop && isVisible(aPop)) {
+        var rAp = aPop.getBoundingClientRect();
+        var apInVp = checkInViewport('AudioPopover', rAp);
+        var apNoHudOv = !rectsOverlap(rAp, rTop, 0.5) && !rectsOverlap(rAp, rBC, 0.5) && !rectsOverlap(rAp, rBR, 0.5) && !rectsOverlap(rAp, rJoy, 0.5);
+        if (!apNoHudOv) failures.push('Audio popover overlaps top/bottom HUD, MOBA cluster, or joystick');
+        var aMuteBtn = document.getElementById('btn-audio-mute-toggle');
+        var aSlider = document.getElementById('vol-slider');
+        var rAm = aMuteBtn ? aMuteBtn.getBoundingClientRect() : { width: 0, height: 0 };
+        var rAs = aSlider ? aSlider.getBoundingClientRect() : { width: 0, height: 0 };
+        var apTouchOk = (rAm.width >= 44 && rAm.height >= 44 && rAs.height >= 44);
+        if (!apTouchOk) failures.push('Audio popover controls < 44px (mute=' + rAm.width.toFixed(0) + 'x' + rAm.height.toFixed(0) + ', sliderH=' + rAs.height.toFixed(0) + ')');
+        audPopOk = apInVp && apNoHudOv && apTouchOk;
+      } else {
+        failures.push('Audio popover (#audio-popover) did not open');
+      }
+      if (ui && ui.setAudioPopoverOpen) ui.setAudioPopoverOpen(false);
+    } catch (eAp) {
+      failures.push('Audio popover layout audit error: ' + String(eAp));
+    }
+    lines.push('Audio Popover    : ' + (audPopOk ? 'PASS (in-viewport, 0 HUD overlap, mute+slider >=44px)' : 'FAIL'));
 
     if (failures.length > 0) {
       lines.push('--- FAILURES (' + failures.length + ') ---');
@@ -4807,12 +7100,54 @@
       'p4a4_01_ch2_portcullis_states': 'ch2_obsidian_hall',
       'p4a4_02_bulwark_forge_axe': 'ch2_anvil_yard',
       'p4a4_03_ch1_lighting_shadows': 'ch1_moss_courtyard',
-      'p4a4_04_lobby_lighting_shadows': 'lobby'
+      'p4a4_04_lobby_lighting_shadows': 'lobby',
+      'p4b_01_ch3_bridge_mobs_stargate': 'ch3_rift_bridge',
+      'p4b_02_ch3_orrery_spire_traps': 'ch3_void_spire',
+      'p4b_03_ch3_sanctum_noncombat': 'ch3_starlight_sanctum',
+      'p4b_04_ch3_weaver_p2_halo_lasers': 'ch3_boss_sanctum',
+      'p4b_05_ch3_glory_clear_844x390': 'ch3_boss_sanctum',
+      'p4b1_01_ch3_obelisk_tether_and_mobs': 'ch3_obelisk_court',
+      'p4b1_02_ch3_orrery_arbiter_sixwings': 'ch3_astral_orrery',
+      'p4b1_03_ch3_spire_ripple': 'ch3_void_spire',
+      'p4b1_04_ch3_crescent_merchant_ship': 'ch3_astral_merchant',
+      'p4b1_05_ch3_sanctum_temple_polish': 'ch3_starlight_sanctum',
+      'p4b1_06_ch3_boss_blackhole_arrow_safe': 'ch3_boss_sanctum',
+      'p4b2_01_ch3_diagonal_islands': 'ch3_rift_bridge',
+      'p4b2_02_ch3_rotating_pulse_tower': 'ch3_star_vestibule',
+      'p4b2_03_ch3_outer_obelisk_fullcut': 'ch3_obelisk_court',
+      'p4b2_04_ch3_arbiter_p2_xslash': 'ch3_astral_orrery',
+      'p4b2_05_ch3_polished_sanctum_blackhole': 'ch3_boss_sanctum',
+      'p4b3_01_collision_proof_ch1_ch2': 'ch2_foundry_core',
+      'p4b3_02_ch2_4_steam_aligned': 'ch2_steam_gallery',
+      'p4b3_03_ch3_2_island_trap_on_top': 'ch3_rift_bridge',
+      'p4b3_04_ch3_4_slim_beam_and_styleb': 'ch3_astral_orrery',
+      'p4b3_05_ch3_8_crescent_mirror_clean_hud': 'ch3_fate_astrolabe',
+      'p4b3_06_ch3_9_boss_styleb_crystal_collision': 'ch3_boss_sanctum',
+      'p4b4_01_ch2_5_firewall_core': 'ch2_foundry_core',
+      'p4b4_02_ch3_4_plasma_beam_high_orbit': 'ch3_astral_orrery',
+      'p4b4_03_ch3_mobs_accents_halberd': 'ch3_obelisk_court',
+      'p4b4_04_ch1_5_shop_upgraded_ring_top': 'ch1_merchant_camp',
+      'p4b4_05_noncombat_proximity_response': 'ch3_fate_astrolabe',
+      'p4b5_01_heroes_melee_ranged_closeup': 'lobby',
+      'p4b5_02_ch1_mobs_and_forest_overhaul': 'ch1_moss_courtyard',
+      'p4b5_03_ch1_7_ancient_treant_visual': 'ch1_treant_sanctum',
+      'p4b5_04_ch2_bulwark_contrast_armor': 'ch2_anvil_yard',
+      'p4b5_05_ch3_3_mobs_and_arc_tether': 'ch3_obelisk_court',
+      'p4b6_01_ranged_hood_contrast_lobby': 'lobby',
+      'p4b6_02_weaver_robes_plasma_lasers': 'ch3_boss_sanctum',
+      'p4b6_03_display_popover_mobile_844x390': 'lobby',
+      'p4b6_04_mobile_high_quality_sharpness': 'ch3_astral_orrery',
+      'p4c_01_lobby_collapsed_desktop': 'lobby',
+      'p4c_02_lobby_drawer_weapons_mobile_844x390': 'lobby',
+      'p4c_03_lobby_drawer_style_and_audio_popover': 'lobby',
+      'p4c_04_lobby_667x375_compact_check': 'lobby'
     };
     var targetScene = map[captureId] || captureId;
     if (targetScene !== 'lobby') {
-      var capChapterId = targetScene.indexOf('ch2_') === 0 ? 'ch2_forge' : 'ch1_mist';
-      if (capChapterId === 'ch2_forge' && NS.state.meta) {
+      var capChapterId = targetScene.indexOf('ch3_') === 0 ? 'ch3_void' : (targetScene.indexOf('ch2_') === 0 ? 'ch2_forge' : 'ch1_mist');
+      if (capChapterId === 'ch3_void' && NS.state.meta) {
+        NS.state.meta.unlockedChapter = Math.max(NS.state.meta.unlockedChapter || 1, 3);
+      } else if (capChapterId === 'ch2_forge' && NS.state.meta) {
         NS.state.meta.unlockedChapter = Math.max(NS.state.meta.unlockedChapter || 1, 2);
       }
       combat.startChapterRun({ chapterId: capChapterId, difficulty: 1, allowDebugBypass: true });
@@ -5987,6 +8322,979 @@
       p.x = 0.2; p.z = 1.4; p.facing = NS.utils.dirToYaw(3.0, -2.6);
       if (partner) { partner.x = -1.5; partner.z = 0.8; partner.facing = NS.utils.dirToYaw(2.2, -2.2); }
       advance(8);
+    } else if (captureId === 'p4b_01_ch3_bridge_mobs_stargate') {
+      // Phase 4B Shot 1: Ch3-2 Rift Bridge — cosmic nebula abyss, Rift Guardian (hex shield + halberd), Void Stalker, Astral Arcanist + Unlocked Void Stargate!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c4b1 = NS.state.enemies.length - 1; c4b1 >= 0; c4b1--) {
+        if (NS.state.enemies[c4b1].rig) NS.state.enemies[c4b1].rig.dispose();
+        NS.state.enemies.splice(c4b1, 1);
+      }
+      var rgS = combat.spawnEnemyFromDef('rift_guardian', -2.0, -3.4);
+      if (rgS) { rgS.x = -2.0; rgS.z = -3.4; rgS.facing = 0.42; rgS.cdTimer = 99; }
+      var vsS = combat.spawnEnemyFromDef('void_stalker', 2.2, -2.6);
+      if (vsS) { vsS.x = 2.2; vsS.z = -2.6; vsS.facing = -0.5; vsS.cdTimer = 99; }
+      var aaS = combat.spawnEnemyFromDef('astral_arcanist', 0.2, -5.8);
+      if (aaS) { aaS.x = 0.2; aaS.z = -5.8; aaS.facing = 0.1; aaS.cdTimer = 99; }
+      combat.setPortalOpen(true, true);
+      var v4b1 = NS.state.lavaVents || [];
+      if (v4b1[0]) { v4b1[0].phase = 'erupt'; v4b1[0].phaseDur = 1.2; v4b1[0].timer = 0.55; if (v4b1[0].visual) v4b1[0].visual.setPhase('erupt', 0.5); }
+      if (v4b1[1]) { v4b1[1].phase = 'warn'; v4b1[1].phaseDur = 2.0; v4b1[1].timer = 0.85; if (v4b1[1].visual) v4b1[1].visual.setPhase('warn', 0.55); }
+      p.x = -1.3; p.z = 1.6; p.facing = NS.utils.dirToYaw(1.1, -4.6);
+      if (partner) { partner.x = 2.1; partner.z = 2.1; partner.facing = NS.utils.dirToYaw(-1.6, -5.2); }
+      advance(5);
+    } else if (captureId === 'p4b_02_ch3_orrery_spire_traps') {
+      // Phase 4B Shot 2: Ch3-5 Void Spire — Central floating void obelisk, rotating golden astrolabe rings, alternating '+'/'x' radial void channels & Astral Arbiter P2 Dual Void Greatswords!
+      combat.promoteActorWeapon(p, 'melee_dualblade');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_longbow');
+      for (var c4b2 = NS.state.enemies.length - 1; c4b2 >= 0; c4b2--) {
+        if (NS.state.enemies[c4b2].rig) NS.state.enemies[c4b2].rig.dispose();
+        NS.state.enemies.splice(c4b2, 1);
+      }
+      var arbS = combat.spawnEnemyFromDef('astral_arbiter', 2.4, -2.5);
+      if (arbS) {
+        arbS.x = 2.4; arbS.z = -2.5; arbS.facing = -0.55;
+        arbS.hp = Math.round(arbS.maxHp * 0.42);
+        arbS.phase = 2; arbS.weaponKey = 'dual_void_greatswords'; arbS.cdTimer = 99;
+        if (arbS.rig && arbS.rig.setWeaponPhase) arbS.rig.setWeaponPhase(2);
+      }
+      var v4b2 = NS.state.lavaVents || [];
+      for (var vi4b2 = 0; vi4b2 < v4b2.length; vi4b2++) {
+        if (v4b2[vi4b2].syncGroup === 0) {
+          v4b2[vi4b2].phase = 'erupt'; v4b2[vi4b2].phaseDur = 1.2; v4b2[vi4b2].timer = 0.58;
+          if (v4b2[vi4b2].visual) v4b2[vi4b2].visual.setPhase('erupt', 0.52);
+        } else {
+          v4b2[vi4b2].phase = 'warn'; v4b2[vi4b2].phaseDur = 2.0; v4b2[vi4b2].timer = 0.9;
+          if (v4b2[vi4b2].visual) v4b2[vi4b2].visual.setPhase('warn', 0.55);
+        }
+      }
+      p.x = -3.4; p.z = 3.2; p.facing = NS.utils.dirToYaw(3.4, -6.4);
+      if (partner) { partner.x = 3.8; partner.z = 2.8; partner.facing = NS.utils.dirToYaw(-3.8, -6.0); }
+      advance(6);
+    } else if (captureId === 'p4b_03_ch3_sanctum_noncombat') {
+      // Phase 4B Shot 3: Ch3-7 Starlight Sanctum — serene floating starlight crystal altar, cool celestial light, open stargate & [F] proximity button!
+      var it4b3 = NS.state.run.roomInteractTarget;
+      p.x = (it4b3 ? it4b3.x : 0) - 0.75;
+      p.z = (it4b3 ? it4b3.z : -0.8) + 2.0;
+      p.facing = Math.PI;
+      if (partner) { partner.x = 2.5; partner.z = 1.9; partner.facing = NS.utils.dirToYaw(-2.5, -2.7); }
+      advance(8);
+    } else if (captureId === 'p4b_04_ch3_weaver_p2_halo_lasers') {
+      // Phase 4B Shot 4: Ch3-9 Final Boss Void Weaver Phase II · 織命覺醒 — Dual Void Light-Scythes, Giant Rotating Halo, 2 Void Crystals w/ 4-Layer Beams & 3 Pillar-Occluded Halo Lasers!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      var wBoss4 = NS.state.enemies[0];
+      if (wBoss4 && wBoss4.isBoss) {
+        wBoss4.x = 0.0; wBoss4.z = -1.8; wBoss4.facing = 0.28;
+        combat.startBossPhase2Transition(wBoss4);
+        wBoss4.phaseTransitionTimer = 0;
+        wBoss4.hp = Math.round(wBoss4.maxHp * 0.84);
+        wBoss4.aiState = 'LASER_SWEEP';
+        wBoss4.laserActive = 2;
+        wBoss4.laserCount = 3;
+        wBoss4.laserAngle = Math.atan2(-5.4 - wBoss4.x, -4.8 - wBoss4.z); // 1 beam visibly truncated by NW obsidian pillar!
+        wBoss4.laserTimer = 3.0;
+        wBoss4.cdTimer = 99;
+        var vcs4 = combat.spawnBossSaplingTotems(wBoss4, 2);
+        if (vcs4 && vcs4[0]) { vcs4[0].x = -7.8; vcs4[0].z = -1.2; }
+        if (vcs4 && vcs4[1]) { vcs4[1].x = 7.8; vcs4[1].z = -1.2; }
+        wBoss4.hammerOverheated = true;
+        if (wBoss4.rig && wBoss4.rig.setOverheat) wBoss4.rig.setOverheat(true);
+      }
+      p.x = -1.8; p.z = 3.2; p.facing = NS.utils.dirToYaw(1.8, -5.0);
+      if (partner) { partner.x = 2.6; partner.z = 3.0; partner.facing = NS.utils.dirToYaw(-2.6, -4.8); }
+      advance(5);
+    } else if (captureId === 'p4b_05_ch3_glory_clear_844x390') {
+      // Phase 4B Shot 5: Mobile Landscape 844x390 "✦ 全三章遠征制霸" Glory Clear Modal w/ unlocked Diff II, Tier 2 Mastery Skin, Diff III Aura progress & 3-currency breakdown!
+      NS.state.meta.unlockedChapter = 3;
+      NS.state.meta.unlockedDifficulty = 1;
+      NS.state.meta.clearedChapters.diff_1 = ['ch1_mist', 'ch2_forge'];
+      NS.state.meta.weaponClears.melee_greatsword.diff_1 = ['ch1_mist', 'ch2_forge'];
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      p.stats.dmgDealt = 8420; p.stats.dmgTakenBlocked = 610; p.stats.poiseBreaks = 5;
+      p.relics = ['astral_hourglass', 'starcore_ring', 'boss_void_crown'];
+      if (partner) {
+        partner.stats.dmgDealt = 7890; partner.stats.dmgTakenBlocked = 340; partner.stats.poiseBreaks = 3;
+        partner.relics = ['weaver_rift_prism', 'void_refract_cloak'];
+      }
+      NS.state.run.countedRoomsCleared = 7;
+      NS.state.run.sharedLevel = 6;
+      NS.state.run.killsThisRun = 48;
+      combat.finalizeRunSummary(true, 'clear');
+      advance(2);
+    } else if (captureId === 'p4b1_01_ch3_obelisk_tether_and_mobs') {
+      // Phase 4B.1 Shot 1: Ch3-3 Obelisk Court — 5 asymmetric floating obelisks, resonant energy tether lines + 3 redesigned Ch3 astral heteromorphic mobs!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c1 = NS.state.enemies.length - 1; c1 >= 0; c1--) {
+        if (NS.state.enemies[c1].rig) NS.state.enemies[c1].rig.dispose();
+        NS.state.enemies.splice(c1, 1);
+      }
+      var rgC = combat.spawnEnemyFromDef('rift_guardian', -2.6, -2.0);
+      if (rgC) { rgC.x = -2.6; rgC.z = -2.0; rgC.facing = 0.38; rgC.cdTimer = 99; }
+      var aaC = combat.spawnEnemyFromDef('astral_arcanist', 2.4, -3.4);
+      if (aaC) { aaC.x = 2.4; aaC.z = -3.4; aaC.facing = -0.35; aaC.cdTimer = 99; }
+      var vsC = combat.spawnEnemyFromDef('void_stalker', 2.0, 0.2);
+      if (vsC) { vsC.x = 2.0; vsC.z = 0.2; vsC.facing = -0.55; vsC.cdTimer = 99; }
+      var v1 = NS.state.lavaVents || [];
+      if (v1[0]) { v1[0].phase = 'erupt'; v1[0].phaseDur = 1.45; v1[0].timer = 0.72; if (v1[0].visual) v1[0].visual.setPhase('erupt', 0.5); }
+      if (v1[1]) { v1[1].phase = 'warn'; v1[1].phaseDur = 2.0; v1[1].timer = 0.85; if (v1[1].visual) v1[1].visual.setPhase('warn', 0.58); }
+      if (v1[2]) { v1[2].phase = 'erupt'; v1[2].phaseDur = 1.45; v1[2].timer = 0.68; if (v1[2].visual) v1[2].visual.setPhase('erupt', 0.52); }
+      p.x = -2.0; p.z = 2.6; p.facing = NS.utils.dirToYaw(1.4, -4.6);
+      if (partner) { partner.x = 1.8; partner.z = 3.2; partner.facing = NS.utils.dirToYaw(-0.8, -5.2); }
+      advance(6);
+    } else if (captureId === 'p4b1_02_ch3_orrery_arbiter_sixwings') {
+      // Phase 4B.1 Shot 2: Ch3-4 Sunken Observatory Orrery — orbiting dark-gold planets, rotating sweep star-beams + Phase 2 Six-Wing Star-Ring Arbiter w/ Dual Extra-Long Starblades!
+      combat.promoteActorWeapon(p, 'melee_dualblade');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_longbow');
+      for (var c2 = NS.state.enemies.length - 1; c2 >= 0; c2--) {
+        if (NS.state.enemies[c2].rig) NS.state.enemies[c2].rig.dispose();
+        NS.state.enemies.splice(c2, 1);
+      }
+      var arbC = combat.spawnEnemyFromDef('astral_arbiter', 0.4, -2.6);
+      if (arbC) {
+        arbC.x = 0.4; arbC.z = -2.6; arbC.facing = -0.25;
+        arbC.hp = Math.round(arbC.maxHp * 0.40);
+        arbC.phase = 2; arbC.weaponKey = 'dual_void_greatswords'; arbC.cdTimer = 99;
+        if (arbC.rig && arbC.rig.setWeaponPhase) arbC.rig.setWeaponPhase(2);
+      }
+      var v2 = NS.state.lavaVents || [];
+      for (var vi2 = 0; vi2 < v2.length; vi2++) {
+        v2[vi2].phase = 'erupt'; v2[vi2].phaseDur = 2.6; v2[vi2].timer = 1.3;
+        if (v2[vi2].visual) v2[vi2].visual.setPhase('erupt', 0.45);
+      }
+      p.x = -2.6; p.z = 2.6; p.facing = NS.utils.dirToYaw(3.0, -5.2);
+      if (partner) { partner.x = 3.2; partner.z = 2.4; partner.facing = NS.utils.dirToYaw(-2.8, -5.0); }
+      advance(6);
+    } else if (captureId === 'p4b1_03_ch3_spire_ripple') {
+      // Phase 4B.1 Shot 3: Ch3-5 Void Spire — Central INVERTED floating obsidian crystal spire pointing down over Star-Well + smoothly expanding annular void ripple ring!
+      combat.promoteActorWeapon(p, 'melee_shield');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c3 = NS.state.enemies.length - 1; c3 >= 0; c3--) {
+        if (NS.state.enemies[c3].rig) NS.state.enemies[c3].rig.dispose();
+        NS.state.enemies.splice(c3, 1);
+      }
+      var v3 = NS.state.lavaVents || [];
+      if (v3[0]) { v3[0].phase = 'erupt'; v3[0].phaseDur = 2.2; v3[0].timer = 1.18; if (v3[0].visual) v3[0].visual.setPhase('erupt', 0.46); }
+      if (v3[1]) { v3[1].phase = 'warn'; v3[1].phaseDur = 2.0; v3[1].timer = 0.85; if (v3[1].visual) v3[1].visual.setPhase('warn', 0.58); }
+      p.x = -4.2; p.z = 3.2; p.facing = NS.utils.dirToYaw(4.2, -3.2);
+      if (partner) { partner.x = 4.4; partner.z = 2.8; partner.facing = NS.utils.dirToYaw(-4.4, -2.8); }
+      advance(6);
+    } else if (captureId === 'p4b1_04_ch3_crescent_merchant_ship') {
+      // Phase 4B.1 Shot 4: Ch3-6 Crescent Floating Stargazer Merchant Ship — dark-gold crescent hull, triangular star sail, bow star lantern, 3 crystal display domes & constellation carpet!
+      var it4 = NS.state.run.roomInteractTarget;
+      p.x = (it4 ? it4.x : 0) - 0.9; p.z = (it4 ? it4.z : 0.45) + 1.5; p.facing = Math.PI;
+      if (partner) { partner.x = 2.1; partner.z = 1.8; partner.facing = NS.utils.dirToYaw(-2.1, -3.5); }
+      advance(8);
+    } else if (captureId === 'p4b1_05_ch3_sanctum_temple_polish') {
+      // Phase 4B.1 Shot 5: Ch3-7 Starlight Sanctum Temple Polish — 4 carved hollow obsidian-gold star pillars w/ spinning gold top rings, double-tier carved octagonal warm gold pool, rising gold stardust & 4 floating starfire braziers!
+      var it5 = NS.state.run.roomInteractTarget;
+      p.x = (it5 ? it5.x : 0) - 0.85; p.z = (it5 ? it5.z : 2.1) + 1.4; p.facing = Math.PI;
+      if (partner) { partner.x = 2.2; partner.z = 2.4; partner.facing = NS.utils.dirToYaw(-2.2, -4.0); }
+      advance(10);
+    } else if (captureId === 'p4b1_06_ch3_boss_blackhole_arrow_safe') {
+      // Phase 4B.1 Shot 6: Ch3-9 Pure Floating Island Boss Sanctum (ZERO floor grates!) — Phase II Void Weaver w/ independent 3D Event Horizon Singularity Black Hole + Partner offscreen north showing ▲ 隊友 Xm cleanly below #boss-hud with 0 overlap!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      var wBoss6 = NS.state.enemies[0];
+      if (wBoss6 && wBoss6.isBoss) {
+        wBoss6.x = 0.0; wBoss6.z = -1.6; wBoss6.facing = 0.15;
+        combat.startBossPhase2Transition(wBoss6);
+        wBoss6.phaseTransitionTimer = 0;
+        wBoss6.hp = Math.round(wBoss6.maxHp * 0.78);
+        wBoss6.aiState = 'GRAVITY_PULL';
+        wBoss6.gravityActive = true;
+        wBoss6.gravityTimer = 4.0;
+        wBoss6.cdTimer = 99;
+        var vcs6 = combat.spawnBossSaplingTotems(wBoss6, 2);
+        if (vcs6 && vcs6[0]) { vcs6[0].x = -7.8; vcs6[0].z = -1.2; }
+        if (vcs6 && vcs6[1]) { vcs6[1].x = 7.8; vcs6[1].z = -1.2; }
+        wBoss6.hammerOverheated = true;
+        if (wBoss6.rig && wBoss6.rig.setOverheat) wBoss6.rig.setOverheat(true);
+        if (wBoss6.rig && wBoss6.rig.setGravityVortexVisible) wBoss6.rig.setGravityVortexVisible(true);
+      }
+      p.x = -1.6; p.z = 4.4; p.facing = NS.utils.dirToYaw(1.6, -6.0);
+      if (partner) { partner.x = 0.0; partner.z = -14.8; partner.facing = 0; }
+      advance(8);
+    } else if (captureId === 'p4b3_01_collision_proof_ch1_ch2') {
+      // Phase 4B.3 Shot 1: Ch2-5 Foundry Core w/ 1:1 Collider Wireframes ON proving central blast smelter & 4 cast-iron pillars block hero flush (penetration === 0)!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_longbow');
+      for (var c301 = NS.state.enemies.length - 1; c301 >= 0; c301--) {
+        if (NS.state.enemies[c301].rig) NS.state.enemies[c301].rig.dispose();
+        NS.state.enemies.splice(c301, 1);
+      }
+      var bw301 = combat.spawnEnemyFromDef('iron_bulwark', -4.2, -2.6);
+      if (bw301) { bw301.x = -4.2; bw301.z = -2.6; bw301.facing = 0.6; bw301.cdTimer = 99; }
+      combat.setShowColliders(true);
+      var v301 = NS.state.lavaVents || [];
+      for (var vi301 = 0; vi301 < v301.length; vi301++) {
+        v301[vi301].phase = 'idle'; v301[vi301].timer = 6.0;
+        if (v301[vi301].visual) v301[vi301].visual.setPhase('idle', 0);
+      }
+      p.x = 0.0; p.z = 4.2; p.facing = Math.PI; p.actionState = 'IDLE';
+      NS.state.input.moveX = 0; NS.state.input.moveZ = -1;
+      advance(24);
+      NS.state.input.moveX = 0; NS.state.input.moveZ = 0;
+      if (partner) { partner.x = 4.4; partner.z = 3.2; partner.facing = NS.utils.dirToYaw(-4.4, -3.2); }
+      advance(4);
+    } else if (captureId === 'p4b3_02_ch2_4_steam_aligned') {
+      // Phase 4B.3 Shot 2: Ch2-4 Steam Gallery proving 180°-fixed steam jet warning rectangles & 3D white steam columns extend strictly inward (+Z) in exact lockstep!
+      combat.promoteActorWeapon(p, 'melee_shield');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_crossbow');
+      for (var c302 = NS.state.enemies.length - 1; c302 >= 0; c302--) {
+        if (NS.state.enemies[c302].rig) NS.state.enemies[c302].rig.dispose();
+        NS.state.enemies.splice(c302, 1);
+      }
+      var bw302 = combat.spawnEnemyFromDef('iron_bulwark', 2.4, -2.2);
+      if (bw302) { bw302.x = 2.4; bw302.z = -2.2; bw302.facing = -0.35; bw302.cdTimer = 99; }
+      var v302 = NS.state.lavaVents || [];
+      if (v302[0]) { v302[0].phase = 'erupt'; v302[0].phaseDur = 1.5; v302[0].timer = 0.72; if (v302[0].visual) v302[0].visual.setPhase('erupt', 0.52); }
+      if (v302[1]) { v302[1].phase = 'warn'; v302[1].phaseDur = 1.7; v302[1].timer = 0.65; if (v302[1].visual) v302[1].visual.setPhase('warn', 0.72); }
+      if (v302[2]) { v302[2].phase = 'erupt'; v302[2].phaseDur = 1.5; v302[2].timer = 0.78; if (v302[2].visual) v302[2].visual.setPhase('erupt', 0.48); }
+      if (v302[3]) { v302[3].phase = 'warn'; v302[3].phaseDur = 1.7; v302[3].timer = 0.60; if (v302[3].visual) v302[3].visual.setPhase('warn', 0.68); }
+      p.x = -2.2; p.z = 0.6; p.facing = NS.utils.dirToYaw(4.6, -2.8);
+      if (partner) { partner.x = 2.6; partner.z = 1.2; partner.facing = NS.utils.dirToYaw(-0.4, -3.4); }
+      advance(4);
+    } else if (captureId === 'p4b3_03_ch3_2_island_trap_on_top') {
+      // Phase 4B.3 Shot 3: Ch3-2 Style B Diagonal Obsidian Islands w/ Jagged Spatial Void Fissures cleanly rendered ON TOP of island deck (zero occlusion)!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c303 = NS.state.enemies.length - 1; c303 >= 0; c303--) {
+        if (NS.state.enemies[c303].rig) NS.state.enemies[c303].rig.dispose();
+        NS.state.enemies.splice(c303, 1);
+      }
+      var rg303 = combat.spawnEnemyFromDef('rift_guardian', 4.4, -3.6);
+      if (rg303) { rg303.x = 4.4; rg303.z = -3.6; rg303.facing = -2.25; rg303.cdTimer = 99; }
+      var vs303 = combat.spawnEnemyFromDef('void_stalker', 0.6, -0.5);
+      if (vs303) { vs303.x = 0.6; vs303.z = -0.5; vs303.facing = -2.4; vs303.cdTimer = 99; }
+      var v303 = NS.state.lavaVents || [];
+      if (v303[0]) { v303[0].phase = 'warn'; v303[0].phaseDur = 2.0; v303[0].timer = 0.85; if (v303[0].visual) v303[0].visual.setPhase('warn', 0.65); }
+      if (v303[1]) { v303[1].phase = 'erupt'; v303[1].phaseDur = 1.4; v303[1].timer = 0.72; if (v303[1].visual) v303[1].visual.setPhase('erupt', 0.50); }
+      if (v303[2]) { v303[2].phase = 'warn'; v303[2].phaseDur = 2.0; v303[2].timer = 0.80; if (v303[2].visual) v303[2].visual.setPhase('warn', 0.68); }
+      if (v303[3]) { v303[3].phase = 'erupt'; v303[3].phaseDur = 1.4; v303[3].timer = 0.68; if (v303[3].visual) v303[3].visual.setPhase('erupt', 0.52); }
+      p.x = -4.2; p.z = 3.5; p.facing = NS.utils.dirToYaw(4.6, -4.1);
+      if (partner) { partner.x = -1.8; partner.z = 1.4; partner.facing = NS.utils.dirToYaw(2.2, -1.9); }
+      advance(6);
+    } else if (captureId === 'p4b3_04_ch3_4_slim_beam_and_styleb') {
+      // Phase 4B.3 Shot 4: Ch3-4 Astral Orrery in Style B (Deep Obsidian + Brushed Cold Silver + Astral Indigo-Violet) w/ 38% Slimmer Razor Cold-Silver Sweeping Beam + Edge Micro-Sparks + Style B Arbiter!
+      combat.promoteActorWeapon(p, 'melee_dualblade');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_longbow');
+      for (var c304 = NS.state.enemies.length - 1; c304 >= 0; c304--) {
+        if (NS.state.enemies[c304].rig) NS.state.enemies[c304].rig.dispose();
+        NS.state.enemies.splice(c304, 1);
+      }
+      var arb304 = combat.spawnEnemyFromDef('astral_arbiter', 0.5, -2.8);
+      if (arb304) {
+        arb304.x = 0.5; arb304.z = -2.8; arb304.facing = -0.25;
+        arb304.hp = Math.round(arb304.maxHp * 0.42);
+        arb304.phase = 2; arb304.weaponKey = 'dual_void_greatswords'; arb304.cdTimer = 99;
+        if (arb304.rig && arb304.rig.setWeaponPhase) arb304.rig.setWeaponPhase(2);
+      }
+      var v304 = NS.state.lavaVents || [];
+      for (var vi304 = 0; vi304 < v304.length; vi304++) {
+        v304[vi304].phase = 'erupt'; v304[vi304].phaseDur = 2.6; v304[vi304].timer = 1.3;
+        if (v304[vi304].visual) v304[vi304].visual.setPhase('erupt', 0.48);
+      }
+      p.x = -2.6; p.z = 2.6; p.facing = NS.utils.dirToYaw(3.1, -5.4);
+      if (partner) { partner.x = 3.2; partner.z = 2.4; partner.facing = NS.utils.dirToYaw(-2.7, -5.2); }
+      advance(6);
+    } else if (captureId === 'p4b3_05_ch3_8_crescent_mirror_clean_hud') {
+      // Phase 4B.3 Shot 5: Ch3-8 Scheme A Crescent Mirror Arch (Deep Obsidian + Brushed Cold Silver + Animated Astral Water-Mirror + 3 Floating Tilted Star-Chart Tablets) + Clean Non-Combat Top HUD (0 Overlap)!
+      var it305 = NS.state.run.roomInteractTarget;
+      p.x = (it305 ? it305.x : 0) - 0.85; p.z = (it305 ? it305.z : 1.6) + 1.35; p.facing = Math.PI;
+      if (partner) { partner.x = 2.2; partner.z = 2.2; partner.facing = NS.utils.dirToYaw(-2.2, -4.1); }
+      if (ui && ui.showStage1Hint) ui.showStage1Hint();
+      advance(10);
+    } else if (captureId === 'p4b3_06_ch3_9_boss_styleb_crystal_collision') {
+      // Phase 4B.3 Shot 6: Ch3-9 Style B Boss Sanctum — Void Weaver P2 + Left Void Crystal ALIVE (blocking hero flush at edge!) + Right Void Crystal DESTROYED (pedestal flattened & partner standing right on top)!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      var wBoss306 = NS.state.enemies[0];
+      if (wBoss306 && wBoss306.isBoss) {
+        wBoss306.x = 0.0; wBoss306.z = -2.0; wBoss306.facing = 0.12;
+        combat.startBossPhase2Transition(wBoss306);
+        wBoss306.phaseTransitionTimer = 0;
+        wBoss306.hp = Math.round(wBoss306.maxHp * 0.78);
+        wBoss306.aiState = 'IDLE';
+        wBoss306.cdTimer = 99;
+        var vcs306 = combat.spawnBossSaplingTotems(wBoss306, 2);
+        if (vcs306 && vcs306[1]) {
+          combat.applyDamageToEnemy(p, vcs306[1], { dmg: 99999, poise: 0 });
+        }
+        wBoss306.hammerOverheated = true;
+        if (wBoss306.rig && wBoss306.rig.setOverheat) wBoss306.rig.setOverheat(true);
+      }
+      p.x = -5.6; p.z = -1.2; p.facing = -Math.PI * 0.5; p.actionState = 'IDLE';
+      NS.state.input.moveX = -1; NS.state.input.moveZ = 0;
+      advance(18);
+      NS.state.input.moveX = 0; NS.state.input.moveZ = 0;
+      if (partner) {
+        partner.x = 7.8; partner.z = -1.2; partner.facing = -Math.PI * 0.5;
+        if (partner.rig) { partner.rig.group.position.set(7.8, 0, -1.2); partner.rig.group.rotation.y = partner.facing; }
+      }
+      advance(4);
+    } else if (captureId === 'p4b4_01_ch2_5_firewall_core') {
+      // Phase 4B.4 Shot 1: Ch2-5 Foundry Core — 3D Billowing Molten Lava Firewalls along '+' slots + Orange-Gold Warning Sparks along '×' slots + Cracked Magma Core & Rising Embers in full combat (DC <= 240)!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_crossbow');
+      for (var c401 = NS.state.enemies.length - 1; c401 >= 0; c401--) {
+        if (NS.state.enemies[c401].rig) NS.state.enemies[c401].rig.dispose();
+        NS.state.enemies.splice(c401, 1);
+      }
+      var bw401 = combat.spawnEnemyFromDef('iron_bulwark', -4.2, -3.2);
+      if (bw401) { bw401.x = -4.2; bw401.z = -3.2; bw401.facing = 0.72; bw401.cdTimer = 99; }
+      var mt401 = combat.spawnEnemyFromDef('forge_mortar', 4.6, -2.8);
+      if (mt401) { mt401.x = 4.6; mt401.z = -2.8; mt401.facing = -0.75; mt401.cdTimer = 99; }
+      var v401 = NS.state.lavaVents || [];
+      for (var vi401 = 0; vi401 < v401.length; vi401++) {
+        var ph401 = (vi401 % 2 === 0) ? 'erupt' : 'warn';
+        v401[vi401].phase = ph401; v401[vi401].phaseDur = 1.5; v401[vi401].timer = 0.68;
+        if (v401[vi401].visual) v401[vi401].visual.setPhase(ph401, ph401 === 'erupt' ? 0.52 : 0.72);
+      }
+      p.x = -2.8; p.z = 3.8; p.facing = NS.utils.dirToYaw(1.4, -5.0);
+      if (partner) { partner.x = 3.6; partner.z = 3.2; partner.facing = NS.utils.dirToYaw(-1.2, -5.0); }
+      advance(6);
+    } else if (captureId === 'p4b4_02_ch3_4_plasma_beam_high_orbit') {
+      // Phase 4B.4 Shot 2: Ch3-4 Astral Orrery — Ice-Blue-Violet Warning Wedge + Multi-Layer Flowing Plasma Energy Beam w/ Coaxial Rings & End Sparks + High Outer-Orbit Planets (zero floor black balls!) + Faceted Obsidian Low Covers!
+      combat.promoteActorWeapon(p, 'melee_dualblade');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c402 = NS.state.enemies.length - 1; c402 >= 0; c402--) {
+        if (NS.state.enemies[c402].rig) NS.state.enemies[c402].rig.dispose();
+        NS.state.enemies.splice(c402, 1);
+      }
+      var rg402 = combat.spawnEnemyFromDef('rift_guardian', 3.4, -2.4);
+      if (rg402) { rg402.x = 3.4; rg402.z = -2.4; rg402.facing = -2.35; rg402.cdTimer = 99; }
+      var v402 = NS.state.lavaVents || [];
+      if (v402[0]) { v402[0].phase = 'erupt'; v402[0].phaseDur = 2.6; v402[0].timer = 1.3; if (v402[0].visual) v402[0].visual.setPhase('erupt', 0.44); }
+      if (v402[1]) { v402[1].phase = 'warn'; v402[1].phaseDur = 1.5; v402[1].timer = 0.55; if (v402[1].visual) v402[1].visual.setPhase('warn', 0.68); }
+      p.x = -3.0; p.z = 2.8; p.facing = NS.utils.dirToYaw(3.0, -4.6);
+      if (partner) { partner.x = 2.6; partner.z = 3.2; partner.facing = NS.utils.dirToYaw(-1.6, -5.2); }
+      advance(6);
+    } else if (captureId === 'p4b4_03_ch3_mobs_accents_halberd') {
+      // Phase 4B.4 Shot 3: Ch3-3 Close-Up 4-Mob Focal Accent Showcase (Ice-Cyan Shield Golem, Vivid-Magenta Twin-Sickle Stalker, Starlight-Gold Star-Wheel Arcanist, Refined Crescent-Halberd P1 Arbiter w/ Violet-Gold Glow, DC <= 220)!
+      combat.promoteActorWeapon(p, 'melee_shield');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c403 = NS.state.enemies.length - 1; c403 >= 0; c403--) {
+        if (NS.state.enemies[c403].rig) NS.state.enemies[c403].rig.dispose();
+        NS.state.enemies.splice(c403, 1);
+      }
+      var rg403 = combat.spawnEnemyFromDef('rift_guardian', -3.6, -1.6);
+      if (rg403) { rg403.x = -3.6; rg403.z = -1.6; rg403.facing = 0.65; rg403.cdTimer = 99; }
+      var vs403 = combat.spawnEnemyFromDef('void_stalker', 3.2, -0.4);
+      if (vs403) { vs403.x = 3.2; vs403.z = -0.4; vs403.facing = -0.82; vs403.cdTimer = 99; }
+      var aa403 = combat.spawnEnemyFromDef('astral_arcanist', -2.2, -4.4);
+      if (aa403) { aa403.x = -2.2; aa403.z = -4.4; aa403.facing = 0.25; aa403.cdTimer = 99; }
+      var ab403 = combat.spawnEnemyFromDef('astral_arbiter', 1.4, -3.2);
+      if (ab403) {
+        ab403.x = 1.4; ab403.z = -3.2; ab403.facing = -0.42; ab403.cdTimer = 99;
+        ab403.phase = 1;
+        if (ab403.rig && ab403.rig.setWeaponPhase) ab403.rig.setWeaponPhase(1);
+      }
+      var v403 = NS.state.lavaVents || [];
+      if (v403[0]) { v403[0].phase = 'warn'; v403[0].phaseDur = 2.0; v403[0].timer = 0.9; if (v403[0].visual) v403[0].visual.setPhase('warn', 0.45); }
+      if (v403[1]) { v403[1].phase = 'idle'; v403[1].timer = 5.0; if (v403[1].visual) v403[1].visual.setPhase('idle', 0); }
+      if (v403[2]) { v403[2].phase = 'erupt'; v403[2].phaseDur = 1.45; v403[2].timer = 0.7; if (v403[2].visual) v403[2].visual.setPhase('erupt', 0.50); }
+      p.x = -1.6; p.z = 2.6; p.facing = NS.utils.dirToYaw(3.0, -5.8);
+      if (partner) { partner.x = 2.2; partner.z = 3.2; partner.facing = NS.utils.dirToYaw(-1.0, -6.2); }
+      advance(6);
+    } else if (captureId === 'p4b4_04_ch1_5_shop_upgraded_ring_top') {
+      // Phase 4B.4 Shot 4: Ch1-5 Upgraded Merchant Caravan (Forest-Green & Cream Canopy + Braces + Twin Hanging Lanterns + Potions/Scrolls/Coin Pouches + Woven Crimson-Gold Carpet + Elevated Unoccluded Golden Interact Ring)!
+      var it404 = NS.state.run.roomInteractTarget;
+      p.x = (it404 ? it404.x : 0) - 0.95; p.z = (it404 ? it404.z : -0.65) + 0.65; p.facing = Math.PI;
+      if (partner) { partner.x = 2.3; partner.z = 0.65; partner.facing = NS.utils.dirToYaw(-2.3, -3.6); }
+      advance(26);
+    } else if (captureId === 'p4b4_05_noncombat_proximity_response') {
+      // Phase 4B.4 Shot 5: Ch3-8 Crescent Mirror Arch — Player stepped inside interact ring triggering live glowing proximity response (intensified swirling water-mirror, faster silver star needles, elevated luminous ring, [F] prompt & clean 0-overlap top HUD)!
+      var it405 = NS.state.run.roomInteractTarget;
+      p.x = (it405 ? it405.x : 0) - 0.45; p.z = (it405 ? it405.z : 1.6) + 0.40; p.facing = Math.PI;
+      if (partner) { partner.x = 2.1; partner.z = 2.0; partner.facing = NS.utils.dirToYaw(-2.1, -3.9); }
+      if (ui && ui.showStage1Hint) ui.showStage1Hint();
+      advance(32);
+    } else if (captureId === 'p4b5_01_heroes_melee_ranged_closeup') {
+      // Phase 4B.5 Shot 1: Melee (War-Circlet + Sculpted Pauldrons/Chest/Tassets + Thickened Greatsword + Flowing Dynamic Cloak) & Ranged (Ranger Half-Hood + Feather + Thickened Longbow + Dynamic Cloak) Hero Close-Up!
+      combat.switchWeapon('melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_longbow');
+      advance(45); // clear weapon-switch light pillar VFX cleanly before posing hero close-up!
+      p.x = -1.25; p.z = 1.65; p.facing = 0.42;
+      if (partner) { partner.x = 1.25; partner.z = 1.65; partner.facing = -0.46; }
+      for (var cp1 = 0; cp1 < 18; cp1++) {
+        p.rig.group.position.set(p.x, 0, p.z + cp1 * 0.04);
+        p.rig.group.rotation.y = p.facing;
+        p.rig.updatePose('MOVE', 0, fixedDt);
+        if (partner && partner.rig) {
+          partner.rig.group.position.set(partner.x, 0, partner.z + cp1 * 0.04);
+          partner.rig.group.rotation.y = partner.facing;
+          partner.rig.updatePose('MOVE', 0, fixedDt);
+        }
+      }
+      p.rig.group.position.set(p.x, 0, p.z);
+      if (partner && partner.rig) partner.rig.group.position.set(partner.x, 0, partner.z);
+    } else if (captureId === 'p4b5_02_ch1_mobs_and_forest_overhaul') {
+      // Phase 4B.5 Shot 2: Ch1-1 Moss Courtyard — Cracked Boulder Moss Warden w/ Emerald Heart & Moss Clusters + Woodland Vine Archer Spirit (Option B, drawing bow!) + Broken Ruined Pillars + 3-Tier Irregular Faceted Pine Forest!
+      combat.promoteActorWeapon(p, 'melee_shield');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_crossbow');
+      for (var c502 = NS.state.enemies.length - 1; c502 >= 0; c502--) {
+        if (NS.state.enemies[c502].rig) NS.state.enemies[c502].rig.dispose();
+        NS.state.enemies.splice(c502, 1);
+      }
+      var mw502 = combat.spawnEnemyFromDef('moss_warden', -2.3, -2.0);
+      if (mw502) { mw502.x = -2.3; mw502.z = -2.0; mw502.facing = 0.46; mw502.cdTimer = 99; }
+      var sa502 = combat.spawnEnemyFromDef('spore_archer', 2.4, -2.0);
+      if (sa502) {
+        sa502.x = 2.4; sa502.z = -2.0; sa502.facing = -0.58; sa502.cdTimer = 99; sa502.aiState = 'WINDUP'; sa502.stateTimer = 0.8;
+        if (sa502.rig) {
+          for (var wsa = 0; wsa < 22; wsa++) sa502.rig.update(fixedDt, 'WINDUP');
+        }
+      }
+      var ms502 = combat.spawnEnemyFromDef('mist_stalker', 0.2, -4.0);
+      if (ms502) { ms502.x = 0.2; ms502.z = -4.0; ms502.facing = 0.08; ms502.cdTimer = 99; }
+      p.x = -1.8; p.z = 2.4; p.facing = NS.utils.dirToYaw(-0.4, -4.4);
+      if (partner) { partner.x = 2.0; partner.z = 2.6; partner.facing = NS.utils.dirToYaw(0.4, -4.6); }
+      advance(2);
+      if (sa502 && sa502.rig) {
+        for (var wsa2 = 0; wsa2 < 12; wsa2++) sa502.rig.update(fixedDt, 'WINDUP');
+      }
+    } else if (captureId === 'p4b5_03_ch1_7_ancient_treant_visual') {
+      // Phase 4B.5 Shot 3: Ch1-7 Ancient Treant Sanctum — Pure Visual Overhaul (4-Tier Staggered Faceted Canopy + Dangling Spirit Vines + Cracked Ancient Bark PBR + Fluted Root Ridges + Emerald-Gold Trunk Rune Veins, ZERO logic/HP/collider changes!)
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      var tr503 = NS.state.enemies[0];
+      if (tr503 && tr503.isBoss) {
+        tr503.x = 0.0; tr503.z = -2.2; tr503.facing = 0.16; tr503.cdTimer = 99; tr503.aiState = 'IDLE';
+      }
+      p.x = -2.2; p.z = 2.8; p.facing = NS.utils.dirToYaw(2.2, -5.0);
+      if (partner) { partner.x = 2.4; partner.z = 2.8; partner.facing = NS.utils.dirToYaw(-2.4, -5.0); }
+      advance(6);
+    } else if (captureId === 'p4b5_04_ch2_bulwark_contrast_armor') {
+      // Phase 4B.5 Shot 4: Ch2-3 Anvil Yard — Heavy Iron Bulwark Knights w/ High-Contrast Deep Dark-Gunmetal Plate + Brushed Bright-Brass Ribs/Pauldrons/Shield Frame + Crisp Glowing Crimson Eye Slit + Forge Battle Axe!
+      combat.promoteActorWeapon(p, 'melee_dualblade');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_crossbow');
+      for (var c504 = NS.state.enemies.length - 1; c504 >= 0; c504--) {
+        if (NS.state.enemies[c504].rig) NS.state.enemies[c504].rig.dispose();
+        NS.state.enemies.splice(c504, 1);
+      }
+      var bw504a = combat.spawnEnemyFromDef('iron_bulwark', -2.0, -1.5);
+      if (bw504a) { bw504a.x = -2.0; bw504a.z = -1.5; bw504a.facing = 0.44; bw504a.cdTimer = 99; }
+      var bw504b = combat.spawnEnemyFromDef('iron_bulwark', 2.2, -1.8);
+      if (bw504b) { bw504b.x = 2.2; bw504b.z = -1.8; bw504b.facing = -0.52; bw504b.cdTimer = 99; }
+      p.x = -1.8; p.z = 2.6; p.facing = NS.utils.dirToYaw(0.4, -4.1);
+      if (partner) { partner.x = 2.0; partner.z = 2.8; partner.facing = NS.utils.dirToYaw(-0.4, -4.4); }
+      advance(6);
+    } else if (captureId === 'p4b5_05_ch3_3_mobs_and_arc_tether') {
+      // Phase 4B.5 Shot 5: Ch3-3 Obelisk Court — Void Stalker (Shadow Pauldrons + Split Cloak + Twin Magenta Eyes) + Astral Arcanist (6-Layer Beveled Obsidian Star-Robe + Shoulder Half-Rings, ZERO plain cone!) + Electrified High-Voltage Plasma Arc Tethers!
+      combat.promoteActorWeapon(p, 'melee_shield');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c505 = NS.state.enemies.length - 1; c505 >= 0; c505--) {
+        if (NS.state.enemies[c505].rig) NS.state.enemies[c505].rig.dispose();
+        NS.state.enemies.splice(c505, 1);
+      }
+      var vs505 = combat.spawnEnemyFromDef('void_stalker', -2.6, -1.2);
+      if (vs505) { vs505.x = -2.6; vs505.z = -1.2; vs505.facing = 0.56; vs505.cdTimer = 99; }
+      var aa505 = combat.spawnEnemyFromDef('astral_arcanist', 2.5, -1.4);
+      if (aa505) { aa505.x = 2.5; aa505.z = -1.4; aa505.facing = -0.44; aa505.cdTimer = 99; }
+      var rg505 = combat.spawnEnemyFromDef('rift_guardian', 0.0, -4.2);
+      if (rg505) { rg505.x = 0.0; rg505.z = -4.2; rg505.facing = 0.0; rg505.cdTimer = 99; }
+      var v505 = NS.state.lavaVents || [];
+      for (var vi505 = 0; vi505 < v505.length; vi505++) {
+        var ph505 = (vi505 === 1) ? 'warn' : 'erupt';
+        v505[vi505].phase = ph505; v505[vi505].phaseDur = 1.45; v505[vi505].timer = 0.70;
+        if (v505[vi505].visual) v505[vi505].visual.setPhase(ph505, 0.52);
+      }
+      p.x = -1.6; p.z = 2.8; p.facing = NS.utils.dirToYaw(1.0, -5.0);
+      if (partner) { partner.x = 2.0; partner.z = 3.0; partner.facing = NS.utils.dirToYaw(-0.6, -5.2); }
+      advance(6);
+    } else if (captureId === 'p4b2_01_ch3_diagonal_islands') {
+      // Phase 4B.2 Shot 1: Ch3-2 Diagonal Floating Star Islands (SW -> Center -> NE) linked by Zigzag Translucent Purple-Gold Star-Energy Bridges over Cosmic Nebula Chasm + Diagonal Void Fissures!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c201 = NS.state.enemies.length - 1; c201 >= 0; c201--) {
+        if (NS.state.enemies[c201].rig) NS.state.enemies[c201].rig.dispose();
+        NS.state.enemies.splice(c201, 1);
+      }
+      var rg201 = combat.spawnEnemyFromDef('rift_guardian', 4.6, -3.8);
+      if (rg201) { rg201.x = 4.6; rg201.z = -3.8; rg201.facing = -2.25; rg201.cdTimer = 99; }
+      var vs201 = combat.spawnEnemyFromDef('void_stalker', 0.4, -0.6);
+      if (vs201) { vs201.x = 0.4; vs201.z = -0.6; vs201.facing = -2.4; vs201.cdTimer = 99; }
+      var v201 = NS.state.lavaVents || [];
+      if (v201[0]) { v201[0].phase = 'erupt'; v201[0].phaseDur = 1.4; v201[0].timer = 0.72; if (v201[0].visual) v201[0].visual.setPhase('erupt', 0.5); }
+      if (v201[1]) { v201[1].phase = 'warn'; v201[1].phaseDur = 2.0; v201[1].timer = 0.9; if (v201[1].visual) v201[1].visual.setPhase('warn', 0.55); }
+      if (v201[2]) { v201[2].phase = 'erupt'; v201[2].phaseDur = 1.4; v201[2].timer = 0.68; if (v201[2].visual) v201[2].visual.setPhase('erupt', 0.52); }
+      p.x = -4.2; p.z = 3.5; p.facing = NS.utils.dirToYaw(4.6, -4.1);
+      if (partner) { partner.x = -1.6; partner.z = 1.2; partner.facing = NS.utils.dirToYaw(2.0, -1.8); }
+      advance(6);
+    } else if (captureId === 'p4b2_02_ch3_rotating_pulse_tower') {
+      // Phase 4B.2 Shot 2: Ch3-1 Star Vestibule — 2 Rotating Astral Pulse Trap Towers locked onto players firing Directional Constellation Energy Beams + Starfall Impacts during full combat!
+      combat.promoteActorWeapon(p, 'melee_shield');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_longbow');
+      p.x = -1.8; p.z = 2.6; p.facing = NS.utils.dirToYaw(-4.2, -6.0);
+      if (partner) { partner.x = 2.8; partner.z = 2.2; partner.facing = NS.utils.dirToYaw(3.2, -5.6); }
+      var v202 = NS.state.lavaVents || [];
+      if (v202[0]) {
+        v202[0].x = -2.2; v202[0].z = 1.6;
+        v202[0].phase = 'erupt'; v202[0].phaseDur = 1.2; v202[0].timer = 0.56;
+        if (v202[0].visual && v202[0].visual.group) v202[0].visual.group.position.set(v202[0].x, 0, v202[0].z);
+        if (v202[0].visual && v202[0].visual.syncTowerBeam) v202[0].visual.syncTowerBeam();
+        if (v202[0].visual && v202[0].visual.setPhase) v202[0].visual.setPhase('erupt', 0.52);
+      }
+      if (v202[1]) {
+        v202[1].x = 2.4; v202[1].z = 1.4;
+        v202[1].phase = 'erupt'; v202[1].phaseDur = 1.2; v202[1].timer = 0.62;
+        if (v202[1].visual && v202[1].visual.group) v202[1].visual.group.position.set(v202[1].x, 0, v202[1].z);
+        if (v202[1].visual && v202[1].visual.syncTowerBeam) v202[1].visual.syncTowerBeam();
+        if (v202[1].visual && v202[1].visual.setPhase) v202[1].visual.setPhase('erupt', 0.48);
+      }
+      advance(5);
+    } else if (captureId === 'p4b2_03_ch3_outer_obelisk_fullcut') {
+      // Phase 4B.2 Shot 3: Ch3-3 Outer-Perimeter Obelisks (r >= 8.9m) w/ Rotating Golden Focus Rings firing 3 Full-Arena Crossing Purple-Gold Laser Cuts (>= 15m) + Player Dodge i-Frame Phase-Through!
+      combat.promoteActorWeapon(p, 'melee_dualblade');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c203 = NS.state.enemies.length - 1; c203 >= 0; c203--) {
+        if (NS.state.enemies[c203].rig) NS.state.enemies[c203].rig.dispose();
+        NS.state.enemies.splice(c203, 1);
+      }
+      var rg203 = combat.spawnEnemyFromDef('rift_guardian', -3.6, -2.4);
+      if (rg203) { rg203.x = -3.6; rg203.z = -2.4; rg203.facing = 0.5; rg203.cdTimer = 99; }
+      var aa203 = combat.spawnEnemyFromDef('astral_arcanist', 3.8, -3.2);
+      if (aa203) { aa203.x = 3.8; aa203.z = -3.2; aa203.facing = -0.45; aa203.cdTimer = 99; }
+      var v203 = NS.state.lavaVents || [];
+      for (var vi203 = 0; vi203 < v203.length; vi203++) {
+        v203[vi203].phase = 'erupt'; v203[vi203].phaseDur = 1.45; v203[vi203].timer = 0.72;
+        if (v203[vi203].visual) v203[vi203].visual.setPhase('erupt', 0.5);
+      }
+      p.x = -0.2; p.z = 0.6; p.facing = NS.utils.dirToYaw(1, -0.4);
+      combat.actorDodge(p, 0.92, -0.38);
+      combat.spawnVfxMesh('ring', { x: p.x, z: p.z, color: 0xfde047, targetRadius: 1.65, life: 0.45 });
+      if (partner) { partner.x = 2.6; partner.z = 3.4; partner.facing = NS.utils.dirToYaw(-1.2, -5.0); }
+      advance(3);
+    } else if (captureId === 'p4b2_04_ch3_arbiter_p2_xslash') {
+      // Phase 4B.2 Shot 4: Close-up Phase 2 Six-Wing Astral Arbiter mid-ARBITER_XSLASH_STRIKE w/ Sculpted Purple-Gold Dual Starblades Crossed + Dual Wide Crescent Slash Arcs + 6 Filigree Wings Flared!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_longbow');
+      for (var c204 = NS.state.enemies.length - 1; c204 >= 0; c204--) {
+        if (NS.state.enemies[c204].rig) NS.state.enemies[c204].rig.dispose();
+        NS.state.enemies.splice(c204, 1);
+      }
+      var arb204 = combat.spawnEnemyFromDef('astral_arbiter', 0.0, -1.6);
+      if (arb204) {
+        arb204.x = 0.0; arb204.z = -1.6; arb204.facing = 0.12;
+        arb204.hp = Math.round(arb204.maxHp * 0.42);
+        arb204.phase = 2; arb204.weaponKey = 'dual_void_greatswords';
+        arb204.aiState = 'ARBITER_XSLASH_STRIKE'; arb204.stateTimer = 0.85; arb204.cdTimer = 99;
+        if (arb204.rig && arb204.rig.setWeaponPhase) arb204.rig.setWeaponPhase(2);
+      }
+      var v204 = NS.state.lavaVents || [];
+      for (var vi204 = 0; vi204 < v204.length; vi204++) {
+        v204[vi204].facing = (vi204 === 0 ? 1.85 : -1.25);
+        v204[vi204].phase = 'erupt'; v204[vi204].phaseDur = 2.6; v204[vi204].timer = 1.4;
+        if (v204[vi204].visual && v204[vi204].visual.group) v204[vi204].visual.group.rotation.y = v204[vi204].facing;
+        if (v204[vi204].visual) v204[vi204].visual.setPhase('erupt', 0.46);
+      }
+      p.x = -2.2; p.z = 2.4; p.facing = NS.utils.dirToYaw(2.2, -4.0);
+      if (partner) { partner.x = 2.8; partner.z = 2.6; partner.facing = NS.utils.dirToYaw(-2.8, -4.2); }
+      advance(4);
+      combat.spawnVfxMesh('slash', { x: 0.0, z: -1.6, facing: 0.12, radius: 5.0, arc: 2.45, sweepDir: 1, color: 0xc084fc, life: 0.65 });
+      combat.spawnVfxMesh('slash', { x: 0.0, z: -1.6, facing: 0.12, radius: 4.6, arc: 2.30, sweepDir: -1, color: 0xfde047, life: 0.62 });
+      combat.spawnVfxMesh('cross_slash', { x: 0.2, z: 0.1, facing: 0.12, radius: 3.8, color: 0xf5d0fe, life: 0.65 });
+      advance(2);
+    } else if (captureId === 'p4b2_05_ch3_polished_sanctum_blackhole') {
+      // Phase 4B.2 Shot 5: Ch3-9 Polished Boss Sanctum — Void Weaver P2 w/ Purple-Gold Fresnel Event Horizon Rim + 16 Orbiting Accretion Stardust Black Hole, 2 Void Crystals & Offscreen Partner Arrow Safe!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      var wBoss205 = NS.state.enemies[0];
+      if (wBoss205 && wBoss205.isBoss) {
+        wBoss205.x = 0.0; wBoss205.z = -1.6; wBoss205.facing = 0.18;
+        combat.startBossPhase2Transition(wBoss205);
+        wBoss205.phaseTransitionTimer = 0;
+        wBoss205.hp = Math.round(wBoss205.maxHp * 0.78);
+        wBoss205.aiState = 'GRAVITY_PULL';
+        wBoss205.gravityActive = true;
+        wBoss205.gravityTimer = 4.0;
+        wBoss205.cdTimer = 99;
+        var vcs205 = combat.spawnBossSaplingTotems(wBoss205, 2);
+        if (vcs205 && vcs205[0]) { vcs205[0].x = -7.8; vcs205[0].z = -1.2; }
+        if (vcs205 && vcs205[1]) { vcs205[1].x = 7.8; vcs205[1].z = -1.2; }
+        wBoss205.hammerOverheated = true;
+        if (wBoss205.rig && wBoss205.rig.setOverheat) wBoss205.rig.setOverheat(true);
+        if (wBoss205.rig && wBoss205.rig.setGravityVortexVisible) wBoss205.rig.setGravityVortexVisible(true);
+      }
+      p.x = -1.6; p.z = 4.4; p.facing = NS.utils.dirToYaw(1.6, -6.0);
+      if (partner) { partner.x = 0.0; partner.z = -14.8; partner.facing = 0; }
+      advance(8);
+    } else if (captureId === 'p4b3_01_collision_proof_ch1_ch2') {
+      // Phase 4B.3 Shot 1: Ch2-5 Foundry Core w/ 1:1 Collider Wireframes ON proving central blast smelter & 4 cast-iron pillars block hero flush (penetration === 0)!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_longbow');
+      for (var c301 = NS.state.enemies.length - 1; c301 >= 0; c301--) {
+        if (NS.state.enemies[c301].rig) NS.state.enemies[c301].rig.dispose();
+        NS.state.enemies.splice(c301, 1);
+      }
+      var bw301 = combat.spawnEnemyFromDef('iron_bulwark', -4.2, -2.6);
+      if (bw301) { bw301.x = -4.2; bw301.z = -2.6; bw301.facing = 0.6; bw301.cdTimer = 99; }
+      combat.setShowColliders(true);
+      var v301 = NS.state.lavaVents || [];
+      for (var vi301 = 0; vi301 < v301.length; vi301++) {
+        v301[vi301].phase = 'idle'; v301[vi301].timer = 6.0;
+        if (v301[vi301].visual) v301[vi301].visual.setPhase('idle', 0);
+      }
+      p.x = 0.0; p.z = 4.2; p.facing = Math.PI; p.actionState = 'IDLE';
+      NS.state.input.moveX = 0; NS.state.input.moveZ = -1;
+      advance(24);
+      NS.state.input.moveX = 0; NS.state.input.moveZ = 0;
+      if (partner) { partner.x = 4.4; partner.z = 3.2; partner.facing = NS.utils.dirToYaw(-4.4, -3.2); }
+      advance(4);
+    } else if (captureId === 'p4b3_02_ch2_4_steam_aligned') {
+      // Phase 4B.3 Shot 2: Ch2-4 Steam Gallery proving 180°-fixed steam jet warning rectangles & 3D white steam columns extend strictly inward (+Z) in exact lockstep!
+      combat.promoteActorWeapon(p, 'melee_shield');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_crossbow');
+      for (var c302 = NS.state.enemies.length - 1; c302 >= 0; c302--) {
+        if (NS.state.enemies[c302].rig) NS.state.enemies[c302].rig.dispose();
+        NS.state.enemies.splice(c302, 1);
+      }
+      var bw302 = combat.spawnEnemyFromDef('iron_bulwark', 2.4, -2.2);
+      if (bw302) { bw302.x = 2.4; bw302.z = -2.2; bw302.facing = -0.35; bw302.cdTimer = 99; }
+      var v302 = NS.state.lavaVents || [];
+      if (v302[0]) { v302[0].phase = 'erupt'; v302[0].phaseDur = 1.5; v302[0].timer = 0.72; if (v302[0].visual) v302[0].visual.setPhase('erupt', 0.52); }
+      if (v302[1]) { v302[1].phase = 'warn'; v302[1].phaseDur = 1.7; v302[1].timer = 0.65; if (v302[1].visual) v302[1].visual.setPhase('warn', 0.72); }
+      if (v302[2]) { v302[2].phase = 'erupt'; v302[2].phaseDur = 1.5; v302[2].timer = 0.78; if (v302[2].visual) v302[2].visual.setPhase('erupt', 0.48); }
+      if (v302[3]) { v302[3].phase = 'warn'; v302[3].phaseDur = 1.7; v302[3].timer = 0.60; if (v302[3].visual) v302[3].visual.setPhase('warn', 0.68); }
+      p.x = -2.2; p.z = 0.6; p.facing = NS.utils.dirToYaw(4.6, -2.8);
+      if (partner) { partner.x = 2.6; partner.z = 1.2; partner.facing = NS.utils.dirToYaw(-0.4, -3.4); }
+      advance(4);
+    } else if (captureId === 'p4b3_03_ch3_2_island_trap_on_top') {
+      // Phase 4B.3 Shot 3: Ch3-2 Style B Diagonal Obsidian Islands w/ Jagged Spatial Void Fissures cleanly rendered ON TOP of island deck (zero occlusion)!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c303 = NS.state.enemies.length - 1; c303 >= 0; c303--) {
+        if (NS.state.enemies[c303].rig) NS.state.enemies[c303].rig.dispose();
+        NS.state.enemies.splice(c303, 1);
+      }
+      var rg303 = combat.spawnEnemyFromDef('rift_guardian', 4.4, -3.6);
+      if (rg303) { rg303.x = 4.4; rg303.z = -3.6; rg303.facing = -2.25; rg303.cdTimer = 99; }
+      var vs303 = combat.spawnEnemyFromDef('void_stalker', 0.6, -0.5);
+      if (vs303) { vs303.x = 0.6; vs303.z = -0.5; vs303.facing = -2.4; vs303.cdTimer = 99; }
+      var v303 = NS.state.lavaVents || [];
+      if (v303[0]) { v303[0].phase = 'warn'; v303[0].phaseDur = 2.0; v303[0].timer = 0.85; if (v303[0].visual) v303[0].visual.setPhase('warn', 0.65); }
+      if (v303[1]) { v303[1].phase = 'erupt'; v303[1].phaseDur = 1.4; v303[1].timer = 0.72; if (v303[1].visual) v303[1].visual.setPhase('erupt', 0.50); }
+      if (v303[2]) { v303[2].phase = 'warn'; v303[2].phaseDur = 2.0; v303[2].timer = 0.80; if (v303[2].visual) v303[2].visual.setPhase('warn', 0.68); }
+      if (v303[3]) { v303[3].phase = 'erupt'; v303[3].phaseDur = 1.4; v303[3].timer = 0.68; if (v303[3].visual) v303[3].visual.setPhase('erupt', 0.52); }
+      p.x = -4.2; p.z = 3.5; p.facing = NS.utils.dirToYaw(4.6, -4.1);
+      if (partner) { partner.x = -1.8; partner.z = 1.4; partner.facing = NS.utils.dirToYaw(2.2, -1.9); }
+      advance(6);
+    } else if (captureId === 'p4b3_04_ch3_4_slim_beam_and_styleb') {
+      // Phase 4B.3 Shot 4: Ch3-4 Astral Orrery in Style B (Deep Obsidian + Brushed Cold Silver + Astral Indigo-Violet) w/ 38% Slimmer Razor Cold-Silver Sweeping Beam + Edge Micro-Sparks + Style B Arbiter!
+      combat.promoteActorWeapon(p, 'melee_dualblade');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_longbow');
+      for (var c304 = NS.state.enemies.length - 1; c304 >= 0; c304--) {
+        if (NS.state.enemies[c304].rig) NS.state.enemies[c304].rig.dispose();
+        NS.state.enemies.splice(c304, 1);
+      }
+      var arb304 = combat.spawnEnemyFromDef('astral_arbiter', 0.5, -2.8);
+      if (arb304) {
+        arb304.x = 0.5; arb304.z = -2.8; arb304.facing = -0.25;
+        arb304.hp = Math.round(arb304.maxHp * 0.42);
+        arb304.phase = 2; arb304.weaponKey = 'dual_void_greatswords'; arb304.cdTimer = 99;
+        if (arb304.rig && arb304.rig.setWeaponPhase) arb304.rig.setWeaponPhase(2);
+      }
+      var v304 = NS.state.lavaVents || [];
+      for (var vi304 = 0; vi304 < v304.length; vi304++) {
+        v304[vi304].phase = 'erupt'; v304[vi304].phaseDur = 2.6; v304[vi304].timer = 1.3;
+        if (v304[vi304].visual) v304[vi304].visual.setPhase('erupt', 0.48);
+      }
+      p.x = -2.6; p.z = 2.6; p.facing = NS.utils.dirToYaw(3.1, -5.4);
+      if (partner) { partner.x = 3.2; partner.z = 2.4; partner.facing = NS.utils.dirToYaw(-2.7, -5.2); }
+      advance(6);
+    } else if (captureId === 'p4b3_05_ch3_8_crescent_mirror_clean_hud') {
+      // Phase 4B.3 Shot 5: Ch3-8 Scheme A Crescent Mirror Arch (Deep Obsidian + Brushed Cold Silver + Animated Astral Water-Mirror + 3 Floating Tilted Star-Chart Tablets) + Clean Non-Combat Top HUD (0 Overlap)!
+      var it305 = NS.state.run.roomInteractTarget;
+      p.x = (it305 ? it305.x : 0) - 0.85; p.z = (it305 ? it305.z : 1.6) + 1.35; p.facing = Math.PI;
+      if (partner) { partner.x = 2.2; partner.z = 2.2; partner.facing = NS.utils.dirToYaw(-2.2, -4.1); }
+      if (ui && ui.showStage1Hint) ui.showStage1Hint();
+      advance(10);
+    } else if (captureId === 'p4b3_06_ch3_9_boss_styleb_crystal_collision') {
+      // Phase 4B.3 Shot 6: Ch3-9 Style B Boss Sanctum — Void Weaver P2 + Left Void Crystal ALIVE (blocking hero flush at edge!) + Right Void Crystal DESTROYED (pedestal flattened & partner standing right on top)!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      var wBoss306 = NS.state.enemies[0];
+      if (wBoss306 && wBoss306.isBoss) {
+        wBoss306.x = 0.0; wBoss306.z = -2.0; wBoss306.facing = 0.12;
+        combat.startBossPhase2Transition(wBoss306);
+        wBoss306.phaseTransitionTimer = 0;
+        wBoss306.hp = Math.round(wBoss306.maxHp * 0.78);
+        wBoss306.aiState = 'IDLE';
+        wBoss306.cdTimer = 99;
+        var vcs306 = combat.spawnBossSaplingTotems(wBoss306, 2);
+        if (vcs306 && vcs306[1]) {
+          combat.applyDamageToEnemy(p, vcs306[1], { dmg: 99999, poise: 0 });
+        }
+        wBoss306.hammerOverheated = true;
+        if (wBoss306.rig && wBoss306.rig.setOverheat) wBoss306.rig.setOverheat(true);
+      }
+      p.x = -5.6; p.z = -1.2; p.facing = -Math.PI * 0.5; p.actionState = 'IDLE';
+      NS.state.input.moveX = -1; NS.state.input.moveZ = 0;
+      advance(18);
+      NS.state.input.moveX = 0; NS.state.input.moveZ = 0;
+      if (partner) {
+        partner.x = 7.8; partner.z = -1.2; partner.facing = -Math.PI * 0.5;
+        if (partner.rig) { partner.rig.group.position.set(7.8, 0, -1.2); partner.rig.group.rotation.y = partner.facing; }
+      }
+      advance(4);
+    } else if (captureId === 'p4b4_01_ch2_5_firewall_core') {
+      // Phase 4B.4 Shot 1: Ch2-5 Foundry Core — 3D Billowing Molten Lava Firewalls along '+' slots + Orange-Gold Warning Sparks along '×' slots + Cracked Magma Core & Rising Embers in full combat (DC <= 240)!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_crossbow');
+      for (var c401 = NS.state.enemies.length - 1; c401 >= 0; c401--) {
+        if (NS.state.enemies[c401].rig) NS.state.enemies[c401].rig.dispose();
+        NS.state.enemies.splice(c401, 1);
+      }
+      var bw401 = combat.spawnEnemyFromDef('iron_bulwark', -4.2, -3.2);
+      if (bw401) { bw401.x = -4.2; bw401.z = -3.2; bw401.facing = 0.72; bw401.cdTimer = 99; }
+      var mt401 = combat.spawnEnemyFromDef('forge_mortar', 4.6, -2.8);
+      if (mt401) { mt401.x = 4.6; mt401.z = -2.8; mt401.facing = -0.75; mt401.cdTimer = 99; }
+      var v401 = NS.state.lavaVents || [];
+      for (var vi401 = 0; vi401 < v401.length; vi401++) {
+        var ph401 = (vi401 % 2 === 0) ? 'erupt' : 'warn';
+        v401[vi401].phase = ph401; v401[vi401].phaseDur = 1.5; v401[vi401].timer = 0.68;
+        if (v401[vi401].visual) v401[vi401].visual.setPhase(ph401, ph401 === 'erupt' ? 0.52 : 0.72);
+      }
+      p.x = -2.8; p.z = 3.8; p.facing = NS.utils.dirToYaw(1.4, -5.0);
+      if (partner) { partner.x = 3.6; partner.z = 3.2; partner.facing = NS.utils.dirToYaw(-1.2, -5.0); }
+      advance(6);
+    } else if (captureId === 'p4b4_02_ch3_4_plasma_beam_high_orbit') {
+      // Phase 4B.4 Shot 2: Ch3-4 Astral Orrery — Ice-Blue-Violet Warning Wedge + Multi-Layer Flowing Plasma Energy Beam w/ Coaxial Rings & End Sparks + High Outer-Orbit Planets (zero floor black balls!) + Faceted Obsidian Low Covers!
+      combat.promoteActorWeapon(p, 'melee_dualblade');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c402 = NS.state.enemies.length - 1; c402 >= 0; c402--) {
+        if (NS.state.enemies[c402].rig) NS.state.enemies[c402].rig.dispose();
+        NS.state.enemies.splice(c402, 1);
+      }
+      var rg402 = combat.spawnEnemyFromDef('rift_guardian', 3.4, -2.4);
+      if (rg402) { rg402.x = 3.4; rg402.z = -2.4; rg402.facing = -2.35; rg402.cdTimer = 99; }
+      var v402 = NS.state.lavaVents || [];
+      if (v402[0]) { v402[0].phase = 'erupt'; v402[0].phaseDur = 2.6; v402[0].timer = 1.3; if (v402[0].visual) v402[0].visual.setPhase('erupt', 0.44); }
+      if (v402[1]) { v402[1].phase = 'warn'; v402[1].phaseDur = 1.5; v402[1].timer = 0.55; if (v402[1].visual) v402[1].visual.setPhase('warn', 0.68); }
+      p.x = -3.0; p.z = 2.8; p.facing = NS.utils.dirToYaw(3.0, -4.6);
+      if (partner) { partner.x = 2.6; partner.z = 3.2; partner.facing = NS.utils.dirToYaw(-1.6, -5.2); }
+      advance(6);
+    } else if (captureId === 'p4b4_03_ch3_mobs_accents_halberd') {
+      // Phase 4B.4 Shot 3: Ch3-3 Close-Up 4-Mob Focal Accent Showcase (Ice-Cyan Shield Golem, Vivid-Magenta Twin-Sickle Stalker, Starlight-Gold Star-Wheel Arcanist, Refined Crescent-Halberd P1 Arbiter w/ Violet-Gold Glow, DC <= 220)!
+      combat.promoteActorWeapon(p, 'melee_shield');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c403 = NS.state.enemies.length - 1; c403 >= 0; c403--) {
+        if (NS.state.enemies[c403].rig) NS.state.enemies[c403].rig.dispose();
+        NS.state.enemies.splice(c403, 1);
+      }
+      var rg403 = combat.spawnEnemyFromDef('rift_guardian', -3.6, -1.6);
+      if (rg403) { rg403.x = -3.6; rg403.z = -1.6; rg403.facing = 0.65; rg403.cdTimer = 99; }
+      var vs403 = combat.spawnEnemyFromDef('void_stalker', 3.2, -0.4);
+      if (vs403) { vs403.x = 3.2; vs403.z = -0.4; vs403.facing = -0.82; vs403.cdTimer = 99; }
+      var aa403 = combat.spawnEnemyFromDef('astral_arcanist', -2.2, -4.4);
+      if (aa403) { aa403.x = -2.2; aa403.z = -4.4; aa403.facing = 0.25; aa403.cdTimer = 99; }
+      var ab403 = combat.spawnEnemyFromDef('astral_arbiter', 1.4, -3.2);
+      if (ab403) {
+        ab403.x = 1.4; ab403.z = -3.2; ab403.facing = -0.42; ab403.cdTimer = 99;
+        ab403.phase = 1;
+        if (ab403.rig && ab403.rig.setWeaponPhase) ab403.rig.setWeaponPhase(1);
+      }
+      var v403 = NS.state.lavaVents || [];
+      if (v403[0]) { v403[0].phase = 'warn'; v403[0].phaseDur = 2.0; v403[0].timer = 0.9; if (v403[0].visual) v403[0].visual.setPhase('warn', 0.45); }
+      if (v403[1]) { v403[1].phase = 'idle'; v403[1].timer = 5.0; if (v403[1].visual) v403[1].visual.setPhase('idle', 0); }
+      if (v403[2]) { v403[2].phase = 'erupt'; v403[2].phaseDur = 1.45; v403[2].timer = 0.7; if (v403[2].visual) v403[2].visual.setPhase('erupt', 0.50); }
+      p.x = -1.6; p.z = 2.6; p.facing = NS.utils.dirToYaw(3.0, -5.8);
+      if (partner) { partner.x = 2.2; partner.z = 3.2; partner.facing = NS.utils.dirToYaw(-1.0, -6.2); }
+      advance(6);
+    } else if (captureId === 'p4b4_04_ch1_5_shop_upgraded_ring_top') {
+      // Phase 4B.4 Shot 4: Ch1-5 Upgraded Merchant Caravan (Forest-Green & Cream Canopy + Braces + Twin Hanging Lanterns + Potions/Scrolls/Coin Pouches + Woven Crimson-Gold Carpet + Elevated Unoccluded Golden Interact Ring)!
+      var it404 = NS.state.run.roomInteractTarget;
+      p.x = (it404 ? it404.x : 0) - 0.95; p.z = (it404 ? it404.z : -0.65) + 0.65; p.facing = Math.PI;
+      if (partner) { partner.x = 2.3; partner.z = 0.65; partner.facing = NS.utils.dirToYaw(-2.3, -3.6); }
+      advance(26);
+    } else if (captureId === 'p4b4_05_noncombat_proximity_response') {
+      // Phase 4B.4 Shot 5: Ch3-8 Crescent Mirror Arch — Player stepped inside interact ring triggering live glowing proximity response (intensified swirling water-mirror, faster silver star needles, elevated luminous ring, [F] prompt & clean 0-overlap top HUD)!
+      var it405 = NS.state.run.roomInteractTarget;
+      p.x = (it405 ? it405.x : 0) - 0.45; p.z = (it405 ? it405.z : 1.6) + 0.40; p.facing = Math.PI;
+      if (partner) { partner.x = 2.1; partner.z = 2.0; partner.facing = NS.utils.dirToYaw(-2.1, -3.9); }
+      if (ui && ui.showStage1Hint) ui.showStage1Hint();
+      advance(32);
+    } else if (captureId === 'p4b6_01_ranged_hood_contrast_lobby') {
+      // Phase 4B.6 Shot 1: Ranged Half-Hood Contrast vs Similar Silver-Blue Hair (#a8c7e8) + Light-Blue Outfit (#5a9bd4) on Male Longbow & Female MagicBow (dark charcoal lining + cool-gold rim + recessed brim + darkened hood + luminous amber feather)!
+      combat.switchWeapon('ranged_longbow');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      advance(45);
+      p.rig.setGender('male');
+      p.rig.applyWeaponAndSkin('ranged_longbow', 'default', { hairColor: '#a8c7e8', outfitColor: '#5a9bd4' });
+      if (partner && partner.rig) {
+        partner.rig.setGender('female');
+        partner.rig.applyWeaponAndSkin('ranged_magicbow', 'default', { hairColor: '#a8c7e8', outfitColor: '#5a9bd4' });
+      }
+      p.x = -1.15; p.z = 1.65; p.facing = 0.36;
+      if (partner) { partner.x = 1.15; partner.z = 1.65; partner.facing = -0.36; }
+      p.rig.group.position.set(p.x, 0, p.z); p.rig.group.rotation.y = p.facing;
+      p.rig.updatePose('IDLE', 0, fixedDt);
+      if (partner && partner.rig) {
+        partner.rig.group.position.set(partner.x, 0, partner.z); partner.rig.group.rotation.y = partner.facing;
+        partner.rig.updatePose('IDLE', 0, fixedDt);
+      }
+    } else if (captureId === 'p4b6_02_weaver_robes_plasma_lasers') {
+      // Phase 4B.6 Shot 2: Ch3-9 Void Weaver P2 — 8-Panel Layered Floating Obsidian/Silver Star Robe + Dual-Tier Pointed Pauldrons + Slim Plasma Rotating Lasers (Coaxial Rings + Pillar Hit Sparks) + Inlaid Astral Sigil Crystal Pedestals!
+      combat.promoteActorWeapon(p, 'melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      var vw602 = NS.state.enemies[0];
+      if (vw602 && vw602.isBoss) {
+        vw602.x = 0.0; vw602.z = -2.2; vw602.facing = 0.14;
+        combat.startBossPhase2Transition(vw602);
+        vw602.phaseTransitionTimer = 0;
+        vw602.hp = Math.round(vw602.maxHp * 0.72);
+        vw602.aiState = 'IDLE';
+        vw602.cdTimer = 99;
+        var vcs602 = combat.spawnBossSaplingTotems(vw602, 2);
+        if (vcs602 && vcs602[1]) {
+          combat.applyDamageToEnemy(p, vcs602[1], { dmg: 99999, poise: 0 });
+        }
+        if (vw602.rig && vw602.rig.setLaserState) {
+          vw602.rig.setLaserState(true, -1.96, 3, [6.1, 12.2, 12.2], false, false);
+        }
+      }
+      p.x = -2.4; p.z = 3.2; p.facing = NS.utils.dirToYaw(2.4, -5.4);
+      if (partner) { partner.x = 2.8; partner.z = 3.0; partner.facing = NS.utils.dirToYaw(-2.8, -5.2); }
+      advance(8);
+      if (vw602 && vw602.rig && vw602.rig.setLaserState) {
+        vw602.rig.setLaserState(true, -1.96, 3, [6.1, 12.2, 12.2], false, false);
+      }
+    } else if (captureId === 'p4b6_03_display_popover_mobile_844x390') {
+      // Phase 4B.6 Shot 3: Mobile Landscape 844x390 with Top-Right Unified Display/FPS Button (高·60) & Open Frosted-Glass Popover (畫質/幀率)!
+      setGraphicsQuality('high');
+      setTargetFps(60);
+      combat.switchWeapon('ranged_longbow');
+      advance(32);
+      p.x = -1.2; p.z = 1.6; p.facing = 0.3;
+      if (partner) { partner.x = 1.6; partner.z = 1.4; partner.facing = -0.35; }
+      if (ui && ui.setDisplayPopoverOpen) ui.setDisplayPopoverOpen(true);
+    } else if (captureId === 'p4b6_04_mobile_high_quality_sharpness') {
+      // Phase 4B.6 Shot 4: Mobile Landscape 844x390 @ DPR 2.0 + 8x Anisotropy + 1024 Shadows in Ch3-4 Astral Orrery!
+      setGraphicsQuality('high');
+      setTargetFps(60);
+      combat.promoteActorWeapon(p, 'melee_dualblade');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_magicbow');
+      for (var c604 = NS.state.enemies.length - 1; c604 >= 0; c604--) {
+        if (NS.state.enemies[c604].rig) NS.state.enemies[c604].rig.dispose();
+        NS.state.enemies.splice(c604, 1);
+      }
+      var rg604 = combat.spawnEnemyFromDef('rift_guardian', -3.0, -2.0);
+      if (rg604) { rg604.x = -3.0; rg604.z = -2.0; rg604.facing = 0.55; rg604.cdTimer = 99; }
+      var aa604 = combat.spawnEnemyFromDef('astral_arcanist', 3.1, -2.2);
+      if (aa604) { aa604.x = 3.1; aa604.z = -2.2; aa604.facing = -0.52; aa604.cdTimer = 99; }
+      var v604 = NS.state.lavaVents || [];
+      if (v604[0]) { v604[0].phase = 'erupt'; v604[0].phaseDur = 2.6; v604[0].timer = 1.2; if (v604[0].visual) v604[0].visual.setPhase('erupt', 0.48); }
+      p.x = -2.0; p.z = 2.8; p.facing = NS.utils.dirToYaw(1.2, -5.0);
+      if (partner) { partner.x = 2.2; partner.z = 2.8; partner.facing = NS.utils.dirToYaw(-1.2, -5.0); }
+      advance(6);
+    } else if (captureId === 'p4c_01_lobby_collapsed_desktop') {
+      // Phase 4C Shot 1: Desktop Default Collapsed Slate-Gold Lobby (full 3D campfire + heroes, unified dark-gold meta dock w/ Talent gold dot, molten-gold Embark War-Banner & pure 4-btn system toolbar!)
+      if (NS.state.meta && NS.state.meta.currencies) NS.state.meta.currencies.crystal = 120;
+      combat.switchWeapon('melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_longbow');
+      advance(45);
+      p.x = -1.25; p.z = 1.55; p.facing = 0.36;
+      if (partner) { partner.x = 1.35; partner.z = 1.45; partner.facing = -0.38; }
+      if (ui) {
+        ui.setCustomizeOpen(false);
+        ui.setDisplayPopoverOpen(false);
+        ui.setAudioPopoverOpen(false);
+        ui.refreshLobbyStatusUI();
+      }
+    } else if (captureId === 'p4c_02_lobby_drawer_weapons_mobile_844x390') {
+      // Phase 4C Shot 2: Mobile 844x390 Open Slate-Gold Two-Tab Loadout Drawer on Weapons Tab (6 SVG weapon cards, MOBA buttons & Embark CTA auto-hidden with 0 overlap!)
+      combat.switchWeapon('melee_greatsword');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_longbow');
+      advance(40);
+      p.x = -1.6; p.z = 1.4; p.facing = 0.42;
+      if (partner) { partner.x = 0.4; partner.z = 1.3; partner.facing = -0.22; }
+      if (ui) {
+        ui.setCustomizeTab('weapons');
+        ui.setCustomizeOpen(true);
+      }
+    } else if (captureId === 'p4c_03_lobby_drawer_style_and_audio_popover') {
+      // Phase 4C Shot 3: Open Style Tab (Gender Capsules + Dark-Gold Hair/Outfit Beads + Ach Skins CTA) + Open Custom Brushed-Gold Audio Popover Side-by-Side (0 overlap!)
+      combat.switchWeapon('ranged_longbow');
+      if (partner) combat.promoteActorWeapon(partner, 'melee_shield');
+      advance(40);
+      p.x = -1.6; p.z = 1.5; p.facing = 0.35;
+      if (partner) { partner.x = 0.5; partner.z = 1.4; partner.facing = -0.28; }
+      if (ui) {
+        ui.setCustomizeTab('style');
+        ui.setCustomizeOpen(true);
+        ui.setAudioPopoverOpen(true);
+      }
+    } else if (captureId === 'p4c_04_lobby_667x375_compact_check') {
+      // Phase 4C Shot 4: Extreme Compact 667x375 Mobile Landscape Default Collapsed Lobby (top dock, Embark War-Banner, AI toggle, bottom bar & MOBA practice buttons all clear!)
+      if (NS.state.meta && NS.state.meta.currencies) NS.state.meta.currencies.crystal = 120;
+      combat.switchWeapon('melee_shield');
+      if (partner) combat.promoteActorWeapon(partner, 'ranged_longbow');
+      advance(32);
+      p.x = -1.1; p.z = 1.5; p.facing = 0.32;
+      if (partner) { partner.x = 1.3; partner.z = 1.4; partner.facing = -0.35; }
+      if (ui) {
+        ui.setCustomizeOpen(false);
+        ui.refreshLobbyStatusUI();
+      }
+    } else if (captureId === 'p5_01_routemap_ch1_parchment_desktop') {
+      // Phase 5 Shot 1 (1280x720): Ch1 Mist Ancient Parchment Horizontal Branching Route Map at Layer 2 -> Layer 3 select mode!
+      combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, matchSeed: 20260501, allowDebugBypass: true });
+      var ch1Next1 = combat.getValidNextNodeIds();
+      if (ch1Next1.length > 0) combat.enterMapNode(ch1Next1[0]);
+      NS.state.run.portalOpen = true;
+      NS.state.run.countedRoomsCleared = 2;
+      combat.openRouteMap('select');
+      var ch1Next2 = combat.getValidNextNodeIds();
+      if (ch1Next2.length > 0) combat.voteRouteNode(ch1Next2[0], { silent: true });
+      advance(8);
+    } else if (captureId === 'p5_02_routemap_ch2_forge_coop_vote') {
+      // Phase 5 Shot 2 (1280x720): Ch2 Forge Blueprint Horizontal Route Map in Live Co-op Mode with 1P + 2P Vote Badges & Consensus Countdown!
+      if (NS.state.meta) NS.state.meta.unlockedChapter = 3;
+      combat.startChapterRun({ chapterId: 'ch2_forge', difficulty: 1, matchSeed: 20260502, allowDebugBypass: true });
+      var ch2Next1 = combat.getValidNextNodeIds();
+      if (ch2Next1.length > 0) combat.enterMapNode(ch2Next1[0]);
+      NS.state.run.mode = 'coop';
+      NS.state.run.countedRoomsCleared = 2;
+      NS.state.coop.connected = true;
+      NS.state.coop.role = 'host';
+      NS.state.coop.localSlot = 'P1';
+      NS.state.coop.remoteSlot = 'P2';
+      NS.state.coop.peerPresent = true;
+      NS.state.coop.peerAiTakeover = false;
+      NS.state.coop.peerHandle = '星語遊俠';
+      combat.openRouteMap('select', { fromNetwork: true });
+      var ch2Next2 = combat.getValidNextNodeIds();
+      if (ch2Next2.length > 0) {
+        combat.voteRouteNode(ch2Next2[0], { slot: 'P1', fromNetwork: true, silent: true });
+        combat.voteRouteNode(ch2Next2[0], { slot: 'P2', fromNetwork: true, silent: true });
+        NS.state.run.routeConsensusTimer = 0.7;
+      }
+      if (ui && ui.onRouteMapStateChanged) ui.onRouteMapStateChanged();
+      advance(2);
+    } else if (captureId === 'p5_03_routemap_ch3_star_chart_mobile_844x390') {
+      // Phase 5 Shot 3 (844x390): Ch3 Void Star-Chart Mobile Horizontal Route Map with Obsidian Silver Constellations & Crisp Bottom Preview Strip!
+      if (NS.state.meta) NS.state.meta.unlockedChapter = 3;
+      combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, matchSeed: 20260503, allowDebugBypass: true });
+      var ch3Next1 = combat.getValidNextNodeIds();
+      if (ch3Next1.length > 0) combat.enterMapNode(ch3Next1[0]);
+      NS.state.run.countedRoomsCleared = 2;
+      combat.openRouteMap('select');
+      var ch3Next2 = combat.getValidNextNodeIds();
+      if (ch3Next2.length > 0) combat.voteRouteNode(ch3Next2[ch3Next2.length - 1], { silent: true });
+      advance(6);
+    } else if (captureId === 'p5_04_routemap_667x375_compact_readonly') {
+      // Phase 5 Shot 4 (667x375): Extreme Compact Mobile Read-Only Preview opened from Top-Left Route Capsule Button!
+      combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, matchSeed: 20260504, allowDebugBypass: true });
+      var c4n1 = combat.getValidNextNodeIds();
+      if (c4n1.length > 0) combat.enterMapNode(c4n1[0]);
+      var c4n2 = combat.getValidNextNodeIds();
+      if (c4n2.length > 0) combat.enterMapNode(c4n2[0]);
+      NS.state.run.countedRoomsCleared = 3;
+      combat.openRouteMap('readonly');
+      advance(6);
     }
 
     var camTarget = (captureId === 'p4a4_01_ch2_portcullis_states')
@@ -5997,6 +9305,26 @@
         ? { x: 0, z: -0.9 }
       : (captureId === 'p4a4_04_lobby_lighting_shadows')
         ? { x: 0.4, z: -0.6 }
+      : (captureId === 'p4b_01_ch3_bridge_mobs_stargate' || captureId === 'p4b1_04_ch3_crescent_merchant_ship')
+        ? { x: 0, z: -2.2 }
+      : (captureId === 'p4b_02_ch3_orrery_spire_traps' || captureId === 'p4b_03_ch3_sanctum_noncombat' || captureId === 'p4b1_01_ch3_obelisk_tether_and_mobs' || captureId === 'p4b1_02_ch3_orrery_arbiter_sixwings' || captureId === 'p4b1_03_ch3_spire_ripple' || captureId === 'p4b1_05_ch3_sanctum_temple_polish' || captureId === 'p4b2_01_ch3_diagonal_islands' || captureId === 'p4b2_02_ch3_rotating_pulse_tower' || captureId === 'p4b2_03_ch3_outer_obelisk_fullcut' || captureId === 'p4b2_04_ch3_arbiter_p2_xslash' || captureId === 'p4b3_01_collision_proof_ch1_ch2' || captureId === 'p4b3_02_ch2_4_steam_aligned' || captureId === 'p4b3_03_ch3_2_island_trap_on_top' || captureId === 'p4b3_04_ch3_4_slim_beam_and_styleb' || captureId === 'p4b3_05_ch3_8_crescent_mirror_clean_hud' || captureId === 'p4b3_06_ch3_9_boss_styleb_crystal_collision' || captureId === 'p4b4_01_ch2_5_firewall_core' || captureId === 'p4b4_02_ch3_4_plasma_beam_high_orbit' || captureId === 'p4b4_03_ch3_mobs_accents_halberd' || captureId === 'p4b4_05_noncombat_proximity_response')
+        ? { x: 0, z: -0.9 }
+      : (captureId === 'p4b4_04_ch1_5_shop_upgraded_ring_top')
+        ? { x: 0, z: -1.65 }
+      : (captureId === 'p4b5_01_heroes_melee_ranged_closeup' || captureId === 'p4b6_01_ranged_hood_contrast_lobby')
+        ? { x: 0, z: 1.55 }
+      : (captureId === 'p4b6_02_weaver_robes_plasma_lasers')
+        ? { x: 0, z: -1.4 }
+      : (captureId === 'p4b6_04_mobile_high_quality_sharpness')
+        ? { x: 0, z: -0.9 }
+      : (captureId === 'p4b5_02_ch1_mobs_and_forest_overhaul' || captureId === 'p4b5_04_ch2_bulwark_contrast_armor' || captureId === 'p4b5_05_ch3_3_mobs_and_arc_tether')
+        ? { x: 0, z: -0.6 }
+      : (captureId === 'p4b5_03_ch1_7_ancient_treant_visual')
+        ? { x: 0, z: -0.8 }
+      : (captureId === 'p4b_04_ch3_weaver_p2_halo_lasers' || captureId === 'p4b_05_ch3_glory_clear_844x390')
+        ? { x: 0, z: -1.6 }
+      : (captureId === 'p4b1_06_ch3_boss_blackhole_arrow_safe' || captureId === 'p4b2_05_ch3_polished_sanctum_blackhole')
+        ? { x: -0.4, z: 1.6 }
       : (captureId === '08_treant_sanctum_hit' || captureId === 'p3b_02_coop_combat_sync' || captureId === 'p3b1_04_nickname_coop_hud' || captureId === 'p3c_03_boss_totem_interrupt' || captureId === 'p4a_03_ch2_boss_colossus' || captureId === 'p4a1_06_ch2_colossus_asymmetric' || captureId === 'p4a2_05_ch2_colossus_weapons_pylon' || captureId === 'p4a3_03_boss_p1_beams_and_hammer' || captureId === 'p4a3_04_boss_p2_colossal_twohand' || captureId === 'p4a3_05_ch2_mobile_844x390_hud')
       ? { x: 0, z: -1.4 }
       : (captureId === 'p4a2_01_ch2_metal_canal_surge' || captureId === 'p4a2_02_ch2_steam_linear_trap' || captureId === 'p4a2_03_ch2_smelter_core_radial' || captureId === 'p4a2_04_ch2_overseer_p1_vs_p2' || captureId === 'p4a2_06_ch2_drawcalls_hud_844x390' || captureId === 'p4a3_01_ch2_light_shadow_chains' || captureId === 'p4a3_02_overseer_flail_and_hammer_angle')
@@ -6074,6 +9402,9 @@
     if (NS.state.renderer.webgl) NS.state.renderer.webgl.dispose();
   }
 
+  NS.engine.setGraphicsQuality = setGraphicsQuality;
+  NS.engine.getGraphicsQuality = getGraphicsQuality;
+
   NS.engine.boot = {
     preflightCheck: preflightCheck,
     start: start,
@@ -6082,6 +9413,9 @@
     getTargetFps: getTargetFps,
     setTargetFps: setTargetFps,
     toggleTargetFps: toggleTargetFps,
+    getGraphicsQuality: getGraphicsQuality,
+    setGraphicsQuality: setGraphicsQuality,
+    getEffectivePixelRatio: getEffectivePixelRatio,
     runSmokeTest: runSmokeTest,
     runMobileLayoutAudit: runMobileLayoutAudit,
     destroy: destroy

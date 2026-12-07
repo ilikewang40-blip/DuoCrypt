@@ -104,6 +104,18 @@
           upgraded += 1;
           break;
         }
+      } else if (wave[i] === 'void_stalker' || wave[i] === 'rift_guardian') {
+        if (isFirstWaveOfRoom && upgraded === 0 && step >= 2) {
+          wave[i] = 'astral_arbiter';
+          upgraded += 1;
+        } else if (upgraded === 1 && step >= 2) {
+          wave[i] = 'astral_arcanist';
+          upgraded += 1;
+        } else if (upgraded === 2 && step >= 3) {
+          wave[i] = 'void_stalker';
+          upgraded += 1;
+          break;
+        }
       }
     }
     return wave;
@@ -406,6 +418,157 @@
       bossDrBonus: 0.22,
       ventAccelMult: 0.55,
       color: 0xff4500
+    },
+    // ==================== PHASE 4B: CHAPTER 3 VOID SANCTUM ENEMIES + 2-PHASE VOID WEAVER BOSS ====================
+    void_stalker: {
+      id: 'void_stalker',
+      name: '虛空閃現刺客',
+      archetype: 'stalker',
+      isElite: false,
+      isBoss: false,
+      maxHp: 135,
+      maxPoise: 70,
+      speed: 4.55,
+      radius: 0.54,
+      attackRange: 2.35,
+      attackCd: 1.35,
+      windupSec: 0.44,
+      blinkCooldownSec: 4.8,
+      blinkWarnSec: 0.85,
+      dmg: 22,
+      xp: 15,
+      gold: 9,
+      potionCharge: 12,
+      color: 0x9333ea
+    },
+    rift_guardian: {
+      id: 'rift_guardian',
+      name: '裂隙護盾衛兵',
+      archetype: 'bulwark',
+      isElite: false,
+      isBoss: false,
+      maxHp: 215,
+      maxPoise: 130,
+      speed: 2.70,
+      radius: 0.72,
+      attackRange: 2.95,
+      attackCd: 1.50,
+      windupSec: 0.58,
+      frontalBlockArcDeg: 120,
+      frontalBlockDR: 0.65,
+      dmg: 22,
+      xp: 16,
+      gold: 10,
+      potionCharge: 12,
+      color: 0x6d28d9
+    },
+    astral_arcanist: {
+      id: 'astral_arcanist',
+      name: '星界導彈法師',
+      archetype: 'arcanist',
+      isElite: false,
+      isBoss: false,
+      maxHp: 125,
+      maxPoise: 0,
+      speed: 2.90,
+      radius: 0.56,
+      attackRange: 11.6,
+      preferredDist: 8.6,
+      attackCd: 2.15,
+      windupSec: 0.68,
+      projSpeed: 9.8,
+      homingTurnRate: 1.85,
+      dmg: 19,
+      xp: 15,
+      gold: 9,
+      potionCharge: 11,
+      color: 0xa855f7
+    },
+    astral_arbiter: {
+      id: 'astral_arbiter',
+      name: '星界裁決者',
+      archetype: 'elite',
+      isElite: true,
+      isBoss: false,
+      maxHp: 460,
+      maxPoise: 195,
+      speed: 2.95,
+      radius: 0.96,
+      attackRange: 3.6,
+      attackCd: 1.55,
+      windupSec: 0.66,
+      slamRadius: 3.9,
+      dmg: 26,
+      xp: 52,
+      gold: 34,
+      potionCharge: 32,
+      color: 0xc084fc
+    },
+    void_weaver: {
+      id: 'void_weaver',
+      name: '虛空織命者',
+      archetype: 'boss',
+      isElite: true,
+      isBoss: true,
+      hasPoiseArmor: true,
+      poiseArmorDR: 0.35,
+      poiseBreakVulnMult: 1.50,
+      hasTwoBarPhase2: true,
+      fixedPhaseHp: { p1Solo: 3300, p2Solo: 3500 },
+      phaseTransitionSec: 2.2,
+      maxHp: 3300,
+      maxPoise: 340,
+      speed: 3.00,
+      radius: 1.50,
+      attackCd: 1.55,
+      dmg: 28,
+      xp: 240,
+      gold: 180,
+      potionCharge: 100,
+      bossRelicId: 'boss_void_crown',
+      color: 0xc084fc,
+      channelTriggerHpPct: 0.55,
+      channelDurationSec: 4.0,
+      channelInterruptPoise: 170,
+      channelCooldownSec: 21.0,
+      channelFailDmg: 64,
+      channelInterruptStunSec: 4.8,
+      totemDefId: 'void_crystal',
+      totemFirstDelaySec: 8.0,
+      totemCooldownSec: 17.0,
+      totemMaxActive: 2,
+      patterns: [
+        { id: 'weaver_star_fan', name: '星界追蹤齊射', type: 'weaver_star_fan', windup: 0.72, count: 5, dmg: 22 },
+        { id: 'weaver_rift_mines', name: '虛空裂隙地雷', type: 'weaver_rift_mines', windup: 1.40, radius: 2.65, count: 2, dmg: 28 },
+        { id: 'weaver_void_lance', name: '織命星貫波', type: 'fissure_line', windup: 0.78, length: 13.0, width: 2.6, dmg: 30 }
+      ],
+      phase2Patterns: [
+        { id: 'weaver_p2_blink_scythe', name: '閃現雙鐮連斬', type: 'weaver_p2_blink_scythe', windup: 0.78, range: 6.2, arc: 2.45, dmg: 34 },
+        { id: 'weaver_p2_halo_lasers', name: '星界光輪掃射', type: 'weaver_p2_halo_lasers', windup: 1.50, duration: 3.4, length: 13.4, dmg: 18 },
+        { id: 'weaver_p2_gravity_pull', name: '黑洞引力奇點', type: 'weaver_p2_gravity_pull', windup: 0.90, duration: 2.6, pullStrength: 3.6, radius: 10.5, dmg: 26 }
+      ]
+    },
+    void_crystal: {
+      id: 'void_crystal',
+      name: '虛空裂隙水晶',
+      archetype: 'totem',
+      isElite: false,
+      isBoss: false,
+      isTotem: true,
+      maxHp: 140,
+      maxPoise: 0,
+      speed: 0,
+      radius: 0.66,
+      attackRange: 0,
+      attackCd: 99,
+      windupSec: 0,
+      dmg: 0,
+      xp: 18,
+      gold: 12,
+      potionCharge: 16,
+      healBossPctPerSec: 0.007,
+      bossDrBonus: 0.22,
+      color: 0xc084fc
     }
   };
 
@@ -453,7 +616,31 @@
     'ch2_boss_arena'
   ];
 
-  var ALL_SCENE_VARIANTS = Object.assign({}, CH1_SCENE_VARIANTS, CH2_SCENE_VARIANTS);
+  var CH3_SCENE_VARIANTS = {
+    ch3_star_vestibule: { id: 'ch3_star_vestibule', name: '星紋前廳', roomType: 'combat', chapterId: 'ch3_void', ventCount: 4 },
+    ch3_rift_bridge: { id: 'ch3_rift_bridge', name: '裂隙斷橋', roomType: 'combat', chapterId: 'ch3_void', ventCount: 4 },
+    ch3_obelisk_court: { id: 'ch3_obelisk_court', name: '方尖碑庭', roomType: 'combat', chapterId: 'ch3_void', ventCount: 4 },
+    ch3_astral_orrery: { id: 'ch3_astral_orrery', name: '星象儀廳', roomType: 'elite', chapterId: 'ch3_void', ventCount: 4 },
+    ch3_void_spire: { id: 'ch3_void_spire', name: '虛空尖塔台', roomType: 'elite', chapterId: 'ch3_void', ventCount: 4 },
+    ch3_astral_merchant: { id: 'ch3_astral_merchant', name: '星界浮空商船', roomType: 'shop', chapterId: 'ch3_void', ventCount: 0 },
+    ch3_starlight_sanctum: { id: 'ch3_starlight_sanctum', name: '星輝冥想聖壇', roomType: 'camp', chapterId: 'ch3_void', ventCount: 0 },
+    ch3_fate_astrolabe: { id: 'ch3_fate_astrolabe', name: '命運星盤古碑', roomType: 'event', chapterId: 'ch3_void', ventCount: 0 },
+    ch3_boss_sanctum: { id: 'ch3_boss_sanctum', name: '虛空織命聖殿', roomType: 'boss', chapterId: 'ch3_void', ventCount: 4 }
+  };
+
+  var CH3_SCENE_VARIANT_LIST = [
+    'ch3_star_vestibule',
+    'ch3_rift_bridge',
+    'ch3_obelisk_court',
+    'ch3_astral_orrery',
+    'ch3_void_spire',
+    'ch3_astral_merchant',
+    'ch3_starlight_sanctum',
+    'ch3_fate_astrolabe',
+    'ch3_boss_sanctum'
+  ];
+
+  var ALL_SCENE_VARIANTS = Object.assign({}, CH1_SCENE_VARIANTS, CH2_SCENE_VARIANTS, CH3_SCENE_VARIANTS);
 
   var CHAPTERS = {
     ch1_mist: {
@@ -507,11 +694,21 @@
       id: 'ch3_void',
       index: 2,
       name: '第三章：虛空聖殿',
-      implemented: false,
-      reservedSceneNames: ['星蝕石階', '裂隙長廊', '虛空星環壇', '鏡面遺碑', '星界黑市篷', '微光結界火', '終焉王座圓殿'],
-      theme: { bgHex: 0x0e0a1b, fogHex: 0x140d26, floorHex: 0x1e1730, pillarHex: 0x352754, accentHex: 0xc084fc, hazardColor: 0x9333ea },
-      bossId: 'boss_void_sovereign',
-      bossRelicId: 'boss_void_crown'
+      implemented: true,
+      sceneVariants: CH3_SCENE_VARIANT_LIST.slice(),
+      theme: { bgHex: 0x0b0818, fogHex: 0x120b24, floorHex: 0x1b142e, pillarHex: 0x352754, accentHex: 0xc084fc, hazardColor: 0x9333ea },
+      bossId: 'void_weaver',
+      bossRelicId: 'boss_void_crown',
+      normalWaves: [
+        ['rift_guardian', 'rift_guardian', 'void_stalker', 'void_stalker', 'astral_arcanist', 'astral_arcanist'],
+        ['rift_guardian', 'rift_guardian', 'void_stalker', 'void_stalker', 'void_stalker', 'astral_arcanist', 'astral_arcanist'],
+        ['rift_guardian', 'rift_guardian', 'void_stalker', 'void_stalker', 'void_stalker', 'astral_arcanist', 'astral_arcanist', 'astral_arcanist']
+      ],
+      eliteWaves: [
+        ['astral_arbiter', 'rift_guardian', 'rift_guardian', 'void_stalker', 'astral_arcanist', 'astral_arcanist'],
+        ['astral_arbiter', 'rift_guardian', 'void_stalker', 'void_stalker', 'astral_arcanist', 'astral_arcanist']
+      ],
+      ambushWave: ['rift_guardian', 'rift_guardian', 'void_stalker', 'void_stalker', 'astral_arcanist', 'astral_arcanist']
     }
   };
 
@@ -519,56 +716,444 @@
     return ALL_SCENE_VARIANTS[variantId] || CH1_SCENE_VARIANTS.ch1_moss_courtyard;
   }
 
-  function generateChapterMap(chapterId) {
-    var ch = CHAPTERS[chapterId] || CHAPTERS.ch1_mist;
-    var extraBranchCount = NS.utils.prng() < 0.5 ? 1 : 2;
-    var nodes;
+  // ==================== PHASE 5: DETERMINISTIC 9-LAYER BRANCHING EXPEDITION ROUTE MAP GENERATOR ====================
+  function createLocalMulberry32(seedVal) {
+    var a = (seedVal >>> 0) || 0x9e3779b9;
+    return function () {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
 
-    if (ch.id === 'ch2_forge') {
-      nodes = [
-        { id: 'n_start', type: 'combat', sceneVariant: 'ch2_obsidian_hall', sceneName: '黑曜鑄廳', label: '熔坊入口 · 黑曜鑄廳', counted: true, tier: 0, lane: 1, next: ['n_2a', 'n_2b'] },
-        { id: 'n_2a', type: 'combat', sceneVariant: 'ch2_magma_canal', sceneName: '熔流運河', label: '赤流渠道 · 熔流運河', counted: true, tier: 1, lane: 0, next: ['n_3a', 'n_shop'] },
-        { id: 'n_2b', type: 'event', sceneVariant: 'ch2_forge_event', sceneName: '鍛造秘碑', label: '古鍛銘碑 · 鍛造秘碑', counted: true, tier: 1, lane: 2, next: ['n_3b', 'n_shop'] },
-        { id: 'n_shop', type: 'shop', sceneVariant: 'ch2_forge_merchant', sceneName: '鍛造行商營位', label: '熔爐行商 · 鍛造行商營位', counted: false, tier: 2, lane: 1, next: ['n_3a', 'n_3b'] },
-        { id: 'n_3a', type: 'elite', sceneVariant: 'ch2_steam_gallery', sceneName: '蒸氣管廊', label: '監工巡哨 · 蒸氣管廊', counted: true, tier: 3, lane: 0, next: ['n_4_main', 'n_4_side'] },
-        { id: 'n_3b', type: 'combat', sceneVariant: 'ch2_anvil_yard', sceneName: '巨砧試煉場', label: '鐵砧校場 · 巨砧試煉場', counted: true, tier: 3, lane: 2, next: ['n_4_main', 'n_4_side'] },
-        { id: 'n_4_main', type: 'combat', sceneVariant: 'ch2_anvil_yard', sceneName: '巨砧試煉場', label: '高壓鑄道 · 巨砧試煉場', counted: true, tier: 4, lane: 0, next: ['n_camp'] },
-        { id: 'n_4_side', type: 'event', sceneVariant: 'ch2_forge_event', sceneName: '鍛造秘碑', label: '餘燼秘碑 · 鍛造秘碑', counted: true, tier: 4, lane: 2, next: extraBranchCount === 2 ? ['n_5_side'] : ['n_5_elite'] }
-      ];
-      if (extraBranchCount === 2) {
-        nodes.push({ id: 'n_5_side', type: 'combat', sceneVariant: 'ch2_magma_canal', sceneName: '熔流運河', label: '熔流深道 · 熔流運河', counted: true, tier: 5, lane: 2, next: ['n_5_elite'] });
-      }
-      nodes.push({ id: 'n_5_elite', type: 'elite', sceneVariant: 'ch2_foundry_core', sceneName: '爐心精煉台', label: '熔爐試煉 · 爐心精煉台', counted: true, tier: extraBranchCount === 2 ? 6 : 5, lane: 2, next: ['n_camp'] });
-      nodes.push({ id: 'n_camp', type: 'camp', sceneVariant: 'ch2_ember_camp', sceneName: '淬火冷泉站', label: '冷泉休整 · 淬火冷泉站', counted: false, tier: extraBranchCount === 2 ? 7 : 6, lane: 1, next: ['n_boss'] });
-      nodes.push({ id: 'n_boss', type: 'boss', sceneVariant: 'ch2_boss_arena', sceneName: '熔核鍛造大殿', label: '熔核鍛造巨像 · 熔核鍛造大殿', counted: true, tier: extraBranchCount === 2 ? 8 : 7, lane: 1, next: [] });
-    } else {
-      nodes = [
-        { id: 'n_start', type: 'combat', sceneVariant: 'ch1_moss_courtyard', sceneName: '苔石前庭', label: '迷霧入口 · 苔石前庭', counted: true, tier: 0, lane: 1, next: ['n_2a', 'n_2b'] },
-        { id: 'n_2a', type: 'combat', sceneVariant: 'ch1_moss_courtyard', sceneName: '苔石前庭', label: '殘破石庭 · 苔石前庭', counted: true, tier: 1, lane: 0, next: ['n_3a', 'n_shop'] },
-        { id: 'n_2b', type: 'event', sceneVariant: 'ch1_ancient_spring', sceneName: '秘境古碑幽泉', label: '神祕湧泉 · 秘境古碑幽泉', counted: true, tier: 1, lane: 2, next: ['n_3b', 'n_shop'] },
-        { id: 'n_shop', type: 'shop', sceneVariant: 'ch1_merchant_camp', sceneName: '行商篷車營位', label: '遺跡行商 · 行商篷車營位', counted: false, tier: 2, lane: 1, next: ['n_3a', 'n_3b'] },
-        { id: 'n_3a', type: 'elite', sceneVariant: 'ch1_spirit_altar', sceneName: '巨石靈火祭壇', label: '重衛石庭 · 巨石靈火祭壇（菁英）', counted: true, tier: 3, lane: 0, next: ['n_4_main', 'n_4_side'] },
-        { id: 'n_3b', type: 'combat', sceneVariant: 'ch1_shadow_path', sceneName: '幽林古道', label: '孢子深林 · 幽林古道', counted: true, tier: 3, lane: 2, next: ['n_4_main', 'n_4_side'] },
-        { id: 'n_4_main', type: 'combat', sceneVariant: 'ch1_shadow_path', sceneName: '幽林古道', label: '古樹前哨 · 幽林古道', counted: true, tier: 4, lane: 0, next: ['n_camp'] },
-        { id: 'n_4_side', type: 'event', sceneVariant: 'ch1_ancient_spring', sceneName: '秘境古碑幽泉', label: '隱秘古碑 · 秘境古碑幽泉（支線）', counted: true, tier: 4, lane: 2, next: extraBranchCount === 2 ? ['n_5_side'] : ['n_5_elite'] }
-      ];
-
-      if (extraBranchCount === 2) {
-        nodes.push({ id: 'n_5_side', type: 'combat', sceneVariant: 'ch1_shadow_path', sceneName: '幽林古道', label: '腐霧裂谷 · 幽林古道（支線）', counted: true, tier: 5, lane: 2, next: ['n_5_elite'] });
-      }
-
-      nodes.push({ id: 'n_5_elite', type: 'elite', sceneVariant: 'ch1_spirit_altar', sceneName: '巨石靈火祭壇', label: '秘林試煉 · 巨石靈火祭壇（菁英）', counted: true, tier: extraBranchCount === 2 ? 6 : 5, lane: 2, next: ['n_camp'] });
-      nodes.push({ id: 'n_camp', type: 'camp', sceneVariant: 'ch1_shelter_fire', sceneName: '遺跡避風篝火', label: '休整營地 · 遺跡避風篝火', counted: false, tier: extraBranchCount === 2 ? 7 : 6, lane: 1, next: ['n_boss'] });
-      nodes.push({ id: 'n_boss', type: 'boss', sceneVariant: 'ch1_treant_sanctum', sceneName: '古樹聖心圓壇', label: '遠古樹靈守衛 · 古樹聖心圓壇（Boss）', counted: true, tier: extraBranchCount === 2 ? 8 : 7, lane: 1, next: [] });
+  function getChapterRoutePools(chapterId) {
+    if (chapterId === 'ch3_void') {
+      return {
+        themeKey: 'void_starchart',
+        startScene: 'ch3_star_vestibule',
+        combatScenes: ['ch3_star_vestibule', 'ch3_rift_bridge', 'ch3_obelisk_court', 'ch3_astral_orrery', 'ch3_void_spire'],
+        eliteScenes: ['ch3_astral_orrery', 'ch3_void_spire', 'ch3_obelisk_court', 'ch3_rift_bridge', 'ch3_star_vestibule'],
+        shopScene: 'ch3_astral_merchant',
+        campScene: 'ch3_starlight_sanctum',
+        eventScene: 'ch3_fate_astrolabe',
+        bossScene: 'ch3_boss_sanctum'
+      };
     }
+    if (chapterId === 'ch2_forge') {
+      return {
+        themeKey: 'forge_blueprint',
+        startScene: 'ch2_obsidian_hall',
+        combatScenes: ['ch2_obsidian_hall', 'ch2_magma_canal', 'ch2_anvil_yard', 'ch2_steam_gallery', 'ch2_foundry_core'],
+        eliteScenes: ['ch2_steam_gallery', 'ch2_foundry_core', 'ch2_anvil_yard', 'ch2_magma_canal', 'ch2_obsidian_hall'],
+        shopScene: 'ch2_forge_merchant',
+        campScene: 'ch2_ember_camp',
+        eventScene: 'ch2_forge_event',
+        bossScene: 'ch2_boss_arena'
+      };
+    }
+    return {
+      themeKey: 'mist_parchment',
+      startScene: 'ch1_moss_courtyard',
+      combatScenes: ['ch1_moss_courtyard', 'ch1_shadow_path', 'ch1_spirit_altar'],
+      eliteScenes: ['ch1_spirit_altar', 'ch1_shadow_path', 'ch1_moss_courtyard'],
+      shopScene: 'ch1_merchant_camp',
+      campScene: 'ch1_shelter_fire',
+      eventScene: 'ch1_ancient_spring',
+      bossScene: 'ch1_treant_sanctum'
+    };
+  }
+
+  function isCombatLikeType(t) {
+    return t === 'combat' || t === 'elite';
+  }
+
+  function getDifficultyTierLabel(layer, type) {
+    if (type === 'boss') return '終局';
+    if (type === 'shop' || type === 'camp') return '整備';
+    if (type === 'event') return '奇遇';
+    if (type === 'elite') return layer >= 7 ? '極危' : '高壓';
+    if (layer <= 2) return '初階';
+    if (layer <= 4) return '中階';
+    if (layer <= 6) return '高壓';
+    return '終盤';
+  }
+
+  function getRewardTagLabel(type) {
+    if (type === 'boss') return '傳說遺物';
+    if (type === 'elite') return '必掉遺物';
+    if (type === 'shop') return '補給遺物';
+    if (type === 'camp') return '恢復強化';
+    if (type === 'event') return '隨機奇遇';
+    return '流派強化';
+  }
+
+  function generateChapterRouteMap(chapterId, matchSeed) {
+    var ch = CHAPTERS[chapterId] || CHAPTERS.ch1_mist;
+    var pools = getChapterRoutePools(ch.id);
+    var chHash = ch.id === 'ch3_void' ? 0x3a91c5d7 : (ch.id === 'ch2_forge' ? 0x2f5e8b43 : 0x1d7c4a29);
+    var seedInt = (((matchSeed === undefined || matchSeed === null ? 1337 : (matchSeed | 0)) >>> 0) ^ chHash) >>> 0;
+    var rng = createLocalMulberry32(seedInt);
+
+    function rInt(min, max) {
+      return min + Math.floor(rng() * (max - min + 1));
+    }
+
+    function rShuffle(arr) {
+      var copy = arr.slice();
+      for (var i = copy.length - 1; i > 0; i--) {
+        var j = Math.floor(rng() * (i + 1));
+        var tmp = copy[i]; copy[i] = copy[j]; copy[j] = tmp;
+      }
+      return copy;
+    }
+
+    // 1. Build 9 layers: Layer 1 (1), Layers 2..8 (2..3), Layer 9 Boss (1)
+    // Guaranteed combat/elite layers: {1, 2, 4, 5, 7} => minimum 5 combat/elite on EVERY path, ZERO consecutive non-combat!
+    var layerCounts = [1, rInt(2, 3), rInt(2, 3), rInt(2, 3), rInt(2, 3), rInt(2, 3), rInt(2, 3), rInt(2, 3), 1];
+    var layers = [];
+
+    for (var lIdx = 0; lIdx < 9; lIdx++) {
+      var layerNum = lIdx + 1;
+      var cnt = layerCounts[lIdx];
+      var types = [];
+      if (layerNum === 1) {
+        types = ['combat'];
+      } else if (layerNum === 2) {
+        for (var c2 = 0; c2 < cnt; c2++) types.push('combat');
+      } else if (layerNum === 3) {
+        types = cnt === 2 ? rShuffle(['combat', rng() < 0.5 ? 'event' : 'shop']) : rShuffle(['combat', 'event', 'shop']);
+      } else if (layerNum === 4) {
+        for (var c4 = 0; c4 < cnt; c4++) types.push('combat');
+      } else if (layerNum === 5) {
+        types = cnt === 2 ? rShuffle(['elite', 'combat']) : rShuffle(['elite', 'combat', rng() < 0.45 ? 'elite' : 'combat']);
+      } else if (layerNum === 6) {
+        types = cnt === 2
+          ? rShuffle([rng() < 0.5 ? 'shop' : 'camp', rng() < 0.5 ? 'elite' : 'combat'])
+          : rShuffle(['shop', 'camp', rng() < 0.55 ? 'elite' : 'combat']);
+      } else if (layerNum === 7) {
+        types = cnt === 2 ? rShuffle(['elite', 'combat']) : rShuffle(['elite', 'combat', rng() < 0.5 ? 'elite' : 'combat']);
+      } else if (layerNum === 8) {
+        types = cnt === 2 ? rShuffle(['camp', 'shop']) : rShuffle(['camp', 'shop', 'elite']);
+      } else {
+        types = ['boss'];
+      }
+
+      var layerNodes = [];
+      for (var lane = 0; lane < cnt; lane++) {
+        var id = layerNum === 1 ? 'n_start' : (layerNum === 9 ? 'n_boss' : ('n_l' + layerNum + '_' + lane));
+        var jx = (layerNum === 1 || layerNum === 9) ? 0 : Math.round((rng() - 0.5) * 24);
+        var jy = (layerNum === 1 || layerNum === 9) ? 0 : Math.round((rng() - 0.5) * 26);
+        layerNodes.push({
+          id: id,
+          layer: layerNum,
+          tier: layerNum - 1,
+          lane: lane,
+          laneCount: cnt,
+          jitterX: jx,
+          jitterY: jy,
+          type: types[lane],
+          sceneId: '',
+          sceneVariant: '',
+          roomName: '',
+          sceneName: '',
+          label: '',
+          difficultyTier: '',
+          rewardTag: '',
+          counted: false,
+          nextIds: [],
+          next: [],
+          _parents: []
+        });
+      }
+      layers.push(layerNodes);
+    }
+
+    // 2. Wire strictly planar zero-crossing monotonic edges with child in-degree <= 2 across Layers 1..8!
+    function link(parent, child) {
+      if (parent.nextIds.indexOf(child.id) === -1) {
+        parent.nextIds.push(child.id);
+        child._parents.push(parent);
+      }
+    }
+
+    for (var li = 0; li < 8; li++) {
+      var curL = layers[li];
+      var nxtL = layers[li + 1];
+      var a = curL.length;
+      var b = nxtL.length;
+
+      if (a === 1) {
+        for (var j1 = 0; j1 < b; j1++) link(curL[0], nxtL[j1]);
+      } else if (b === 1) {
+        for (var i1 = 0; i1 < a; i1++) link(curL[i1], nxtL[0]);
+      } else if (a === 2 && b === 2) {
+        link(curL[0], nxtL[0]);
+        link(curL[1], nxtL[1]);
+        if (rng() < 0.5) link(curL[0], nxtL[1]);
+        else link(curL[1], nxtL[0]);
+      } else if (a === 2 && b === 3) {
+        link(curL[0], nxtL[0]);
+        link(curL[0], nxtL[1]);
+        link(curL[1], nxtL[1]);
+        link(curL[1], nxtL[2]);
+      } else if (a === 3 && b === 2) {
+        link(curL[0], nxtL[0]);
+        link(curL[2], nxtL[1]);
+        var midMode = rng();
+        if (midMode < 0.45) {
+          link(curL[1], nxtL[0]);
+          link(curL[1], nxtL[1]);
+        } else if (midMode < 0.72) {
+          link(curL[1], nxtL[0]);
+        } else {
+          link(curL[1], nxtL[1]);
+        }
+      } else {
+        // 3 -> 3 strictly planar, max child in-degree <= 2!
+        link(curL[0], nxtL[0]);
+        link(curL[1], nxtL[1]);
+        link(curL[2], nxtL[2]);
+        var branchMode = Math.floor(rng() * 4);
+        if (branchMode === 0) {
+          link(curL[0], nxtL[1]);
+          link(curL[1], nxtL[2]);
+        } else if (branchMode === 1) {
+          link(curL[1], nxtL[0]);
+          link(curL[2], nxtL[1]);
+        } else if (branchMode === 2) {
+          link(curL[0], nxtL[1]);
+        } else {
+          link(curL[2], nxtL[1]);
+        }
+      }
+    }
+
+    // 3. Deterministic DP Guard: Enforce 5 <= combatCount <= 7 on EVERY path from Layer 1 through Layer 8!
+    function computePathCombatBounds() {
+      for (var lx = 0; lx < 8; lx++) {
+        var ln = layers[lx];
+        for (var nx = 0; nx < ln.length; nx++) {
+          var nd = ln[nx];
+          var selfAdd = isCombatLikeType(nd.type) ? 1 : 0;
+          if (lx === 0) {
+            nd._minC = selfAdd;
+            nd._maxC = selfAdd;
+          } else {
+            var mn = 99;
+            var mx = 0;
+            for (var pi = 0; pi < nd._parents.length; pi++) {
+              mn = Math.min(mn, nd._parents[pi]._minC);
+              mx = Math.max(mx, nd._parents[pi]._maxC);
+            }
+            nd._minC = mn + selfAdd;
+            nd._maxC = mx + selfAdd;
+          }
+        }
+      }
+    }
+
+    computePathCombatBounds();
+    // If any Layer-8 elite node can reach 8 combats, convert it to camp/shop (and optionally place elite on a <=6 lane!)
+    var l8 = layers[7];
+    var placedL8Elite = false;
+    for (var e8 = 0; e8 < l8.length; e8++) {
+      var n8 = l8[e8];
+      if (n8.type === 'elite') {
+        if (n8._maxC > 7) {
+          n8.type = (e8 % 2 === 0) ? 'camp' : 'shop';
+        } else {
+          placedL8Elite = true;
+        }
+      }
+    }
+    if (!placedL8Elite && l8.length === 3) {
+      for (var e8b = 0; e8b < l8.length; e8b++) {
+        if (l8[e8b].type !== 'camp' && l8[e8b]._maxC <= 6) {
+          l8[e8b].type = 'elite';
+          break;
+        }
+      }
+    }
+    computePathCombatBounds();
+
+    // 4. Assign distinct scenes layer-by-layer (ZERO adjacent combat/elite scene duplicates!)
+    var sceneUseCount = {};
+    for (var ls = 0; ls < 9; ls++) {
+      var row = layers[ls];
+      var usedInRow = [];
+      for (var ns = 0; ns < row.length; ns++) {
+        var node = row[ns];
+        var chosenScene = pools.startScene;
+        if (node.type === 'boss') {
+          chosenScene = pools.bossScene;
+        } else if (node.type === 'shop') {
+          chosenScene = pools.shopScene;
+        } else if (node.type === 'camp') {
+          chosenScene = pools.campScene;
+        } else if (node.type === 'event') {
+          chosenScene = pools.eventScene;
+        } else if (ls === 0) {
+          chosenScene = pools.startScene;
+        } else {
+          var parentScenes = [];
+          for (var ps = 0; ps < node._parents.length; ps++) {
+            var par = node._parents[ps];
+            if (isCombatLikeType(par.type) && par.sceneId) {
+              parentScenes.push(par.sceneId);
+            }
+          }
+          var basePool = node.type === 'elite' ? pools.eliteScenes : pools.combatScenes;
+          var candidates = [];
+          for (var ci = 0; ci < basePool.length; ci++) {
+            if (parentScenes.indexOf(basePool[ci]) === -1) candidates.push(basePool[ci]);
+          }
+          if (!candidates.length) candidates = basePool.slice();
+          // Prefer scenes not yet used in this same layer AND least-used overall for maximum variety
+          candidates.sort(function (sA, sB) {
+            var rowPenA = usedInRow.indexOf(sA) !== -1 ? 10 : 0;
+            var rowPenB = usedInRow.indexOf(sB) !== -1 ? 10 : 0;
+            var cntA = (sceneUseCount[sA] || 0) + rowPenA;
+            var cntB = (sceneUseCount[sB] || 0) + rowPenB;
+            return cntA - cntB;
+          });
+          var topScore = (sceneUseCount[candidates[0]] || 0) + (usedInRow.indexOf(candidates[0]) !== -1 ? 10 : 0);
+          var bestBucket = [];
+          for (var bi = 0; bi < candidates.length; bi++) {
+            var scVal = (sceneUseCount[candidates[bi]] || 0) + (usedInRow.indexOf(candidates[bi]) !== -1 ? 10 : 0);
+            if (scVal === topScore) bestBucket.push(candidates[bi]);
+          }
+          chosenScene = bestBucket[Math.floor(rng() * bestBucket.length)] || candidates[0];
+        }
+
+        var meta = getSceneVariantMeta(chosenScene);
+        node.sceneId = chosenScene;
+        node.sceneVariant = chosenScene;
+        node.roomName = meta.name || chosenScene;
+        node.sceneName = node.roomName;
+        node.difficultyTier = getDifficultyTierLabel(node.layer, node.type);
+        node.rewardTag = getRewardTagLabel(node.type);
+        node.counted = (node.type === 'combat' || node.type === 'elite' || node.type === 'boss');
+        node.label = node.roomName;
+        node.next = node.nextIds.slice();
+        sceneUseCount[chosenScene] = (sceneUseCount[chosenScene] || 0) + 1;
+        usedInRow.push(chosenScene);
+      }
+    }
+
+    var flatNodes = [];
+    for (var lf = 0; lf < layers.length; lf++) {
+      for (var nf = 0; nf < layers[lf].length; nf++) {
+        var fNode = layers[lf][nf];
+        delete fNode._parents;
+        delete fNode._minC;
+        delete fNode._maxC;
+        flatNodes.push(fNode);
+      }
+    }
+
+    // Deterministic FNV-1a hex hash of full DAG topology + coordinates (Host & Guest 100% match verification)
+    var hashStr = ch.id + '|' + seedInt + '|';
+    for (var hi = 0; hi < flatNodes.length; hi++) {
+      var hn = flatNodes[hi];
+      hashStr += hn.id + ':' + hn.layer + ':' + hn.type + ':' + hn.sceneId + ':' + hn.jitterX + ',' + hn.jitterY + '>' + hn.nextIds.join(',') + ';';
+    }
+    var hVal = 2166136261 >>> 0;
+    for (var hc = 0; hc < hashStr.length; hc++) {
+      hVal ^= hashStr.charCodeAt(hc);
+      hVal = Math.imul(hVal, 16777619) >>> 0;
+    }
+    var dagHash = ('00000000' + hVal.toString(16)).slice(-8);
 
     return {
       chapterId: ch.id,
       chapterName: ch.name,
+      themeKey: pools.themeKey,
+      matchSeed: seedInt,
+      hash: dagHash,
+      totalLayers: 9,
       minCountedRooms: 5,
-      maxCountedRooms: 5 + extraBranchCount,
-      nodes: nodes
+      maxCountedRooms: 7,
+      nodes: flatNodes
     };
+  }
+
+  function validateRouteMapDag(mapInfo) {
+    if (!mapInfo || !Array.isArray(mapInfo.nodes) || !mapInfo.nodes.length) {
+      return { ok: false, reason: 'EMPTY_MAP' };
+    }
+    var byId = {};
+    var inDeg = {};
+    for (var i = 0; i < mapInfo.nodes.length; i++) {
+      var n = mapInfo.nodes[i];
+      byId[n.id] = n;
+      inDeg[n.id] = 0;
+    }
+    var consecutiveNonCombat = 0;
+    var adjacentSameScene = 0;
+    var deadEnds = 0;
+    for (var j = 0; j < mapInfo.nodes.length; j++) {
+      var u = mapInfo.nodes[j];
+      var outs = u.nextIds || u.next || [];
+      if (u.layer < 9 && outs.length === 0) deadEnds += 1;
+      for (var k = 0; k < outs.length; k++) {
+        var v = byId[outs[k]];
+        if (!v) return { ok: false, reason: 'MISSING_EDGE_TARGET:' + outs[k] };
+        inDeg[v.id] = (inDeg[v.id] || 0) + 1;
+        if (!isCombatLikeType(u.type) && u.type !== 'boss' && !isCombatLikeType(v.type) && v.type !== 'boss') {
+          consecutiveNonCombat += 1;
+        }
+        if (isCombatLikeType(u.type) && isCombatLikeType(v.type) && u.sceneId === v.sceneId) {
+          adjacentSameScene += 1;
+        }
+      }
+    }
+    var orphans = 0;
+    for (var m = 0; m < mapInfo.nodes.length; m++) {
+      var nd = mapInfo.nodes[m];
+      if (nd.layer > 1 && (inDeg[nd.id] || 0) === 0) orphans += 1;
+    }
+    var minPathCombat = 99;
+    var maxPathCombat = 0;
+    var pathCount = 0;
+    function dfs(nodeId, countSoFar) {
+      var cur = byId[nodeId];
+      if (!cur) return;
+      if (cur.type === 'boss') {
+        pathCount += 1;
+        if (countSoFar < minPathCombat) minPathCombat = countSoFar;
+        if (countSoFar > maxPathCombat) maxPathCombat = countSoFar;
+        return;
+      }
+      var nextC = countSoFar + (isCombatLikeType(cur.type) ? 1 : 0);
+      var edges = cur.nextIds || cur.next || [];
+      for (var ei = 0; ei < edges.length; ei++) dfs(edges[ei], nextC);
+    }
+    dfs('n_start', 0);
+    var ok = (pathCount > 0) &&
+      (minPathCombat >= 5) &&
+      (maxPathCombat <= 7) &&
+      (consecutiveNonCombat === 0) &&
+      (adjacentSameScene === 0) &&
+      (deadEnds === 0) &&
+      (orphans === 0);
+    return {
+      ok: ok,
+      pathCount: pathCount,
+      minPathCombat: minPathCombat,
+      maxPathCombat: maxPathCombat,
+      minCombat: minPathCombat,
+      maxCombat: maxPathCombat,
+      consecutiveNonCombat: consecutiveNonCombat,
+      adjacentSameScene: adjacentSameScene,
+      deadEnds: deadEnds,
+      orphans: orphans
+    };
+  }
+
+  function generateChapterMap(chapterId, matchSeed) {
+    return generateChapterRouteMap(chapterId, matchSeed);
   }
 
   NS.data.chapters = {
@@ -577,6 +1162,8 @@
     sceneVariantList: CH1_SCENE_VARIANT_LIST,
     ch2SceneVariants: CH2_SCENE_VARIANTS,
     ch2SceneVariantList: CH2_SCENE_VARIANT_LIST,
+    ch3SceneVariants: CH3_SCENE_VARIANTS,
+    ch3SceneVariantList: CH3_SCENE_VARIANT_LIST,
     getSceneVariantMeta: getSceneVariantMeta,
     difficulties: DIFFICULTIES,
     economyBaselines: ECONOMY_BASELINES,
@@ -584,6 +1171,8 @@
     coopEvents: COOP_EVENTS,
     getRoomScaling: getRoomScaling,
     getEscalatedWave: getEscalatedWave,
+    generateChapterRouteMap: generateChapterRouteMap,
+    validateRouteMapDag: validateRouteMapDag,
     generateChapterMap: generateChapterMap
   };
 })();
