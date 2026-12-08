@@ -14,28 +14,46 @@
   var _gfxQuality = 'high';
   var _targetAnisotropy = 8;
   var _targetShadowMapSize = 1024;
+  var _targetPbrSize = 1024;
 
   function getTargetAnisotropy() { return _targetAnisotropy; }
   function getTargetShadowMapSize() { return _targetShadowMapSize; }
+  function getTargetProceduralTexSize() { return _targetPbrSize; }
 
-  // Phase 4B.6: Live High/Standard graphics quality switcher (updates anisotropy on all PBR textures & resizes directional shadow maps with zero GPU leak!)
+  // Phase 5.3: Live Ultra / High / Standard 3-tier graphics switcher (DPR, 2048/1024/512 tight shadows, 1024/1024/512 procedural PBR, anisotropy — ZERO GPU leak!)
   function applyGraphicsQualityToScene(renderer, scene, quality) {
-    var mode = (quality === 'standard') ? 'standard' : 'high';
+    var mode = (quality === 'ultra') ? 'ultra' : ((quality === 'standard') ? 'standard' : 'high');
     var maxAniso = 1;
     if (renderer && renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === 'function') {
       maxAniso = Math.max(1, renderer.capabilities.getMaxAnisotropy() || 1);
     }
     var nextAniso = (mode === 'standard') ? Math.min(2, maxAniso) : Math.min(8, maxAniso);
-    var nextShadowSz = (mode === 'standard') ? 512 : 1024;
+    var nextShadowSz = (mode === 'ultra') ? 2048 : ((mode === 'standard') ? 512 : 1024);
+    var nextPbrSz = (mode === 'standard') ? 512 : 1024;
     _gfxQuality = mode;
     _targetAnisotropy = Math.max(1, nextAniso);
     _targetShadowMapSize = nextShadowSz;
+    _targetPbrSize = nextPbrSz;
 
     if (scene && typeof scene.traverse === 'function') {
       var texSlots = ['map', 'bumpMap', 'roughnessMap', 'metalnessMap', 'normalMap', 'emissiveMap'];
       var touchedTex = [];
+      var rebuiltPbrCache = {};
       scene.traverse(function (obj) {
         if (obj.isDirectionalLight && obj.castShadow && obj.shadow) {
+          if (obj.shadow.camera) {
+            if (obj.shadow.camera.right > 13.8) {
+              obj.shadow.camera.left = -13.5;
+              obj.shadow.camera.right = 13.5;
+              obj.shadow.camera.top = 13.5;
+              obj.shadow.camera.bottom = -13.5;
+            }
+            obj.shadow.camera.near = 3;
+            obj.shadow.camera.far = 34;
+            obj.shadow.camera.updateProjectionMatrix();
+          }
+          obj.shadow.bias = -0.00035;
+          if ('normalBias' in obj.shadow) obj.shadow.normalBias = 0.028;
           if (obj.shadow.mapSize.width !== nextShadowSz || obj.shadow.mapSize.height !== nextShadowSz) {
             if (obj.shadow.map) {
               obj.shadow.map.dispose();
@@ -55,6 +73,22 @@
               var tex = mat[texSlots[ti]];
               if (tex && tex.isTexture && !tex.isCubeTexture && !tex.isDataTexture && touchedTex.indexOf(tex) === -1) {
                 touchedTex.push(tex);
+                var ud = tex.userData || null;
+                if (ud && ud.pbrIsCore && ud.pbrKind && ud.pbrSize !== nextPbrSz) {
+                  var cachedSet = rebuiltPbrCache[ud.pbrKind];
+                  if (!cachedSet) {
+                    cachedSet = buildProceduralPbrCanvases(ud.pbrKind, nextPbrSz);
+                    rebuiltPbrCache[ud.pbrKind] = cachedSet;
+                  }
+                  var nextImg = ud.pbrSlot === 'bumpMap'
+                    ? cachedSet.bmpC
+                    : (ud.pbrSlot === 'roughnessMap' ? cachedSet.rghC : cachedSet.colC);
+                  if (nextImg) {
+                    tex.image = nextImg;
+                    ud.pbrSize = nextPbrSz;
+                    tex.needsUpdate = true;
+                  }
+                }
                 if (tex.anisotropy !== _targetAnisotropy) {
                   tex.anisotropy = _targetAnisotropy;
                   tex.needsUpdate = true;
@@ -69,7 +103,8 @@
       quality: _gfxQuality,
       anisotropy: _targetAnisotropy,
       maxAnisotropy: maxAniso,
-      shadowMapSize: _targetShadowMapSize
+      shadowMapSize: _targetShadowMapSize,
+      proceduralTexSize: _targetPbrSize
     };
   }
 
@@ -393,35 +428,32 @@
     return n - Math.floor(n);
   }
 
-  // Phase 2.9b: 8 Distinct Biome 3-Map Linked PBR Procedural Generator (Albedo + BumpMap + RoughnessMap), purely deterministic!
-  function getProceduralPBRSet(THREE, kind, tracker) {
-    function makeTex(canvas, isColor, repX, repY, clampEdge) {
-      var tex = new THREE.CanvasTexture(canvas);
-      tex.wrapS = clampEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
-      tex.wrapT = clampEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
-      tex.encoding = isColor ? THREE.sRGBEncoding : THREE.LinearEncoding;
-      tex.repeat.set(repX, repY);
-      tex.anisotropy = Math.max(1, _targetAnisotropy);
-      tex.needsUpdate = true;
-      return tex;
+  // Phase 5.3: 3-Map Linked PBR Procedural Canvas Builder (1024x1024 core floors/obsidian/silver/bark on high & ultra; 512x512 on standard — 100% deterministic!)
+  function buildProceduralPbrCanvases(kind, targetCoreSize) {
+    var isCh2Floor = (kind.indexOf('floor_ch2_') === 0);
+    var isCh3Floor = (kind.indexOf('floor_ch3_') === 0);
+    var isRadialArena = isCh2Floor || isCh3Floor || (kind === 'floor_spirit_altar' || kind === 'floor_treant_sanctum' || kind === 'floor_shadow_path' || kind === 'floor_merchant_camp' || kind === 'floor_shelter_fire' || kind === 'floor_moss_courtyard' || kind === 'floor_ancient_spring');
+    var isLargeFloor = isRadialArena || (kind === 'floor_lobby_flagstone' || kind === 'lobby_stone' || kind === 'ruins_moss_stone' || kind === 'ruins_shadow_stone' || kind === 'ruins_altar_stone');
+    var isCoreHighRes = isLargeFloor || (kind === 'ch3_obsidian_rock' || kind === 'ch3_brushed_silver' || kind === 'ch1_ancient_bark');
+    var size = isLargeFloor ? 512 : 128;
+    var corePx = (targetCoreSize === 512) ? 512 : 1024;
+    var canvasSize = isCoreHighRes ? corePx : size;
+
+    var colC = document.createElement('canvas'); colC.width = canvasSize; colC.height = canvasSize;
+    var bmpC = document.createElement('canvas'); bmpC.width = canvasSize; bmpC.height = canvasSize;
+    var rghC = document.createElement('canvas'); rghC.width = canvasSize; rghC.height = canvasSize;
+
+    var cCtx = colC.getContext('2d');
+    var bCtx = bmpC.getContext('2d');
+    var rCtx = rghC.getContext('2d');
+    var scaleRatio = canvasSize / size;
+    if (scaleRatio !== 1) {
+      cCtx.scale(scaleRatio, scaleRatio);
+      bCtx.scale(scaleRatio, scaleRatio);
+      rCtx.scale(scaleRatio, scaleRatio);
     }
 
-    function buildSet() {
-      var isCh2Floor = (kind.indexOf('floor_ch2_') === 0);
-      var isCh3Floor = (kind.indexOf('floor_ch3_') === 0);
-      var isRadialArena = isCh2Floor || isCh3Floor || (kind === 'floor_spirit_altar' || kind === 'floor_treant_sanctum' || kind === 'floor_shadow_path' || kind === 'floor_merchant_camp' || kind === 'floor_shelter_fire' || kind === 'floor_moss_courtyard' || kind === 'floor_ancient_spring');
-      var isLargeFloor = isRadialArena || (kind === 'floor_lobby_flagstone' || kind === 'lobby_stone' || kind === 'ruins_moss_stone' || kind === 'ruins_shadow_stone' || kind === 'ruins_altar_stone');
-      var size = isLargeFloor ? 512 : 128;
-
-      var colC = document.createElement('canvas'); colC.width = size; colC.height = size;
-      var bmpC = document.createElement('canvas'); bmpC.width = size; bmpC.height = size;
-      var rghC = document.createElement('canvas'); rghC.width = size; rghC.height = size;
-
-      var cCtx = colC.getContext('2d');
-      var bCtx = bmpC.getContext('2d');
-      var rCtx = rghC.getContext('2d');
-
-      var half = size * 0.5;
+    var half = size * 0.5;
 
       function softBlob(ctx, x, y, rad, innerCol, outerCol) {
         var g = ctx.createRadialGradient(x, y, rad * 0.08, x, y, rad);
@@ -1667,11 +1699,58 @@
         }
       }
 
+      if (canvasSize >= 1024) {
+        cCtx.setTransform(1, 0, 0, 1, 0, 0);
+        bCtx.setTransform(1, 0, 0, 1, 0, 0);
+        var seedK = kind.length * 13 + kind.charCodeAt(0) + kind.charCodeAt(kind.length - 1);
+        for (var mg = 0; mg < 360; mg++) {
+          var gx = Math.floor(texHash(mg, 1, seedK) * canvasSize);
+          var gy = Math.floor(texHash(mg, 2, seedK) * canvasSize);
+          var gw = 1 + (mg % 2);
+          var bright = (mg % 3 === 0);
+          cCtx.fillStyle = bright ? 'rgba(255,255,255,0.032)' : 'rgba(0,0,0,0.042)';
+          cCtx.fillRect(gx, gy, gw, gw);
+          bCtx.fillStyle = bright ? 'rgba(235,235,235,0.08)' : 'rgba(25,25,25,0.08)';
+          bCtx.fillRect(gx, gy, gw, gw);
+        }
+      }
+
       var rep = (isRadialArena || kind === 'ch2_magma_core' || kind === 'ch1_woven_carpet') ? 1.0 : (kind === 'floor_lobby_flagstone' || kind === 'lobby_stone' ? 2.4 : (kind === 'floor_moss_courtyard' || kind === 'ruins_moss_stone' ? 2.6 : (kind === 'floor_ancient_spring' ? 2.2 : 2.0)));
       return {
-        map: makeTex(colC, true, rep, rep, isRadialArena),
-        bumpMap: makeTex(bmpC, false, rep, rep, isRadialArena),
-        roughnessMap: makeTex(rghC, false, rep, rep, isRadialArena)
+        colC: colC,
+        bmpC: bmpC,
+        rghC: rghC,
+        rep: rep,
+        isRadialArena: isRadialArena,
+        isCoreHighRes: isCoreHighRes,
+        canvasSize: canvasSize
+      };
+  }
+
+  function getProceduralPBRSet(THREE, kind, tracker) {
+    function makeTex(canvas, isColor, repX, repY, clampEdge, slotName, isCoreHighRes, canvasSize) {
+      var tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = clampEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+      tex.wrapT = clampEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+      tex.encoding = isColor ? THREE.sRGBEncoding : THREE.LinearEncoding;
+      tex.repeat.set(repX, repY);
+      tex.anisotropy = Math.max(1, _targetAnisotropy);
+      tex.userData = {
+        pbrKind: kind,
+        pbrSlot: slotName,
+        pbrIsCore: !!isCoreHighRes,
+        pbrSize: canvasSize
+      };
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    function buildSet() {
+      var res = buildProceduralPbrCanvases(kind, _targetPbrSize);
+      return {
+        map: makeTex(res.colC, true, res.rep, res.rep, res.isRadialArena, 'map', res.isCoreHighRes, res.canvasSize),
+        bumpMap: makeTex(res.bmpC, false, res.rep, res.rep, res.isRadialArena, 'bumpMap', res.isCoreHighRes, res.canvasSize),
+        roughnessMap: makeTex(res.rghC, false, res.rep, res.rep, res.isRadialArena, 'roughnessMap', res.isCoreHighRes, res.canvasSize)
       };
     }
 
@@ -9788,22 +9867,23 @@
     var hemi = new THREE.HemisphereLight(0x5b6fa6, 0x0d1322, 0.30);
     envGroup.add(hemi);
 
-    var moonKey = new THREE.DirectionalLight(0xa4c8f8, 1.18);
+    var moonKey = new THREE.DirectionalLight(0xaad0ff, 1.24);
     moonKey.position.set(11, 14, 7);
     moonKey.castShadow = true;
     moonKey.shadow.mapSize.width = _targetShadowMapSize;
     moonKey.shadow.mapSize.height = _targetShadowMapSize;
-    moonKey.shadow.bias = -0.0004;
-    if ('normalBias' in moonKey.shadow) moonKey.shadow.normalBias = 0.036;
-    moonKey.shadow.camera.near = 2;
-    moonKey.shadow.camera.far = 38;
-    moonKey.shadow.camera.left = -13.5;
-    moonKey.shadow.camera.right = 13.5;
-    moonKey.shadow.camera.top = 13.5;
-    moonKey.shadow.camera.bottom = -13.5;
+    moonKey.shadow.bias = -0.00035;
+    if ('normalBias' in moonKey.shadow) moonKey.shadow.normalBias = 0.028;
+    moonKey.shadow.camera.near = 3;
+    moonKey.shadow.camera.far = 34;
+    moonKey.shadow.camera.left = -13.0;
+    moonKey.shadow.camera.right = 13.0;
+    moonKey.shadow.camera.top = 13.0;
+    moonKey.shadow.camera.bottom = -13.0;
+    moonKey.shadow.camera.updateProjectionMatrix();
     envGroup.add(moonKey);
 
-    var rimLight = new THREE.DirectionalLight(0x60a5fa, 0.30);
+    var rimLight = new THREE.DirectionalLight(0x7cc0ff, 0.38);
     rimLight.position.set(-10, 10, -12);
     envGroup.add(rimLight);
 
@@ -10333,23 +10413,24 @@
     var hemi = new THREE.HemisphereLight(cfg.hemiSky, cfg.hemiGnd, cfg.hemiInt);
     envGroup.add(hemi);
 
-    var dirLight = new THREE.DirectionalLight(cfg.keyCol, cfg.keyInt);
+    var dirLight = new THREE.DirectionalLight(cfg.keyCol, cfg.keyInt * 1.04);
     dirLight.position.set(cfg.keyPos[0], cfg.keyPos[1], cfg.keyPos[2]);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.width = _targetShadowMapSize;
     dirLight.shadow.mapSize.height = _targetShadowMapSize;
-    dirLight.shadow.bias = -0.0004;
-    if ('normalBias' in dirLight.shadow) dirLight.shadow.normalBias = 0.036;
-    dirLight.shadow.camera.near = 2;
-    dirLight.shadow.camera.far = 38;
-    var sBound = (isCh2 || isCh3) ? 13.8 : 14.2;
+    dirLight.shadow.bias = -0.00035;
+    if ('normalBias' in dirLight.shadow) dirLight.shadow.normalBias = 0.028;
+    dirLight.shadow.camera.near = 3;
+    dirLight.shadow.camera.far = 34;
+    var sBound = 13.5;
     dirLight.shadow.camera.left = -sBound;
     dirLight.shadow.camera.right = sBound;
     dirLight.shadow.camera.top = sBound;
     dirLight.shadow.camera.bottom = -sBound;
+    dirLight.shadow.camera.updateProjectionMatrix();
     envGroup.add(dirLight);
 
-    var rimLight = new THREE.DirectionalLight(cfg.rimCol, cfg.rimInt);
+    var rimLight = new THREE.DirectionalLight(cfg.rimCol, cfg.rimInt * 1.15);
     rimLight.position.set((isCh2 || isCh3) ? -10 : -11, (isCh2 || isCh3) ? 5 : 11, (isCh2 || isCh3) ? -10 : -12);
     envGroup.add(rimLight);
 
@@ -13647,6 +13728,7 @@
     ensureVoidEnvMap: ensureVoidEnvMap,
     getTargetAnisotropy: getTargetAnisotropy,
     getTargetShadowMapSize: getTargetShadowMapSize,
+    getTargetProceduralTexSize: getTargetProceduralTexSize,
     applyGraphicsQualityToScene: applyGraphicsQualityToScene,
     applyChapterEnvironment: applyChapterEnvironment,
     registerGlbLoader: registerGlbLoader,

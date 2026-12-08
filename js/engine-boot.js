@@ -31,7 +31,7 @@
     try {
       var key = NS.config.QUALITY_STORAGE_KEY || 'duocrypt_gfx_quality_v1';
       var saved = window.localStorage ? window.localStorage.getItem(key) : null;
-      if (saved === 'high' || saved === 'standard') {
+      if (saved === 'ultra' || saved === 'high' || saved === 'standard') {
         _memoryQualityFallback = saved;
         return saved;
       }
@@ -47,14 +47,17 @@
     var isMob = detectMobileDevice();
     NS.state.perf.isMobileDevice = isMob;
     var q = getGraphicsQuality();
-    var cap = (q === 'standard') ? (NS.config.STD_MAX_PIXEL_RATIO || 1.25) : (NS.config.MAX_PIXEL_RATIO || 2);
+    var cap = (q === 'ultra')
+      ? (NS.config.ULTRA_MAX_PIXEL_RATIO || 2.5)
+      : ((q === 'standard') ? (NS.config.STD_MAX_PIXEL_RATIO || 1.25) : (NS.config.MAX_PIXEL_RATIO || 2));
     var pr = Math.min(window.devicePixelRatio || 1, cap);
+    NS.state.perf.dprCap = cap;
     NS.state.perf.pixelRatio = pr;
     return pr;
   }
 
   function setGraphicsQuality(mode) {
-    var next = (mode === 'standard') ? 'standard' : 'high';
+    var next = (mode === 'ultra') ? 'ultra' : ((mode === 'standard') ? 'standard' : 'high');
     _memoryQualityFallback = next;
     NS.state.perf.graphicsQuality = next;
     NS.state.debug.graphicsQuality = next;
@@ -70,6 +73,7 @@
         NS.state.perf.anisotropy = res.anisotropy;
         NS.state.perf.maxAnisotropy = res.maxAnisotropy;
         NS.state.perf.shadowMapSize = res.shadowMapSize;
+        NS.state.perf.proceduralTexSize = res.proceduralTexSize || (next === 'standard' ? 512 : 1024);
       }
     }
     if (renderer) {
@@ -165,10 +169,13 @@
     if (NS.engine.camera) NS.engine.camera.resize(w, h);
   }
 
+  var _resizeTimer2 = 0;
   function handleResize() {
     syncViewportSize();
     if (_resizeTimer) clearTimeout(_resizeTimer);
+    if (_resizeTimer2) clearTimeout(_resizeTimer2);
     _resizeTimer = setTimeout(syncViewportSize, 140);
+    _resizeTimer2 = setTimeout(syncViewportSize, 340);
   }
 
   function initWebGL() {
@@ -204,7 +211,15 @@
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.96;
+    renderer.toneMappingExposure = 1.02;
+    NS.state.perf.antialiasRequested = true;
+    try {
+      var glCtx = renderer.getContext && renderer.getContext();
+      var glAttr = glCtx && glCtx.getContextAttributes ? glCtx.getContextAttributes() : null;
+      NS.state.perf.antialiasActive = glAttr ? !!glAttr.antialias : true;
+    } catch (_eAa) {
+      NS.state.perf.antialiasActive = true;
+    }
 
     container.textContent = '';
     container.appendChild(renderer.domElement);
@@ -246,9 +261,17 @@
 
     window.addEventListener('resize', handleResize);
     window.addEventListener('orientationchange', handleResize);
+    document.addEventListener('fullscreenchange', handleResize);
+    document.addEventListener('webkitfullscreenchange', handleResize);
+    if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+      window.visualViewport.addEventListener('resize', handleResize);
+    }
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) pause();
-      else resume();
+      else {
+        syncViewportSize();
+        resume();
+      }
     });
   }
 
@@ -6518,6 +6541,252 @@
         }
       }
 
+      // === CHECK 38: Phase 5.3 Auto Bidirectional Cloud Sync & 5 Mobile Ultra Graphics Upgrades ===
+      var phase53Check = { passed: false };
+      {
+        var sv53 = NS.engine.save;
+        var ui53 = NS.engine.ui;
+        var savedMeta53 = JSON.parse(JSON.stringify(NS.state.meta || NS.createDefaultMetaSave()));
+        var savedQuality53 = getGraphicsQuality();
+        var savedFps53 = getTargetFps();
+        var credKey53 = NS.config.CLOUD_CRED_STORAGE_KEY || 'duocrypt_cloud_cred_v1';
+        var origCred53 = (typeof window.localStorage !== 'undefined') ? window.localStorage.getItem(credKey53) : null;
+        var origSave53 = (typeof window.localStorage !== 'undefined') ? window.localStorage.getItem(NS.config.SAVE_STORAGE_KEY) : null;
+        var origBk53 = (typeof window.localStorage !== 'undefined') ? window.localStorage.getItem(NS.config.SAVE_BACKUP_KEY) : null;
+
+        // 38a. Legacy Cloud Save Immune to LIVE_SAVE_EPOCH Reset (pre-v0.5.1 save lacking saveEpoch MUST retain 100% progress & upgrade to epoch 1!)
+        var legacyCloudPayload = {
+          saveVersion: 1,
+          currencies: { crystal: 420, melee_seal: 210, ranged_glyph: 150 },
+          unlockedChapter: 3,
+          unlockedDifficulty: 2,
+          talents: { com_t1_hp: 3, mel_t1_atk: 4 },
+          clearedChapters: { diff_1: ['ch1_mist', 'ch2_forge', 'ch3_void'], diff_2: [], diff_3: [] },
+          cosmetics: { unlockedSkins: ['skin_default', 'skin_gs_t1'] }
+        };
+        var sanitizedLegacyCld = sv53 ? sv53.sanitizeMetaSave(legacyCloudPayload, { fromCloud: true }) : null;
+        var legacyCloudImmuneOk = !!(
+          sanitizedLegacyCld &&
+          NS.config.LIVE_SAVE_EPOCH === 1 &&
+          sanitizedLegacyCld.saveEpoch === 1 &&
+          sanitizedLegacyCld.hasPlayed === true &&
+          sanitizedLegacyCld.currencies.crystal === 420 &&
+          sanitizedLegacyCld.talents.com_t1_hp === 3 &&
+          sanitizedLegacyCld.talents.mel_t1_atk === 4 &&
+          sanitizedLegacyCld.unlockedDifficulty === 2 &&
+          sanitizedLegacyCld.cosmetics.unlockedSkins.indexOf('skin_gs_t1') !== -1
+        );
+
+        // 38b. Zero-Progress Local Guard Hard Lock (score === 0 local NEVER overwrites non-empty cloud!)
+        var freshLocal53 = sv53 ? sv53.createFreshSave() : null;
+        var decZero53 = (sv53 && freshLocal53) ? sv53.resolveCloudSyncDecision(freshLocal53, sanitizedLegacyCld) : null;
+        var zeroLocalGuardOk = !!(
+          sv53 &&
+          sv53.calcSaveProgressScore(freshLocal53) === 0 &&
+          sv53.calcSaveProgressScore(sanitizedLegacyCld) > 0 &&
+          decZero53 &&
+          decZero53.action === 'download_only' &&
+          decZero53.allowUploadOverwrite === false &&
+          decZero53.overwriteBlocked === true &&
+          decZero53.merged.currencies.crystal === 420 &&
+          decZero53.merged.talents.com_t1_hp === 3
+        );
+
+        // 38c. Event-Driven Auto-Upload Scheduling + Keepalive Flush + Anti-Coin-Duplication Smart Merge!
+        var mockUploads53 = [];
+        var autoUploadTriggered53 = false;
+        var noCoinDupeOk53 = false;
+        if (sv53) {
+          var hashAlpha53 = sv53.sha256Pure('duocrypt:v1:HeroAlpha:pass1234');
+          sv53.setCloudTransportForTest(function (rpcName, body, opts) {
+            if (rpcName === 'rpc_upsert_profile') mockUploads53.push({ body: body, keepalive: !!(opts && opts.keepalive) });
+            return { ok: true, updated_at: new Date().toISOString() };
+          });
+          sv53.saveCloudBinding('HeroAlpha', hashAlpha53, true);
+          NS.state.meta = sv53.createFreshSave();
+          NS.state.meta.currencies.crystal = 300;
+          NS.state.meta.hasPlayed = true;
+          NS.state.meta.saveRevision = 4;
+          var upRes53 = sv53.upgradeTalent('com_t1_hp');
+          var stAfterUp = sv53.getStatusInfo();
+          var flushedOnHide = sv53.flushPendingCloudSyncOnHide();
+          autoUploadTriggered53 = !!(
+            upRes53.ok &&
+            stAfterUp.autoSyncEnabled &&
+            stAfterUp.pendingUpload === true &&
+            flushedOnHide === true &&
+            mockUploads53.length >= 1 &&
+            mockUploads53[0].keepalive === true
+          );
+
+          // Anti-coin-duplication merge: local rev=5 spent 100 crystal (200 left, com_t1_hp=2) vs stale cloud rev=4 (300 crystal, com_t1_hp=1, rng_t1_atk=2, diff=2)
+          var localSpent53 = sv53.createFreshSave();
+          localSpent53.hasPlayed = true;
+          localSpent53.saveRevision = 5;
+          localSpent53.currencies.crystal = 200;
+          localSpent53.talents.com_t1_hp = 2;
+
+          var staleCloud53 = sv53.createFreshSave();
+          staleCloud53.hasPlayed = true;
+          staleCloud53.saveRevision = 4;
+          staleCloud53.currencies.crystal = 300;
+          staleCloud53.talents.com_t1_hp = 1;
+          staleCloud53.talents.rng_t1_atk = 2;
+          staleCloud53.unlockedDifficulty = 2;
+
+          var smartMerged53 = sv53.mergeCloudAndLocalSaves(localSpent53, staleCloud53);
+          noCoinDupeOk53 = !!(
+            smartMerged53.currencies.crystal === 200 && // MUST NOT dupe back to 300!
+            smartMerged53.talents.com_t1_hp === 2 &&
+            smartMerged53.talents.rng_t1_atk === 2 &&
+            smartMerged53.unlockedDifficulty === 2 &&
+            smartMerged53.saveRevision === 6
+          );
+          sv53.setCloudTransportForTest(null);
+        }
+        var autoUploadNoDupeOk = autoUploadTriggered53 && noCoinDupeOk53;
+
+        // 38d. Two Independent Player Credentials Isolation (HeroAlpha vs HeroBeta)
+        var multiAccountIsoOk = false;
+        if (sv53) {
+          var hA53 = sv53.sha256Pure('duocrypt:v1:HeroAlpha:alpha999');
+          var hB53 = sv53.sha256Pure('duocrypt:v1:HeroBeta:beta999');
+          sv53.saveCloudBinding('HeroAlpha', hA53, true);
+          var bA53 = sv53.getCloudBinding();
+          sv53.saveCloudBinding('HeroBeta', hB53, true);
+          var bB53 = sv53.getCloudBinding();
+          sv53.clearCloudBinding();
+          var bCleared53 = sv53.getCloudBinding();
+          multiAccountIsoOk = !!(
+            hA53 !== hB53 &&
+            bA53 && bA53.handle === 'HeroAlpha' && bA53.passHash === hA53 &&
+            bB53 && bB53.handle === 'HeroBeta' && bB53.passHash === hB53 &&
+            bCleared53 === null
+          );
+        }
+
+        // 38e. 5 Mobile Ultra Graphics Upgrades: Antialias + Resize Sync + 3-Tier Ultra/High/Standard + Tight Shadow Frustum + 1024 PBR + Zero GPU Leak Cycle!
+        combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, allowDebugBypass: true });
+        combat.debugJumpRoom('ch3_star_vestibule');
+        if (ui53 && ui53.hideRunModal) ui53.hideRunModal();
+        setTargetFps(60);
+
+        var maxAniso53 = (renderer && renderer.capabilities && renderer.capabilities.getMaxAnisotropy) ? renderer.capabilities.getMaxAnisotropy() : 1;
+        var expHighAniso53 = Math.min(8, Math.max(1, maxAniso53));
+        var expStdAniso53 = Math.min(2, Math.max(1, maxAniso53));
+
+        setGraphicsQuality('high');
+        renderOnce();
+        var mem53Before = renderer ? {
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures
+        } : { geometries: 0, textures: 0 };
+
+        function inspectSceneTexAndShadow() {
+          var maxCoreW = 0;
+          var minCoreW = 99999;
+          var maxFrustumR = 0;
+          if (scene) {
+            scene.traverse(function (o) {
+              if (o.isDirectionalLight && o.castShadow && o.shadow && o.shadow.camera) {
+                if (o.shadow.camera.right > maxFrustumR) maxFrustumR = o.shadow.camera.right;
+              }
+              if (o.isMesh && o.material) {
+                var ms = Array.isArray(o.material) ? o.material : [o.material];
+                for (var mi = 0; mi < ms.length; mi++) {
+                  var tx = ms[mi] && ms[mi].map;
+                  if (tx && tx.userData && tx.userData.pbrIsCore && tx.image && tx.image.width) {
+                    if (tx.image.width > maxCoreW) maxCoreW = tx.image.width;
+                    if (tx.image.width < minCoreW) minCoreW = tx.image.width;
+                  }
+                }
+              }
+            });
+          }
+          return { maxCoreW: maxCoreW, minCoreW: minCoreW, maxFrustumR: maxFrustumR };
+        }
+
+        var btnDisp53 = document.getElementById('btn-fps-toggle');
+        var highInspect = inspectSceneTexAndShadow();
+        var highTierOk = (
+          NS.state.perf.dprCap === 2 &&
+          NS.state.perf.shadowMapSize === 1024 &&
+          NS.state.perf.proceduralTexSize === 1024 &&
+          NS.state.perf.anisotropy === expHighAniso53 &&
+          btnDisp53 && btnDisp53.textContent.trim() === '高·60'
+        );
+
+        setGraphicsQuality('ultra');
+        renderOnce();
+        var ultraInspect = inspectSceneTexAndShadow();
+        var ultraTierOk = (
+          NS.state.perf.dprCap === 2.5 &&
+          NS.state.perf.shadowMapSize === 2048 &&
+          NS.state.perf.proceduralTexSize === 1024 &&
+          NS.state.perf.anisotropy === expHighAniso53 &&
+          btnDisp53 && btnDisp53.textContent.trim() === '極·60'
+        );
+
+        setGraphicsQuality('standard');
+        renderOnce();
+        var stdInspect = inspectSceneTexAndShadow();
+        var stdTierOk = (
+          NS.state.perf.dprCap === 1.25 &&
+          NS.state.perf.shadowMapSize === 512 &&
+          NS.state.perf.proceduralTexSize === 512 &&
+          NS.state.perf.anisotropy === expStdAniso53 &&
+          btnDisp53 && btnDisp53.textContent.trim() === '標·60'
+        );
+
+        setGraphicsQuality('high');
+        syncViewportSize();
+        renderOnce();
+        var mem53After = renderer ? {
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures
+        } : { geometries: 0, textures: 0 };
+        var q53GeoDelta = mem53After.geometries - mem53Before.geometries;
+        var q53TexDelta = mem53After.textures - mem53Before.textures;
+
+        var ultra3TierOk = !!(NS.state.perf.antialiasRequested && highTierOk && ultraTierOk && stdTierOk);
+        var tightShadowOk = !!(ultraInspect.maxFrustumR > 0 && ultraInspect.maxFrustumR <= 14.5);
+        var pbr1024Ok = !!(highInspect.maxCoreW === 1024 && ultraInspect.maxCoreW === 1024 && stdInspect.maxCoreW === 512);
+        var qualityCycleLeakOk = (q53GeoDelta <= 0 && q53TexDelta <= 0);
+
+        // Restore storage & state cleanly
+        if (typeof window.localStorage !== 'undefined') {
+          if (origCred53 !== null) window.localStorage.setItem(credKey53, origCred53);
+          else window.localStorage.removeItem(credKey53);
+          if (origSave53 !== null) window.localStorage.setItem(NS.config.SAVE_STORAGE_KEY, origSave53);
+          else window.localStorage.removeItem(NS.config.SAVE_STORAGE_KEY);
+          if (origBk53 !== null) window.localStorage.setItem(NS.config.SAVE_BACKUP_KEY, origBk53);
+          else window.localStorage.removeItem(NS.config.SAVE_BACKUP_KEY);
+        }
+        setGraphicsQuality(savedQuality53);
+        setTargetFps(savedFps53);
+        NS.state.meta = savedMeta53;
+        combat.returnToLobby();
+        combat.switchWeapon('melee_shield');
+        combat.returnToLobby();
+
+        phase53Check = {
+          passed: legacyCloudImmuneOk && zeroLocalGuardOk && autoUploadNoDupeOk && multiAccountIsoOk && ultra3TierOk && tightShadowOk && pbr1024Ok && qualityCycleLeakOk,
+          legacyCloudImmuneOk: legacyCloudImmuneOk,
+          zeroLocalGuardOk: zeroLocalGuardOk,
+          autoUploadNoDupeOk: autoUploadNoDupeOk,
+          multiAccountIsoOk: multiAccountIsoOk,
+          ultra3TierOk: ultra3TierOk,
+          tightShadowOk: tightShadowOk,
+          pbr1024Ok: pbr1024Ok,
+          qualityCycleLeakOk: qualityCycleLeakOk,
+          q53GeoDelta: q53GeoDelta,
+          q53TexDelta: q53TexDelta
+        };
+        if (!phase53Check.passed) {
+          errors.push('Phase 5.3 CloudAutoSync & MobileUltraGraphics check failed: ' + JSON.stringify(phase53Check));
+        }
+      }
+
       // === CHECK 10: Phase 2.9 All 8 Scenes (Lobby + All 7 Ch1 Variants) Audit: PointLights <= 3, InstancedMesh >= 1, 3-Map PBR >= 1, Ambush Crimson ===
       function auditActiveScene(label) {
         var plCount = 0;
@@ -6864,6 +7133,7 @@
         phase5Check.passed &&
         phase51Check.passed &&
         phase52Check.passed &&
+        phase53Check.passed &&
         fpsToggleCheck.passed &&
         memDelta.geometries <= 0 &&
         memDelta.textures <= 0 &&
@@ -6916,6 +7186,7 @@
       phase5Check: phase5Check,
       phase51Check: phase51Check,
       phase52Check: phase52Check,
+      phase53Check: phase53Check,
       fpsToggleCheck: fpsToggleCheck,
       prngStep: NS.state.prngStep,
       memDelta: memDelta,
@@ -7561,7 +7832,7 @@
         var dpNoHudOv = !rectsOverlap(rDp, rTop, 0.5) && !rectsOverlap(rDp, rBC, 0.5) && !rectsOverlap(rDp, rBR, 0.5) && !rectsOverlap(rDp, rJoy, 0.5);
         if (!dpNoHudOv) failures.push('Display popover overlaps top/bottom HUD, MOBA cluster, or joystick');
         var dpBtns = dPop.querySelectorAll('button');
-        var dpBtnOk = dpBtns.length === 4;
+        var dpBtnOk = dpBtns.length === 5;
         for (var dbi = 0; dbi < dpBtns.length; dbi++) {
           var rDb = dpBtns[dbi].getBoundingClientRect();
           if (rDb.width < 44 || rDb.height < 44) {
@@ -9997,6 +10268,57 @@
       p.x = -0.8; p.z = 3.2; p.hp = p.maxHp;
       if (partner) { partner.x = -3.8; partner.z = 4.2; }
       advance(16);
+    } else if (captureId === 'p53_01_display_popover_3tier_667x375') {
+      // Phase 5.3 Shot 1 (667x375): Extreme compact mobile landscape with 3-tier Display Popover open (極致 / 高畫質 / 標準 + 60FPS / 30FPS)
+      combat.returnToLobby();
+      combat.switchWeapon('melee_greatsword');
+      setGraphicsQuality('ultra');
+      setTargetFps(60);
+      advance(14);
+      if (ui && ui.setDisplayPopoverOpen) ui.setDisplayPopoverOpen(true);
+    } else if (captureId === 'p53_02_cloud_modal_autosync_status') {
+      // Phase 5.3 Shot 2 (1280x720): Dark-gold Cloud Sync Modal showing '自動同步：已啟用', last sync time & Local vs. Cloud summary!
+      var svC2 = NS.engine.save;
+      combat.returnToLobby();
+      combat.switchWeapon('ranged_longbow');
+      NS.state.meta = NS.createDefaultMetaSave();
+      NS.state.meta.playerHandle = 'StarRanger_01';
+      NS.state.meta.displayName = '星弓遊俠';
+      NS.state.meta.hasPlayed = true;
+      NS.state.meta.saveRevision = 12;
+      NS.state.meta.unlockedDifficulty = 2;
+      NS.state.meta.currencies = { crystal: 485, melee_seal: 160, ranged_glyph: 320 };
+      NS.state.meta.talents.com_t1_hp = 4;
+      NS.state.meta.talents.rng_t1_atk = 5;
+      NS.state.meta.talents.rng_t2_longbow = 2;
+      NS.state.meta.cloudUpdatedAt = new Date().toISOString();
+      if (svC2) {
+        var hCap = svC2.sha256Pure('duocrypt:v1:StarRanger_01:capdemo');
+        svC2.setCloudTransportForTest(function (rpcName) {
+          if (rpcName === 'rpc_load_profile') {
+            return { ok: true, payload: JSON.parse(JSON.stringify(NS.state.meta)), updated_at: NS.state.meta.cloudUpdatedAt };
+          }
+          return { ok: true, updated_at: NS.state.meta.cloudUpdatedAt };
+        });
+        svC2.saveCloudBinding('StarRanger_01', hCap, true);
+        svC2.syncNowAuto('capture_preview').then(function () {
+          if (ui && ui.openMetaModal) ui.openMetaModal('cloud');
+        });
+      }
+      advance(14);
+      if (ui && ui.openMetaModal) ui.openMetaModal('cloud');
+    } else if (captureId === 'p53_03_mobile_ultra_sharpness_ch3_844x390') {
+      // Phase 5.3 Shot 3 (844x390 @ DPR 2.5): Mobile Ultra Quality (DPR 2.5 + 2048 tight shadows + 1024 PBR + 8x aniso + subtle vignette) in Ch3 combat!
+      setGraphicsQuality('ultra');
+      NS.state.meta = NS.createDefaultMetaSave();
+      combat.startChapterRun({ chapterId: 'ch3_void', difficulty: 1, matchSeed: 20260533, allowDebugBypass: true });
+      combat.debugJumpRoom('ch3_star_vestibule');
+      combat.promoteActorWeapon(p, 'ranged_longbow');
+      p.x = -1.2; p.z = 3.2; p.hp = p.maxHp;
+      if (partner) { partner.x = 2.8; partner.z = 4.0; }
+      var s1h53 = document.getElementById('stage1-hint');
+      if (s1h53) s1h53.classList.remove('is-visible');
+      advance(18);
     }
 
     var camTarget = (captureId === 'p4a4_01_ch2_portcullis_states')
@@ -10017,7 +10339,7 @@
         ? { x: 0, z: 1.55 }
       : (captureId === 'p4b6_02_weaver_robes_plasma_lasers')
         ? { x: 0, z: -1.4 }
-      : (captureId === 'p4b6_04_mobile_high_quality_sharpness' || captureId === 'p51_01_mobile_auto_aim_lock' || captureId === 'p51_02_mobile_manual_charge_guide' || captureId === 'p52_02_chapter_transition_banner_ch2' || captureId === 'p52_03_ch3_continuous_run_hud_mobile_844x390')
+      : (captureId === 'p4b6_04_mobile_high_quality_sharpness' || captureId === 'p51_01_mobile_auto_aim_lock' || captureId === 'p51_02_mobile_manual_charge_guide' || captureId === 'p52_02_chapter_transition_banner_ch2' || captureId === 'p52_03_ch3_continuous_run_hud_mobile_844x390' || captureId === 'p53_03_mobile_ultra_sharpness_ch3_844x390')
         ? { x: 0, z: 0.4 }
       : (captureId === 'p4b5_02_ch1_mobs_and_forest_overhaul' || captureId === 'p4b5_04_ch2_bulwark_contrast_armor' || captureId === 'p4b5_05_ch3_3_mobs_and_arc_tether')
         ? { x: 0, z: -0.6 }
@@ -10085,6 +10407,8 @@
       runMobileLayoutAudit();
     } else if (NS.config.IS_LOCAL_DEV && NS.config.flags.captureScene) {
       applyLocalCaptureScenario(NS.config.flags.captureScene);
+    } else if (NS.engine.save && typeof NS.engine.save.autoSyncCloudOnBoot === 'function') {
+      NS.engine.save.autoSyncCloudOnBoot();
     }
 
     _running = true;
@@ -10098,6 +10422,11 @@
     if (_rafId) window.cancelAnimationFrame(_rafId);
     window.removeEventListener('resize', handleResize);
     window.removeEventListener('orientationchange', handleResize);
+    document.removeEventListener('fullscreenchange', handleResize);
+    document.removeEventListener('webkitfullscreenchange', handleResize);
+    if (window.visualViewport && typeof window.visualViewport.removeEventListener === 'function') {
+      window.visualViewport.removeEventListener('resize', handleResize);
+    }
     if (NS.engine.ui) NS.engine.ui.dispose();
     if (NS.engine.combat) NS.engine.combat.dispose();
     if (NS.engine.audio) NS.engine.audio.dispose();
@@ -10118,6 +10447,7 @@
     getGraphicsQuality: getGraphicsQuality,
     setGraphicsQuality: setGraphicsQuality,
     getEffectivePixelRatio: getEffectivePixelRatio,
+    syncViewportSize: syncViewportSize,
     runSmokeTest: runSmokeTest,
     runMobileLayoutAudit: runMobileLayoutAudit,
     destroy: destroy

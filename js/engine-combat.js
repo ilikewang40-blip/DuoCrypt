@@ -4441,8 +4441,14 @@
       ? meta.clearedChapters.diff_3.length
       : 0;
 
+    if (NS.engine.save && NS.engine.save.bumpSaveRevision) {
+      NS.engine.save.bumpSaveRevision(meta);
+    }
     if (NS.engine.save && NS.engine.save.saveLocal) {
       NS.engine.save.saveLocal(meta);
+    }
+    if (NS.engine.save && NS.engine.save.scheduleAutoCloudUpload) {
+      NS.engine.save.scheduleAutoCloudUpload(victory ? 'run_victory' : 'run_defeat');
     }
     if (NS.engine.net && NS.engine.net.syncLocalProfile) {
       NS.engine.net.syncLocalProfile();
@@ -7809,8 +7815,14 @@
       { hairColor: cosmetics.hairColor, outfitColor: cosmetics.outfitColor, weaponAuraEnabled: isWeaponAuraActive() }
     );
     if (NS.engine.net && NS.engine.net.syncLocalProfile) NS.engine.net.syncLocalProfile();
+    if (NS.engine.save && NS.engine.save.bumpSaveRevision) {
+      NS.engine.save.bumpSaveRevision(NS.state.meta);
+    }
     if (NS.engine.save && NS.engine.save.saveLocal) {
       NS.engine.save.saveLocal(NS.state.meta);
+    }
+    if (NS.engine.save && NS.engine.save.scheduleAutoCloudUpload) {
+      NS.engine.save.scheduleAutoCloudUpload('appearance_update');
     }
   }
 

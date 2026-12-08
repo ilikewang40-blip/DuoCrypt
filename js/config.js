@@ -3,7 +3,7 @@
 
   var NS = window.__DUOCRYPT__ = window.__DUOCRYPT__ || {};
 
-  NS.VERSION = '0.5.2';
+  NS.VERSION = '0.5.3';
 
   // Strict local-only dev guard: public domains (e.g. Vercel) ALWAYS lock out ?debug=1 & scene jump tools!
   function detectLocalDev() {
@@ -66,6 +66,7 @@
     ARENA_RADIUS: 11.2,
     DUNGEON_ARENA_RADIUS: 12.6,
     MAX_PIXEL_RATIO: 2,
+    ULTRA_MAX_PIXEL_RATIO: 2.5,
     MOBILE_MAX_PIXEL_RATIO: 2,
     STD_MAX_PIXEL_RATIO: 1.25,
     MAX_ROOM_POINT_LIGHTS: 3,
@@ -128,9 +129,11 @@
     SUPABASE_PUBLISHABLE_KEY: 'sb_publishable__XTchO2omp2TcKXAR4gAFA_XFcPLGA5',
     SAVE_STORAGE_KEY: 'duocrypt_meta_save_v1',
     SAVE_BACKUP_KEY: 'duocrypt_save_backup',
+    CLOUD_CRED_STORAGE_KEY: 'duocrypt_cloud_cred_v1',
     SAVE_VERSION: 2,
     LIVE_SAVE_EPOCH: 1,
     CLOUD_SYNC_COOLDOWN_MS: 5000,
+    CLOUD_AUTO_UPLOAD_DEBOUNCE_MS: 1200,
 
     // Phase 5.1 Mobile Auto-Aim, Manual Charge Deadzone, Magnetism & Release Snapback Guard
     AIM_MANUAL_DEADZONE_PX: 18,
@@ -172,6 +175,8 @@
     return {
       saveVersion: 2,
       saveEpoch: (NS.config && NS.config.LIVE_SAVE_EPOCH) || 1,
+      saveRevision: 0,
+      updatedAt: null,
       hasPlayed: false,
       playerHandle: '',
       displayName: '無名旅人',

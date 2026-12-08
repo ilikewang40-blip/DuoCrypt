@@ -2811,11 +2811,19 @@
     _els.metaModalFooter.appendChild(closeBtn);
   }
 
+  function formatSyncTimestamp(isoStr) {
+    if (!isoStr || typeof isoStr !== 'string') return '尚未同步';
+    var d = new Date(isoStr);
+    if (!Number.isFinite(d.getTime())) return '已同步';
+    function pad2(n) { return n < 10 ? ('0' + n) : String(n); }
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+
   function renderCloudModal() {
     var saveApi = NS.engine.save;
-    var info = saveApi ? saveApi.getStatusInfo() : { storageMode: 'localStorage', lastSyncStatus: '未初始化', playerHandle: '' };
+    var info = saveApi ? saveApi.getStatusInfo() : { storageMode: 'localStorage', lastSyncStatus: '未初始化', playerHandle: '', syncState: 'unbound', autoSyncEnabled: false };
 
-    _els.metaModalTitle.textContent = '雲端存檔與備份碼';
+    _els.metaModalTitle.textContent = '雲端存檔與自動同步';
     _els.metaModalSub.textContent = '';
     var modePill = document.createElement('span');
     modePill.className = 'dc-cur-pill is-dust';
@@ -2831,94 +2839,160 @@
     var grid = document.createElement('div');
     grid.className = 'dc-cloud-grid';
 
-    // Panel A: Option A Passcode Cloud Sync
+    // Panel A: Automatic Bidirectional Cloud Sync
     var cloudBox = document.createElement('div');
     cloudBox.className = 'dc-cloud-box';
     var hA = document.createElement('h3');
-    hA.textContent = 'Supabase 免註冊同步（方案 A）';
-    var hintA = document.createElement('div');
-    hintA.className = 'dc-cloud-hint';
-    hintA.textContent = '無需信箱！自訂代號與通行碼即可跨裝置同步；通行碼僅以 SHA-256 雜湊傳輸，不留明文。';
+    hA.textContent = '全自動雙向雲端同步';
+
+    var autoBar = document.createElement('div');
+    autoBar.id = 'cloud-autosync-bar';
+    autoBar.className = 'dc-cloud-autosync-bar';
+    var autoPill = document.createElement('span');
+    autoPill.id = 'cloud-autosync-pill';
+    var stKey = info.syncState || 'unbound';
+    autoPill.className = 'dc-cloud-auto-pill' + (info.autoSyncEnabled ? (stKey === 'syncing' ? ' is-syncing' : (stKey === 'offline' ? ' is-offline' : ' is-enabled')) : '');
+    autoPill.textContent = info.autoSyncEnabled
+      ? (stKey === 'syncing' ? '自動同步：同步中' : (stKey === 'offline' ? '自動同步：離線待重試' : '自動同步：已啟用'))
+      : '自動同步：未綁定';
+    var timeEl = document.createElement('span');
+    timeEl.id = 'cloud-sync-time';
+    timeEl.className = 'dc-cloud-sync-time';
+    timeEl.textContent = '最後同步：' + formatSyncTimestamp(info.cloudUpdatedAt);
+    autoBar.appendChild(autoPill);
+    autoBar.appendChild(timeEl);
+
+    var cmpGrid = document.createElement('div');
+    cmpGrid.id = 'cloud-compare-grid';
+    cmpGrid.className = 'dc-cloud-compare-grid';
+    var locSum = info.localSummary || { talentTotal: 0, unlockedDifficulty: 1, crystal: 0 };
+    var cldSum = info.cloudSummary || null;
+    var romanDiff = ['I', 'II', 'III'];
+
+    function buildSummaryCard(titleTxt, sumObj, isCloudCard) {
+      var card = document.createElement('div');
+      card.className = 'dc-cloud-compare-card' + (isCloudCard ? ' is-cloud' : '');
+      var hd = document.createElement('div');
+      hd.className = 'dc-cloud-compare-head';
+      hd.textContent = titleTxt;
+      card.appendChild(hd);
+      var rows = sumObj
+        ? [
+            ['天賦總階', String(sumObj.talentTotal || 0)],
+            ['最高難度', '難度 ' + romanDiff[Math.max(0, Math.min(2, (sumObj.unlockedDifficulty || 1) - 1))]],
+            ['契印結晶', String(sumObj.crystal || 0)]
+          ]
+        : [
+            ['天賦總階', '尚無紀錄'],
+            ['最高難度', '--'],
+            ['契印結晶', '--']
+          ];
+      for (var ri = 0; ri < rows.length; ri++) {
+        var rEl = document.createElement('div');
+        rEl.className = 'dc-cloud-compare-row';
+        var kEl = document.createElement('span');
+        kEl.textContent = rows[ri][0];
+        var vEl = document.createElement('strong');
+        vEl.textContent = rows[ri][1];
+        rEl.appendChild(kEl);
+        rEl.appendChild(vEl);
+        card.appendChild(rEl);
+      }
+      return card;
+    }
+    cmpGrid.appendChild(buildSummaryCard('本機進度', locSum, false));
+    cmpGrid.appendChild(buildSummaryCard('雲端進度', cldSum, true));
 
     var lblHandle = document.createElement('label');
     lblHandle.className = 'dc-field-label';
-    lblHandle.textContent = '玩家代號（2～20 碼中英數 / _ / -）';
+    lblHandle.textContent = '玩家代號';
     var inpHandle = document.createElement('input');
     inpHandle.type = 'text';
     inpHandle.className = 'dc-input';
     inpHandle.maxLength = 20;
-    inpHandle.placeholder = '例如：DuoHero_01';
-    inpHandle.value = info.playerHandle || '';
+    inpHandle.placeholder = '輸入 2～20 碼代號，例如 DuoHero_01';
+    inpHandle.value = info.boundHandle || info.playerHandle || '';
     lblHandle.appendChild(inpHandle);
 
     var lblPass = document.createElement('label');
     lblPass.className = 'dc-field-label';
-    lblPass.textContent = '專屬通行碼（4～40 字元）';
+    lblPass.textContent = '專屬通行碼';
     var inpPass = document.createElement('input');
     inpPass.type = 'password';
     inpPass.className = 'dc-input';
     inpPass.maxLength = 40;
-    inpPass.placeholder = '輸入通行碼以保護雲端檔';
+    inpPass.placeholder = info.autoSyncEnabled ? '已安全綁定雜湊憑證；切換帳號才需重新輸入' : '輸入 4～40 字元通行碼';
     inpPass.value = _cloudPasscodeSession;
     inpPass.addEventListener('input', function () { _cloudPasscodeSession = inpPass.value; });
     lblPass.appendChild(inpPass);
 
     var statusBox = document.createElement('div');
     statusBox.className = 'dc-cloud-status' + (_cloudStatusTone ? (' ' + _cloudStatusTone) : '');
-    statusBox.textContent = _cloudStatusMsg || info.lastSyncStatus || '就緒（離線亦可安心遊玩本機存檔）';
+    statusBox.textContent = _cloudStatusMsg || info.lastSyncStatus || '綁定後開機自動還原，結算與點天賦自動備份';
 
     var actRowA = document.createElement('div');
     actRowA.className = 'dc-cloud-actions';
 
-    var upBtn = document.createElement('button');
-    upBtn.type = 'button';
-    upBtn.className = 'dc-top-btn is-launch';
-    upBtn.textContent = '上傳至雲端';
-    upBtn.addEventListener('click', function () {
+    var syncNowBtn = document.createElement('button');
+    syncNowBtn.type = 'button';
+    syncNowBtn.id = 'btn-cloud-sync-now';
+    syncNowBtn.className = 'dc-top-btn is-launch';
+    syncNowBtn.textContent = info.autoSyncEnabled ? '立即同步' : '綁定並同步';
+    syncNowBtn.addEventListener('click', function () {
       unlockAudioOnGesture();
       if (!saveApi) return;
-      upBtn.disabled = true;
-      downBtn.disabled = true;
+      syncNowBtn.disabled = true;
+      altBtn.disabled = true;
       statusBox.className = 'dc-cloud-status';
-      statusBox.textContent = '正在雜湊並上傳存檔...';
-      saveApi.syncUpload(inpHandle.value, inpPass.value).then(function (res) {
-        upBtn.disabled = false;
-        downBtn.disabled = false;
-        _cloudStatusMsg = res.ok ? res.message : res.error;
+      statusBox.textContent = '正在執行雙向安全同步...';
+      var usePass = inpPass.value && inpPass.value.length > 0;
+      var promise = (info.autoSyncEnabled && !usePass && inpHandle.value.trim() === info.boundHandle)
+        ? saveApi.syncNowAuto('manual')
+        : saveApi.bindAndSyncCloud(inpHandle.value, inpPass.value);
+      promise.then(function (res) {
+        _cloudStatusMsg = res.ok ? (res.message || '同步完成') : (res.error || '同步失敗');
         _cloudStatusTone = res.ok ? 'is-ok' : 'is-err';
-        statusBox.className = 'dc-cloud-status ' + _cloudStatusTone;
-        statusBox.textContent = _cloudStatusMsg;
-        showToast(_cloudStatusMsg);
-      });
-    });
-
-    var downBtn = document.createElement('button');
-    downBtn.type = 'button';
-    downBtn.className = 'dc-top-btn is-loadout';
-    downBtn.textContent = '從雲端下載';
-    downBtn.addEventListener('click', function () {
-      unlockAudioOnGesture();
-      if (!saveApi) return;
-      upBtn.disabled = true;
-      downBtn.disabled = true;
-      statusBox.className = 'dc-cloud-status';
-      statusBox.textContent = '正在驗證通行碼並下載...';
-      saveApi.syncDownload(inpHandle.value, inpPass.value).then(function (res) {
-        upBtn.disabled = false;
-        downBtn.disabled = false;
-        _cloudStatusMsg = res.ok ? res.message : res.error;
-        _cloudStatusTone = res.ok ? 'is-ok' : 'is-err';
-        statusBox.className = 'dc-cloud-status ' + _cloudStatusTone;
-        statusBox.textContent = _cloudStatusMsg;
         showToast(_cloudStatusMsg);
         if (res.ok) refreshCustomizeSelection();
+        renderCloudModal();
       });
     });
 
-    actRowA.appendChild(upBtn);
-    actRowA.appendChild(downBtn);
+    var altBtn = document.createElement('button');
+    altBtn.type = 'button';
+    altBtn.id = 'btn-cloud-alt-act';
+    altBtn.className = 'dc-top-btn is-loadout';
+    altBtn.textContent = info.autoSyncEnabled ? '解除綁定' : '下載還原';
+    altBtn.addEventListener('click', function () {
+      unlockAudioOnGesture();
+      if (!saveApi) return;
+      if (info.autoSyncEnabled) {
+        saveApi.clearCloudBinding();
+        _cloudPasscodeSession = '';
+        _cloudStatusMsg = '已解除本機自動同步綁定';
+        _cloudStatusTone = '';
+        showToast(_cloudStatusMsg);
+        renderCloudModal();
+        return;
+      }
+      syncNowBtn.disabled = true;
+      altBtn.disabled = true;
+      statusBox.className = 'dc-cloud-status';
+      statusBox.textContent = '正在驗證憑證並下載還原...';
+      saveApi.syncDownload(inpHandle.value, inpPass.value).then(function (res) {
+        _cloudStatusMsg = res.ok ? res.message : res.error;
+        _cloudStatusTone = res.ok ? 'is-ok' : 'is-err';
+        showToast(_cloudStatusMsg);
+        if (res.ok) refreshCustomizeSelection();
+        renderCloudModal();
+      });
+    });
+
+    actRowA.appendChild(syncNowBtn);
+    actRowA.appendChild(altBtn);
     cloudBox.appendChild(hA);
-    cloudBox.appendChild(hintA);
+    cloudBox.appendChild(autoBar);
+    cloudBox.appendChild(cmpGrid);
     cloudBox.appendChild(lblHandle);
     cloudBox.appendChild(lblPass);
     cloudBox.appendChild(actRowA);
@@ -2928,7 +3002,7 @@
     var bkBox = document.createElement('div');
     bkBox.className = 'dc-cloud-box';
     var hB = document.createElement('h3');
-    hB.textContent = '一鍵備份碼（防忘記通行碼）';
+    hB.textContent = '一鍵備份碼';
     var hintB = document.createElement('div');
     hintB.className = 'dc-cloud-hint';
     hintB.textContent = '隨時匯出完整 Base64 備份碼保存；還原時自動驗證結構並夾制異常數值。';
@@ -3053,9 +3127,16 @@
       _els.badgeMetaCoop.textContent = isConn ? (coop.peerPresent ? '2/2' : '1/2') : '';
     }
 
-    // 4. Cloud signed-in / synced status micro-dot
-    var isCloudLinked = !!(meta && meta.playerHandle && meta.cloudUpdatedAt);
-    if (_els.dotMetaCloud) _els.dotMetaCloud.classList.toggle('is-active', isCloudLinked);
+    // 4. Cloud live sync status micro-dot (synced emerald / syncing pulse / offline amber)
+    var saveSt = (NS.engine.save && NS.engine.save.getStatusInfo) ? NS.engine.save.getStatusInfo() : null;
+    var isCloudLinked = !!(saveSt && saveSt.autoSyncEnabled) || !!(meta && meta.playerHandle && meta.cloudUpdatedAt);
+    if (_els.dotMetaCloud) {
+      var cState = (saveSt && saveSt.syncState) || (isCloudLinked ? 'synced' : 'unbound');
+      _els.dotMetaCloud.classList.toggle('is-active', isCloudLinked);
+      _els.dotMetaCloud.classList.toggle('is-synced', isCloudLinked && cState === 'synced');
+      _els.dotMetaCloud.classList.toggle('is-syncing', isCloudLinked && cState === 'syncing');
+      _els.dotMetaCloud.classList.toggle('is-offline', isCloudLinked && cState === 'offline');
+    }
   }
 
   function onModeChanged(mode) {
@@ -3734,6 +3815,14 @@
     if (_els.displayPopover) {
       on(_els.displayPopover, 'pointerdown', function (e) { e.stopPropagation(); });
       on(_els.displayPopover, 'click', function (e) { e.stopPropagation(); });
+    }
+    if (_els.btnGfxUltra) {
+      on(_els.btnGfxUltra, 'click', function () {
+        unlockAudioOnGesture();
+        if (NS.engine.setGraphicsQuality) NS.engine.setGraphicsQuality('ultra');
+        refreshFpsToggleUI();
+        if (NS.engine.audio) NS.engine.audio.playUiClick();
+      });
     }
     if (_els.btnGfxHigh) {
       on(_els.btnGfxHigh, 'click', function () {
@@ -4481,14 +4570,19 @@
     var fps = (NS.state.perf && NS.state.perf.targetFps) || 60;
     var quality = (NS.state.perf && NS.state.perf.graphicsQuality) || 'high';
     var isSaver = fps <= 30;
-    var isHigh = quality !== 'standard';
+    var isUltra = quality === 'ultra';
+    var isStd = quality === 'standard';
+    var isHigh = !isUltra && !isStd;
+    var qShort = isUltra ? '極' : (isStd ? '標' : '高');
+    var qFull = isUltra ? '極致' : (isStd ? '標準' : '高畫質');
     if (_els.btnFpsToggle) {
-      _els.btnFpsToggle.textContent = (isHigh ? '高' : '標') + '·' + (isSaver ? '30' : '60');
-      _els.btnFpsToggle.classList.toggle('is-accent', isSaver || !isHigh);
-      _els.btnFpsToggle.title = '畫質：' + (isHigh ? '高畫質' : '標準') + ' · 幀率：' + (isSaver ? '30FPS' : '60FPS');
+      _els.btnFpsToggle.textContent = qShort + '·' + (isSaver ? '30' : '60');
+      _els.btnFpsToggle.classList.toggle('is-accent', isSaver || isStd || isUltra);
+      _els.btnFpsToggle.title = '畫質：' + qFull + ' · 幀率：' + (isSaver ? '30FPS' : '60FPS');
     }
+    if (_els.btnGfxUltra) _els.btnGfxUltra.classList.toggle('is-active', isUltra);
     if (_els.btnGfxHigh) _els.btnGfxHigh.classList.toggle('is-active', isHigh);
-    if (_els.btnGfxStd) _els.btnGfxStd.classList.toggle('is-active', !isHigh);
+    if (_els.btnGfxStd) _els.btnGfxStd.classList.toggle('is-active', isStd);
     if (_els.btnFps60) _els.btnFps60.classList.toggle('is-active', !isSaver);
     if (_els.btnFps30) _els.btnFps30.classList.toggle('is-active', isSaver);
   }
@@ -4518,7 +4612,7 @@
   function showSmokeTestReport(report) {
     if (!_els.smokeOverlay || !_els.smokeBody) return;
     _els.smokeOverlay.classList.add('is-visible');
-    _els.smokeStatus.textContent = report.passed ? 'PHASE 5.2 SMOKE TEST PASSED' : 'PHASE 5.2 SMOKE TEST FAILED';
+    _els.smokeStatus.textContent = report.passed ? 'PHASE 5.3 SMOKE TEST PASSED' : 'PHASE 5.3 SMOKE TEST FAILED';
     _els.smokeStatus.className = 'dc-smoke-badge ' + (report.passed ? 'is-pass' : 'is-fail');
 
     var wa = report.weaponWorldAlign || {};
@@ -4551,6 +4645,7 @@
     var p5 = report.phase5Check || {};
     var p51 = report.phase51Check || {};
     var p52 = report.phase52Check || {};
+    var p53 = report.phase53Check || {};
     var cr = report.crossRoomMemDelta || { geometries: 0, textures: 0 };
     var cr2 = (p4a && p4a.cross8RoomsCh2) || { geometries: 0, textures: 0 };
     var cr3 = (p4b && p4b.cross8RoomsCh3) || { geometries: 0, textures: 0 };
@@ -4740,6 +4835,15 @@
         ', shop=' + (p52.shopTierPriceOk ? 'OK' : 'FAIL') +
         ', econ=' + (p52.cumulativeEconOk ? 'OK' : 'FAIL') +
         ', noWipe=' + (p52.saveNoWipeOk ? 'OK' : 'FAIL') + ')',
+      'Phase 5.3 SyncGfx : ' + (p53.passed ? 'PASS' : 'FAIL') +
+        ' (legacyCld=' + (p53.legacyCloudImmuneOk ? 'OK' : 'FAIL') +
+        ', zeroLock=' + (p53.zeroLocalGuardOk ? 'OK' : 'FAIL') +
+        ', autoUp=' + (p53.autoUploadNoDupeOk ? 'OK' : 'FAIL') +
+        ', multiAcct=' + (p53.multiAccountIsoOk ? 'OK' : 'FAIL') +
+        ', ultra3=' + (p53.ultra3TierOk ? 'OK' : 'FAIL') +
+        ', tightShd=' + (p53.tightShadowOk ? 'OK' : 'FAIL') +
+        ', pbr1024=' + (p53.pbr1024Ok ? 'OK' : 'FAIL') +
+        ', qLeak=' + (p53.qualityCycleLeakOk ? '0/0' : 'FAIL') + ')',
       'Additive & Curve : ' + (report.additiveAndScalingOk ? 'PASS (Additive pool, Ch1-Ch3 continuous, Lv.5-6 XP)' : 'FAIL'),
       '10-Mob & Promo   : ' + (report.swarmSeparationOk && report.lv4PromoOrderOk ? 'PASS' : 'FAIL'),
       'Boss & Summary   : ' + (report.bossDefeated && report.summaryReturned ? ('PASS (PoiseBreaks=' + report.poiseBreaks + ')') : 'FAIL'),
@@ -4864,6 +4968,7 @@
       audioPopover: document.getElementById('audio-popover'),
       btnAudioMuteToggle: document.getElementById('btn-audio-mute-toggle'),
       audioVolPct: document.getElementById('audio-vol-pct'),
+      btnGfxUltra: document.getElementById('btn-gfx-ultra'),
       btnGfxHigh: document.getElementById('btn-gfx-high'),
       btnGfxStd: document.getElementById('btn-gfx-std'),
       btnFps60: document.getElementById('btn-fps-60'),
