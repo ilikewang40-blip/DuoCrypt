@@ -3140,19 +3140,25 @@
     if (!run.roomDamageTaken) {
       run.noHitRoomsCleared = (run.noHitRoomsCleared || 0) + 1;
     }
-    run.portalOpen = true;
     run.roomCleared = true;
     shutdownRoomTraps();
+
+    if (node && node.type === 'boss') {
+      run.portalOpen = false;
+      if (_env && _env.setPortalOpen) _env.setPortalOpen(false);
+      if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
+        NS.engine.net.pushStateSyncNow();
+      }
+      handleBossVictory();
+      return;
+    }
+
+    run.portalOpen = true;
     if (_env && _env.setPortalOpen) _env.setPortalOpen(true);
     if (NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
       NS.engine.net.pushStateSyncNow();
     }
     if (NS.engine.audio) NS.engine.audio.playPortalOpen();
-
-    if (node && node.type === 'boss') {
-      handleBossVictory();
-      return;
-    }
 
     var isElite = node && node.type === 'elite';
     awardRunMetaCurrencies(isElite ? 22 : 12, isElite ? 20 : 10, isElite ? 18 : 10);
@@ -3351,8 +3357,12 @@
           if (aiRelic) equipRelicOnActor(partner, aiRelic.id);
         }
         run.pendingRelicDrop = null;
-        if (run.bossCleared) {
+        if (run.bossCleared && run.chapterId === 'ch3_void') {
           finalizeRunSummary(true, 'clear');
+          return;
+        }
+        if (run.pendingChapterAdvance && run.pendingChapterAdvance.nextChapterId) {
+          openChapterSummaryModal();
           return;
         }
       } else {
@@ -3369,19 +3379,14 @@
     }
 
     run.activeDraft = null;
-    if (run.bossCleared) {
+    if (run.bossCleared && run.chapterId === 'ch3_void') {
       finalizeRunSummary(true, 'clear');
       return;
     }
-    if (run.pendingChapterAdvance) {
-      run.portalOpen = true;
-      if (_env && _env.setPortalOpen) _env.setPortalOpen(true);
-      if (NS.engine.audio) NS.engine.audio.playPortalOpen();
-      var nextChId = run.pendingChapterAdvance.nextChapterId;
-      var gateToast = nextChId === 'ch3_void'
-        ? '北側鍛鐵閘門已開啟，步入傳送門前往第三章'
-        : '北側出口已開啟，步入傳送門前往第二章';
-      if (NS.engine.ui) NS.engine.ui.showToast(gateToast);
+    if (run.pendingChapterAdvance && run.pendingChapterAdvance.nextChapterId) {
+      // Phase 5.4: Immediately open dedicated Inter-Chapter Summary modal on the exact frame final Boss loot is picked (NO north exit portal walk-in!)
+      openChapterSummaryModal();
+      return;
     }
     NS.state.mode = 'noncombat';
     if (NS.engine.ui && NS.engine.ui.onModeChanged) NS.engine.ui.onModeChanged('noncombat');
@@ -3907,6 +3912,16 @@
     if (targetMode === 'select') {
       var nextIds = getValidNextNodeIds();
       if (nextIds.length === 0) {
+        if (run.chapterId !== 'ch3_void') {
+          if (!run.pendingChapterAdvance) {
+            run.pendingChapterAdvance = {
+              nextChapterId: run.chapterId === 'ch1_mist' ? 'ch2_forge' : 'ch3_void',
+              fromChapterId: run.chapterId
+            };
+          }
+          openChapterSummaryModal();
+          return true;
+        }
         finalizeRunSummary(true, 'clear');
         return true;
       }
@@ -3948,16 +3963,162 @@
     var run = NS.state.run;
     if (!run || !run.active || !run.portalOpen) return false;
     if (NS.state.mode !== 'noncombat') return false;
-    // Phase 5.2 Continuous 3-Chapter Expedition: walking through Boss exit gate advances seamlessly to next chapter!
     if (run.pendingChapterAdvance && run.pendingChapterAdvance.nextChapterId) {
-      var net = NS.engine.net;
-      if (run.mode === 'coop' && net && net.isCoopActive() && !net.isHost()) {
-        if (net.sendChapterAdvanceRequest) net.sendChapterAdvanceRequest(run.pendingChapterAdvance.nextChapterId);
-        return true;
-      }
-      return advanceToNextChapter();
+      return openChapterSummaryModal();
     }
     return openRouteMap('select');
+  }
+
+  function isCoopChapterSummaryConsensusActive() {
+    var run = NS.state.run;
+    var net = NS.engine.net;
+    return !!(
+      run && run.active && run.mode === 'coop' &&
+      net && net.isCoopActive && net.isCoopActive() &&
+      net.isPeerHumanControlled && net.isPeerHumanControlled()
+    );
+  }
+
+  function openChapterSummaryModal() {
+    var run = NS.state.run;
+    var p = NS.state.player;
+    if (!run || !run.active) return false;
+    var fromChId = run.chapterId || 'ch1_mist';
+    if (fromChId === 'ch3_void') return false;
+    var nextChId = (run.pendingChapterAdvance && run.pendingChapterAdvance.nextChapterId) ||
+      (fromChId === 'ch1_mist' ? 'ch2_forge' : 'ch3_void');
+
+    run.pendingChapterAdvance = {
+      nextChapterId: nextChId,
+      fromChapterId: fromChId
+    };
+    run.portalOpen = false;
+    if (_env && _env.setPortalOpen) _env.setPortalOpen(false);
+    run.activeDraft = null;
+    run.routeMapOpen = false;
+    run.bossCleared = false;
+
+    if (!run.chapterSummaryReady || run.chapterSummaryReadyFor !== nextChId) {
+      run.chapterSummaryReady = { P1: false, P2: false };
+      run.chapterSummaryReadyFor = nextChId;
+    }
+
+    var pArch = (p && NS.data.weapons && NS.data.weapons.getWeaponArchetype)
+      ? NS.data.weapons.getWeaponArchetype(p.weaponId)
+      : (p ? p.role : 'melee');
+    var ec = run.earnedCurrencies || { crystal: 0, melee_seal: 0, ranged_glyph: 0 };
+    var minBank = fromChId === 'ch2_forge' ? 165 : 70;
+    var bankedCrystal = Math.max(minBank, Math.round(ec.crystal || 0));
+    var bankedRole = pArch === 'ranged'
+      ? Math.max(minBank, Math.round(ec.ranged_glyph || 0))
+      : Math.max(minBank, Math.round(ec.melee_seal || 0));
+
+    run.chapterSummary = {
+      fromChapterId: fromChId,
+      nextChapterId: nextChId,
+      chapterNum: fromChId === 'ch2_forge' ? 2 : 1,
+      titleBadge: fromChId === 'ch2_forge' ? '第二章通關 · 熔核鍛造場' : '第一章通關 · 迷霧遺跡',
+      ctaLabel: nextChId === 'ch3_void' ? '前往第三章 · 虛空聖殿' : '前往第二章 · 熔核鍛造場',
+      roomsCleared: Math.max(1, run.totalRoomsClearedInRun || run.countedRoomsCleared || 0),
+      elitesCleared: Math.max(0, run.totalElitesClearedInRun || run.elitesCleared || 0),
+      kills: Math.max(0, run.killsThisRun || 0),
+      sharedLevel: run.sharedLevel || 1,
+      gold: p ? (p.gold || 0) : 0,
+      roleArchetype: pArch,
+      relics: p && Array.isArray(p.relics) ? p.relics.slice() : [],
+      bankedCurrencies: {
+        crystal: bankedCrystal,
+        melee_seal: pArch === 'melee' ? bankedRole : 0,
+        ranged_glyph: pArch === 'ranged' ? bankedRole : 0
+      }
+    };
+
+    NS.state.mode = 'chapter_summary';
+    if (NS.engine.ui && NS.engine.ui.onModeChanged) {
+      NS.engine.ui.onModeChanged('chapter_summary');
+    }
+    return true;
+  }
+
+  function notifyChapterSummaryUi() {
+    if (!NS.engine.ui) return;
+    if (NS.engine.ui.onChapterSummaryStateChanged) {
+      NS.engine.ui.onChapterSummaryStateChanged();
+    } else if (NS.engine.ui.onModeChanged) {
+      NS.engine.ui.onModeChanged(NS.state.mode);
+    }
+  }
+
+  function confirmChapterSummaryNext(opts) {
+    var o = opts || {};
+    var run = NS.state.run;
+    if (!run || !run.active || NS.state.mode !== 'chapter_summary' || !run.chapterSummary) return false;
+    var nextChId = run.chapterSummary.nextChapterId;
+    if (!nextChId) return false;
+
+    if (!isCoopChapterSummaryConsensusActive()) {
+      if (NS.engine.audio && !o.silent) NS.engine.audio.playUiClick();
+      return advanceToNextChapter({ nextChapterId: nextChId });
+    }
+
+    var net = NS.engine.net;
+    var slot = o.slot || (net && net.getLocalSlot ? net.getLocalSlot() : 'P1');
+    if (slot !== 'P1' && slot !== 'P2') slot = 'P1';
+    if (!run.chapterSummaryReady || run.chapterSummaryReadyFor !== nextChId) {
+      run.chapterSummaryReady = { P1: false, P2: false };
+      run.chapterSummaryReadyFor = nextChId;
+    }
+    run.chapterSummaryReady[slot] = true;
+    if (!o.fromNetwork) {
+      if (net && net.sendChapterSummaryReady) net.sendChapterSummaryReady(nextChId, slot);
+      if (NS.engine.audio && !o.silent) NS.engine.audio.playUiClick();
+    }
+
+    notifyChapterSummaryUi();
+
+    if (run.chapterSummaryReady.P1 && run.chapterSummaryReady.P2) {
+      if (net && net.isHost && net.isHost()) {
+        return advanceToNextChapter({ nextChapterId: nextChId });
+      }
+    }
+    return true;
+  }
+
+  function applyChapterSummaryReady(msg) {
+    if (!msg) return false;
+    var run = NS.state.run;
+    if (!run || !run.active) return false;
+    var targetNext = msg.nextChapterId ||
+      (run.chapterSummary && run.chapterSummary.nextChapterId) ||
+      (run.pendingChapterAdvance && run.pendingChapterAdvance.nextChapterId) ||
+      (run.chapterId === 'ch1_mist' ? 'ch2_forge' : 'ch3_void');
+    var slot = (msg.slot === 'P1' || msg.slot === 'P2') ? msg.slot : 'P2';
+    if (!run.chapterSummaryReady || run.chapterSummaryReadyFor !== targetNext) {
+      run.chapterSummaryReady = { P1: false, P2: false };
+      run.chapterSummaryReadyFor = targetNext;
+    }
+    run.chapterSummaryReady[slot] = true;
+
+    if (NS.state.mode === 'chapter_summary') {
+      notifyChapterSummaryUi();
+      var net = NS.engine.net;
+      if (run.chapterSummaryReady.P1 && run.chapterSummaryReady.P2 && net && net.isHost && net.isHost()) {
+        return advanceToNextChapter({ nextChapterId: targetNext });
+      }
+    }
+    return true;
+  }
+
+  function onCoopPeerDisconnectedInChapterSummary() {
+    var run = NS.state.run;
+    if (!run || !run.active) return false;
+    if (NS.state.mode === 'chapter_summary' && run.chapterSummary) {
+      run.chapterSummaryReady = { P1: false, P2: false };
+      if (NS.engine.ui) NS.engine.ui.showToast('隊友已離線，切換為單人前往下一章');
+      notifyChapterSummaryUi();
+      return true;
+    }
+    return false;
   }
 
   function advanceToNextChapter(opts) {
@@ -4036,6 +4197,9 @@
     run.roomCleared = false;
     run.bossCleared = false;
     run.pendingChapterAdvance = null;
+    run.chapterSummary = null;
+    run.chapterSummaryReady = { P1: false, P2: false };
+    run.chapterSummaryReadyFor = null;
     run.pendingBossRelicDraft = false;
     run.pendingEliteRelicDraft = false;
     run.pendingStageDraft = false;
@@ -4046,6 +4210,9 @@
     run.routeConsensusTimer = 0;
     run.routeConsensusNodeId = null;
     run.routeSelectedNodeId = null;
+    if (NS.engine.ui && NS.engine.ui.hideChapterSummaryModal) {
+      NS.engine.ui.hideChapterSummaryModal();
+    }
 
     enterMapNode('n_start', { forceRebuild: true, suppressStageEnter: true, fromNetwork: !!o.fromNetwork });
 
@@ -4180,6 +4347,9 @@
   function confirmNonCombatReady() {
     var run = NS.state.run;
     if (!run.active) return false;
+    if (run.pendingChapterAdvance && run.pendingChapterAdvance.nextChapterId) {
+      return openChapterSummaryModal();
+    }
     run.readyFlags.player = true;
     var net = NS.engine.net;
     if (run.mode === 'coop' && net && net.isCoopActive()) {
@@ -4224,14 +4394,20 @@
     if (NS.engine.audio) NS.engine.audio.playLevelUp();
 
     if (nextChapterId) {
-      // Phase 5.2 Continuous 3-Chapter Flow (Ch1 & Ch2 Boss):
-      // 1. Boss Loot: Relic 3-Pick (chains to 6/6 replace if full) -> 2. Stage Card 3-Pick -> 3. Open North Exit Gate!
+      // Phase 5.4 Continuous 3-Chapter Flow (Ch1 & Ch2 Boss):
+      // 1. Boss Loot: Relic 3-Pick (chains to 6/6 replace if full) -> 2. Stage Card 3-Pick -> 3. Immediately Open Inter-Chapter Summary Modal!
       run.bossCleared = false;
       run.portalOpen = false;
+      if (_env && _env.setPortalOpen) _env.setPortalOpen(false);
       run.pendingChapterAdvance = {
         nextChapterId: nextChapterId,
         fromChapterId: run.chapterId
       };
+      run.chapterSummary = null;
+      if (!run.chapterSummaryReady || run.chapterSummaryReadyFor !== nextChapterId) {
+        run.chapterSummaryReady = { P1: false, P2: false };
+        run.chapterSummaryReadyFor = nextChapterId;
+      }
       run.pendingBossRelicDraft = true;
       run.pendingStageDraft = true;
       run.pendingEliteRelicDraft = false;
@@ -4241,7 +4417,7 @@
         (run.pendingUpgradeDrafts || 0) + 2;
       run.rewardQueueIndex = 0;
 
-      if (NS.engine.ui) NS.engine.ui.showToast('擊敗' + bossDispName + '！領取首領戰利後步入北側出口前往下一章');
+      if (NS.engine.ui) NS.engine.ui.showToast('擊敗' + bossDispName + '！領取首領戰利後前往下一章');
       advanceRewardQueue();
       return;
     }
@@ -4278,6 +4454,21 @@
     var run = NS.state.run;
     if (!run.active && run.summary) return run.summary;
 
+    var chId = (run && run.chapterId) ? run.chapterId : 'ch1_mist';
+    if (victory && chId !== 'ch3_void') {
+      // Phase 5.4 Unbypassable Hard Guard: Ch1 / Ch2 victory MUST NEVER open final Return-to-Lobby summary!
+      if (run && run.active) {
+        if (!run.pendingChapterAdvance) {
+          run.pendingChapterAdvance = {
+            nextChapterId: chId === 'ch1_mist' ? 'ch2_forge' : 'ch3_void',
+            fromChapterId: chId
+          };
+        }
+        openChapterSummaryModal();
+      }
+      return null;
+    }
+
     var p = NS.state.player;
     var partner = NS.state.partner;
     var meta = NS.state.meta;
@@ -4286,7 +4477,7 @@
     if (!meta.clearedChapters) meta.clearedChapters = { diff_1: [], diff_2: [], diff_3: [] };
     if (!meta.weaponClears) meta.weaponClears = NS.createDefaultMetaSave().weaponClears;
 
-    // Phase 5.2 Cumulative 3-Chapter Expedition Economy:
+    // Phase 5.2 / 5.4 Cumulative 3-Chapter Expedition Economy:
     // Diff I Baseline (× diffMult 1.0x / 1.75x / 2.8x + firstClearBonus):
     // - Wipe in Ch1 (Room 3-4): 18-28
     // - Cleared Ch1, Wipe in Ch2: 65-85
@@ -4295,7 +4486,6 @@
     var diff = Math.max(1, Math.min(3, run.difficulty || 1));
     var diffDef = (NS.data.chapters && NS.data.chapters.difficulties && NS.data.chapters.difficulties['diff_' + diff]) || { metaMult: 1.0 };
     var diffMult = diffDef.metaMult || (diff === 3 ? 2.8 : (diff === 2 ? 1.75 : 1.0));
-    var chId = run.chapterId || 'ch1_mist';
     var econBase = (NS.data.chapters && NS.data.chapters.economyBaselines && NS.data.chapters.economyBaselines[chId]) ||
       { wipeMin: 18, wipeMax: 28, clearBase: 50, clearMin: 45, clearMax: 55, firstClearBonus: 25 };
 
@@ -4317,14 +4507,6 @@
       basePerCurrency = Math.round(NS.utils.clamp(rawFull, 280, 340) * diffMult);
       if (!alreadyClearedChapter) {
         firstClearBonus = Math.round(60 * diffMult);
-      }
-    } else if (victory) {
-      // Legacy / debug single-chapter clear (Ch1/Ch2 synthetic unit test)
-      var eliteBonus = Math.min(4, (run.elitesCleared || 0) * 2);
-      var rawClear = econBase.clearMin + Math.min(econBase.clearMax - econBase.clearMin, Math.floor(kills * 0.16) + pPoiseBreaks * 2 + eliteBonus);
-      basePerCurrency = Math.round(NS.utils.clamp(rawClear, econBase.clearMin, econBase.clearMax) * diffMult);
-      if (!alreadyClearedChapter) {
-        firstClearBonus = Math.round((econBase.firstClearBonus || 25) * diffMult);
       }
     } else if (chaptersClearedCount >= 2 || chId === 'ch3_void') {
       // Wiped in Chapter 3 after clearing Ch1+Ch2: 160-200 Diff I baseline
@@ -5921,11 +6103,13 @@
       enemy.rig.dispose();
       enemy.rig = null;
     }
-    // When Boss dies, immediately destroy & clean up all remaining Sapling Totems (zero leftover geometry!)
+    // When Boss dies, immediately destroy & clean up all remaining Sapling Totems / Boss-room adds (zero leftover geometry!)
     if (enemy.isBoss) {
+      var curNodeKill = (NS.state.run && NS.state.run.active) ? getMapNode(NS.state.run.currentNodeId) : null;
+      var inBossRoom = !!(curNodeKill && curNodeKill.type === 'boss');
       for (var ti = NS.state.enemies.length - 1; ti >= 0; ti--) {
         var sub = NS.state.enemies[ti];
-        if (sub && sub.isTotem && sub !== enemy) {
+        if (sub && sub !== enemy && (sub.isTotem || inBossRoom)) {
           sub.hp = 0;
           if (sub.rig) { sub.rig.dispose(); sub.rig = null; }
           NS.state.enemies.splice(ti, 1);
@@ -10085,7 +10269,7 @@
     var coopActiveRun = !!(NS.state.run.active && NS.state.run.mode === 'coop' && net && net.isCoopActive());
     // Phase 3B: In online co-op combat, opening Build/Equip drawer does NOT pause shared combat!
     if (NS.state.uiPaused && !coopActiveRun) return;
-    if (NS.state.mode === 'map' || NS.state.mode === 'reward' || NS.state.mode === 'summary') {
+    if (NS.state.mode === 'map' || NS.state.mode === 'reward' || NS.state.mode === 'summary' || NS.state.mode === 'chapter_summary') {
       if (NS.state.mode === 'map' && NS.state.run && NS.state.run.active && NS.state.run.routeMapOpen && NS.state.run.routeMapMode === 'select') {
         var rRun = NS.state.run;
         if (isCoopRouteConsensusActive() && rRun.routeConsensusTimer > 0 && rRun.routeVotes && rRun.routeVotes.P1 && rRun.routeVotes.P1 === rRun.routeVotes.P2) {
@@ -11313,6 +11497,11 @@
     openRouteMap: openRouteMap,
     closeRouteMap: closeRouteMap,
     triggerPortalRouteMap: triggerPortalRouteMap,
+    openChapterSummaryModal: openChapterSummaryModal,
+    confirmChapterSummaryNext: confirmChapterSummaryNext,
+    applyChapterSummaryReady: applyChapterSummaryReady,
+    onCoopPeerDisconnectedInChapterSummary: onCoopPeerDisconnectedInChapterSummary,
+    isCoopChapterSummaryConsensusActive: isCoopChapterSummaryConsensusActive,
     advanceToNextChapter: advanceToNextChapter,
     applyChapterAdvance: applyChapterAdvance,
     handleBossVictory: handleBossVictory,

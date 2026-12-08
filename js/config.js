@@ -3,7 +3,7 @@
 
   var NS = window.__DUOCRYPT__ = window.__DUOCRYPT__ || {};
 
-  NS.VERSION = '0.5.3';
+  NS.VERSION = '0.5.4';
 
   // Strict local-only dev guard: public domains (e.g. Vercel) ALWAYS lock out ?debug=1 & scene jump tools!
   function detectLocalDev() {
@@ -321,6 +321,9 @@
       pendingBossRelicDraft: false,
       pendingRelicDrop: null,
       pendingChapterAdvance: null,
+      chapterSummary: null,
+      chapterSummaryReady: { P1: false, P2: false },
+      chapterSummaryReadyFor: null,
       chapterTransitionTimer: 0,
       chapterTransitionTitle: '',
       chapterTransitionSub: '',

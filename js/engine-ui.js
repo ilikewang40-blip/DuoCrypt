@@ -1602,15 +1602,166 @@
     _els.modalFooter.appendChild(closeEvBtn);
   }
 
+  function hideSummaryModal() {
+    if (_els.summaryModal) _els.summaryModal.classList.remove('is-visible');
+    if (_els.summaryModalCard) _els.summaryModalCard.classList.remove('is-glory-clear');
+  }
+
+  function openSummaryModal(titleText) {
+    if (!_els.summaryModal || !_els.summaryModalTitle || !_els.summaryModalBody || !_els.summaryModalFooter) return false;
+    hideRunModal();
+    hideChapterSummaryModal();
+    hideRouteMapModal();
+    if (_els.summaryModalCard) _els.summaryModalCard.classList.remove('is-glory-clear');
+    if (_els.summaryModalSub) _els.summaryModalSub.textContent = '';
+    _els.summaryModalTitle.textContent = titleText;
+    _els.summaryModalBody.textContent = '';
+    _els.summaryModalFooter.textContent = '';
+    _els.summaryModal.classList.add('is-visible');
+    return true;
+  }
+
+  function hideChapterSummaryModal() {
+    if (_els.chapterSummaryModal) _els.chapterSummaryModal.classList.remove('is-visible');
+  }
+
+  function updateChapterSummaryCtaUI() {
+    if (!_els.btnChapterSummaryNext) return;
+    var run = NS.state && NS.state.run;
+    var cs = run && run.chapterSummary;
+    if (!cs) return;
+    var combat = NS.engine.combat;
+    var isCoopConsensus = !!(combat && combat.isCoopChapterSummaryConsensusActive && combat.isCoopChapterSummaryConsensusActive());
+    var baseLabel = cs.ctaLabel || (cs.nextChapterId === 'ch3_void' ? '前往第三章 · 虛空聖殿' : '前往第二章 · 熔核鍛造場');
+    if (!isCoopConsensus) {
+      _els.btnChapterSummaryNext.textContent = baseLabel;
+      _els.btnChapterSummaryNext.classList.remove('is-waiting');
+      return;
+    }
+    var net = NS.engine.net;
+    var localSlot = (net && net.getLocalSlot) ? net.getLocalSlot() : 'P1';
+    var remoteSlot = localSlot === 'P1' ? 'P2' : 'P1';
+    var readyMap = (run.chapterSummaryReadyFor === cs.nextChapterId && run.chapterSummaryReady) ? run.chapterSummaryReady : { P1: false, P2: false };
+    var selfReady = !!readyMap[localSlot];
+    var peerReady = !!readyMap[remoteSlot];
+    var readyCount = (selfReady ? 1 : 0) + (peerReady ? 1 : 0);
+    if (readyCount >= 2) {
+      _els.btnChapterSummaryNext.textContent = '就緒 2/2 · 前往下一章…';
+      _els.btnChapterSummaryNext.classList.add('is-waiting');
+    } else if (selfReady) {
+      _els.btnChapterSummaryNext.textContent = '就緒 1/2 · 等待隊友';
+      _els.btnChapterSummaryNext.classList.add('is-waiting');
+    } else if (peerReady) {
+      _els.btnChapterSummaryNext.textContent = baseLabel + ' · 就緒 1/2';
+      _els.btnChapterSummaryNext.classList.remove('is-waiting');
+    } else {
+      _els.btnChapterSummaryNext.textContent = baseLabel;
+      _els.btnChapterSummaryNext.classList.remove('is-waiting');
+    }
+  }
+
+  function renderChapterSummaryModal(cs) {
+    if (!cs || !_els.chapterSummaryModal) return;
+    hideRunModal();
+    hideSummaryModal();
+    hideRouteMapModal();
+
+    if (_els.chsumBadge) {
+      _els.chsumBadge.textContent = cs.titleBadge || (cs.chapterNum === 2 ? '第二章通關 · 熔核鍛造場' : '第一章通關 · 迷霧遺跡');
+    }
+    if (_els.chsumCarryTag) {
+      _els.chsumCarryTag.textContent = '滿血銜接 · 構築繼承';
+    }
+
+    if (_els.chsumStatsGrid) {
+      _els.chsumStatsGrid.textContent = '';
+      var statItems = [
+        { label: '已清房間', val: String(cs.roomsCleared || 0) },
+        { label: '已斬菁英', val: String(cs.elitesCleared || 0) },
+        { label: '累計擊殺', val: String(cs.kills || 0) },
+        { label: '當前等級', val: 'Lv.' + String(cs.sharedLevel || 1) }
+      ];
+      for (var si = 0; si < statItems.length; si++) {
+        var box = document.createElement('div');
+        box.className = 'dc-chsum-stat';
+        var sl = document.createElement('span');
+        sl.className = 'dc-chsum-stat-label';
+        sl.textContent = statItems[si].label;
+        var sv = document.createElement('strong');
+        sv.className = 'dc-chsum-stat-val';
+        sv.textContent = statItems[si].val;
+        box.appendChild(sl);
+        box.appendChild(sv);
+        _els.chsumStatsGrid.appendChild(box);
+      }
+    }
+
+    if (_els.chsumCurrencyRow) {
+      _els.chsumCurrencyRow.textContent = '';
+      var bc = cs.bankedCurrencies || { crystal: 0, melee_seal: 0, ranged_glyph: 0 };
+      var curItems = [
+        { text: '契印結晶 +' + (bc.crystal || 0), gold: false }
+      ];
+      if ((bc.melee_seal || 0) > 0 || cs.roleArchetype !== 'ranged') {
+        curItems.push({ text: '戰鋒徽印 +' + (bc.melee_seal || 0), gold: false });
+      }
+      if ((bc.ranged_glyph || 0) > 0 || cs.roleArchetype === 'ranged') {
+        curItems.push({ text: '弦羽秘紋 +' + (bc.ranged_glyph || 0), gold: false });
+      }
+      curItems.push({ text: '持有金幣 ' + (cs.gold || 0) + 'G', gold: true });
+      for (var ci = 0; ci < curItems.length; ci++) {
+        var chip = document.createElement('span');
+        chip.className = 'dc-chsum-cur-chip' + (curItems[ci].gold ? ' is-gold' : '');
+        chip.textContent = curItems[ci].text;
+        _els.chsumCurrencyRow.appendChild(chip);
+      }
+    }
+
+    var rels = Array.isArray(cs.relics) ? cs.relics : [];
+    if (_els.chsumRelicCount) {
+      _els.chsumRelicCount.textContent = rels.length + ' / 6';
+    }
+    if (_els.chsumRelicsRow) {
+      _els.chsumRelicsRow.textContent = '';
+      if (rels.length === 0) {
+        var emp = document.createElement('span');
+        emp.className = 'dc-chsum-relic-chip is-empty';
+        emp.textContent = '尚未裝備遺物';
+        _els.chsumRelicsRow.appendChild(emp);
+      } else {
+        for (var ri = 0; ri < rels.length; ri++) {
+          var rDef = NS.data.cards && NS.data.cards.relics ? NS.data.cards.relics[rels[ri]] : null;
+          var rChip = document.createElement('span');
+          rChip.className = 'dc-chsum-relic-chip';
+          rChip.textContent = rDef ? rDef.name : rels[ri];
+          _els.chsumRelicsRow.appendChild(rChip);
+        }
+      }
+    }
+
+    updateChapterSummaryCtaUI();
+    _els.chapterSummaryModal.classList.add('is-visible');
+  }
+
+  function onChapterSummaryStateChanged() {
+    if (NS.state.mode === 'chapter_summary' && NS.state.run && NS.state.run.chapterSummary) {
+      if (_els.chapterSummaryModal && _els.chapterSummaryModal.classList.contains('is-visible')) {
+        updateChapterSummaryCtaUI();
+      } else {
+        renderChapterSummaryModal(NS.state.run.chapterSummary);
+      }
+    } else {
+      hideChapterSummaryModal();
+    }
+  }
+
   function renderSummaryModal(summary) {
     var isGlory = !!(summary && summary.isCh3GloryClear);
     var sumTitle = !summary ? '' : (isGlory
       ? '✦ 全三章遠征制霸'
-      : (summary.victory
-          ? ((summary.chapterName || '關卡') + '通關 · 雙人數據對比戰報')
-          : '探索結算 · 雙人數據對比戰報'));
-    if (!summary || !openRunModal(sumTitle)) return;
-    if (_els.runModalCard) _els.runModalCard.classList.toggle('is-glory-clear', isGlory);
+      : '探索結算 · 雙人數據對比戰報');
+    if (!summary || !openSummaryModal(sumTitle)) return;
+    if (_els.summaryModalCard) _els.summaryModalCard.classList.toggle('is-glory-clear', isGlory);
 
     if (isGlory) {
       var gloryBox = document.createElement('div');
@@ -1647,7 +1798,7 @@
       gChips.appendChild(auraChip);
 
       gloryBox.appendChild(gChips);
-      _els.modalBody.appendChild(gloryBox);
+      _els.summaryModalBody.appendChild(gloryBox);
     }
 
     var curBox = document.createElement('div');
@@ -1661,14 +1812,14 @@
       '｜戰鋒徽印 +' + (ec.melee_seal || 0) +
       '｜弦羽秘紋 +' + (ec.ranged_glyph || 0) + firstClearTxt +
       ' · 難度 ' + (summary.difficulty || 1) + ' · 清房 ' + summary.roomsCleared + ' · Lv.' + summary.sharedLevel;
-    _els.modalBody.appendChild(curBox);
+    _els.summaryModalBody.appendChild(curBox);
 
     if (summary.newAchievements && summary.newAchievements.length > 0) {
       var achBox = document.createElement('div');
       achBox.className = 'dc-summary-ach-banner';
-      achBox.textContent = '本局新解鎖成就（' + summary.newAchievements.length + '）：' +
-        summary.newAchievements.map(function (a) { return a.name + '（' + a.rewardLabel + '）'; }).join('、');
-      _els.modalBody.appendChild(achBox);
+      achBox.textContent = '本局新解鎖成就：' +
+        summary.newAchievements.map(function (a) { return a.name + ' · ' + a.rewardLabel; }).join('、');
+      _els.summaryModalBody.appendChild(achBox);
     }
 
     var grid = document.createElement('div');
@@ -1702,7 +1853,7 @@
 
       var relLabel = document.createElement('div');
       relLabel.className = 'dc-section-label';
-      relLabel.textContent = '最終遺物（' + a.relics.length + '/6）';
+      relLabel.textContent = '最終遺物 ' + a.relics.length + '/6';
       col.appendChild(relLabel);
 
       var relWrap = document.createElement('div');
@@ -1724,7 +1875,7 @@
       col.appendChild(relWrap);
       grid.appendChild(col);
     }
-    _els.modalBody.appendChild(grid);
+    _els.summaryModalBody.appendChild(grid);
 
     if (isGlory || (summary.newlyUnlockedSkins && summary.newlyUnlockedSkins.length > 0)) {
       var skinJumpBtn = document.createElement('button');
@@ -1732,11 +1883,11 @@
       skinJumpBtn.className = 'dc-top-btn is-accent';
       skinJumpBtn.textContent = '前往造型與成就';
       skinJumpBtn.addEventListener('click', function () {
-        hideRunModal();
+        hideSummaryModal();
         NS.engine.combat.returnToLobby();
         openMetaModal('ach_skin', 'skins');
       });
-      _els.modalFooter.appendChild(skinJumpBtn);
+      _els.summaryModalFooter.appendChild(skinJumpBtn);
     }
 
     var backBtn = document.createElement('button');
@@ -1744,10 +1895,10 @@
     backBtn.className = 'dc-top-btn is-launch';
     backBtn.textContent = '返回營火大廳';
     backBtn.addEventListener('click', function () {
-      hideRunModal();
+      hideSummaryModal();
       NS.engine.combat.returnToLobby();
     });
-    _els.modalFooter.appendChild(backBtn);
+    _els.summaryModalFooter.appendChild(backBtn);
   }
 
   // ==================== PHASE 3A LOBBY META MODALS (TALENT, ACHIEVEMENT/SKIN, CLOUD SAVE) ====================
@@ -3165,24 +3316,43 @@
     refreshLobbyStatusUI();
 
     if (mode === 'reward' && NS.state.run.activeDraft) {
+      hideSummaryModal();
+      hideChapterSummaryModal();
       hideRouteMapModal();
       renderDraftModal(NS.state.run.activeDraft);
     } else if (mode === 'map') {
+      hideSummaryModal();
+      hideChapterSummaryModal();
       renderMapModal(NS.state.run);
     } else if (mode === 'shop') {
+      hideSummaryModal();
+      hideChapterSummaryModal();
       hideRouteMapModal();
       renderShopModal(NS.state.run);
     } else if (mode === 'camp') {
+      hideSummaryModal();
+      hideChapterSummaryModal();
       hideRouteMapModal();
       renderCampModal();
     } else if (mode === 'event') {
+      hideSummaryModal();
+      hideChapterSummaryModal();
       hideRouteMapModal();
       renderEventModal(NS.state.run);
+    } else if (mode === 'chapter_summary' && NS.state.run.chapterSummary) {
+      hideRunModal();
+      hideSummaryModal();
+      hideRouteMapModal();
+      renderChapterSummaryModal(NS.state.run.chapterSummary);
     } else if (mode === 'summary' && NS.state.run.summary) {
+      hideRunModal();
+      hideChapterSummaryModal();
       hideRouteMapModal();
       renderSummaryModal(NS.state.run.summary);
     } else {
       hideRunModal();
+      hideSummaryModal();
+      hideChapterSummaryModal();
       if (NS.state.run && NS.state.run.active && NS.state.run.routeMapOpen) {
         renderRouteMapModal(NS.state.run);
       } else {
@@ -3711,6 +3881,13 @@
     on(_els.btnReady, 'click', function () {
       unlockAudioOnGesture();
       NS.engine.combat.confirmNonCombatReady();
+    });
+
+    on(_els.btnChapterSummaryNext, 'click', function () {
+      unlockAudioOnGesture();
+      if (NS.engine.combat && NS.engine.combat.confirmChapterSummaryNext) {
+        NS.engine.combat.confirmChapterSummaryNext();
+      }
     });
 
     on(_els.btnRoomInteract, 'click', function () {
@@ -4612,7 +4789,7 @@
   function showSmokeTestReport(report) {
     if (!_els.smokeOverlay || !_els.smokeBody) return;
     _els.smokeOverlay.classList.add('is-visible');
-    _els.smokeStatus.textContent = report.passed ? 'PHASE 5.3 SMOKE TEST PASSED' : 'PHASE 5.3 SMOKE TEST FAILED';
+    _els.smokeStatus.textContent = report.passed ? 'PHASE 5.4 SMOKE TEST PASSED' : 'PHASE 5.4 SMOKE TEST FAILED';
     _els.smokeStatus.className = 'dc-smoke-badge ' + (report.passed ? 'is-pass' : 'is-fail');
 
     var wa = report.weaponWorldAlign || {};
@@ -4646,6 +4823,7 @@
     var p51 = report.phase51Check || {};
     var p52 = report.phase52Check || {};
     var p53 = report.phase53Check || {};
+    var p54 = report.phase54Check || {};
     var cr = report.crossRoomMemDelta || { geometries: 0, textures: 0 };
     var cr2 = (p4a && p4a.cross8RoomsCh2) || { geometries: 0, textures: 0 };
     var cr3 = (p4b && p4b.cross8RoomsCh3) || { geometries: 0, textures: 0 };
@@ -4844,6 +5022,15 @@
         ', tightShd=' + (p53.tightShadowOk ? 'OK' : 'FAIL') +
         ', pbr1024=' + (p53.pbr1024Ok ? 'OK' : 'FAIL') +
         ', qLeak=' + (p53.qualityCycleLeakOk ? '0/0' : 'FAIL') + ')',
+      'Phase 5.4 RealCh  : ' + (p54.passed ? 'PASS' : 'FAIL') +
+        ' (embark=' + (p54.lobbyEmbarkOk ? 'OK' : 'FAIL') +
+        ', ch1Sum=' + (p54.ch1RealKillSummaryOk ? 'OK' : 'FAIL') +
+        ', ch2Arr=' + (p54.ch2RealAdvanceOk ? 'OK' : 'FAIL') +
+        ', ch2Sum=' + (p54.ch2RealKillSummaryOk ? 'OK' : 'FAIL') +
+        ', ch3Arr=' + (p54.ch3RealAdvanceOk ? 'OK' : 'FAIL') +
+        ', ch3Final=' + (p54.ch3RealKillFinalOk ? 'OK' : 'FAIL') +
+        ', guard=' + (p54.hardGuardBlockedOk ? 'OK' : 'FAIL') +
+        ', leak=' + (p54.fullRunLeakOk ? '0/0' : 'FAIL') + ')',
       'Additive & Curve : ' + (report.additiveAndScalingOk ? 'PASS (Additive pool, Ch1-Ch3 continuous, Lv.5-6 XP)' : 'FAIL'),
       '10-Mob & Promo   : ' + (report.swarmSeparationOk && report.lv4PromoOrderOk ? 'PASS' : 'FAIL'),
       'Boss & Summary   : ' + (report.bossDefeated && report.summaryReturned ? ('PASS (PoiseBreaks=' + report.poiseBreaks + ')') : 'FAIL'),
@@ -4994,6 +5181,22 @@
       runModalLockText: document.getElementById('run-modal-lock-text'),
       modalBody: document.getElementById('run-modal-body'),
       modalFooter: document.getElementById('run-modal-footer'),
+      summaryModal: document.getElementById('summary-modal'),
+      summaryModalCard: document.getElementById('summary-modal-card'),
+      summaryModalTitle: document.getElementById('summary-modal-title'),
+      summaryModalSub: document.getElementById('summary-modal-sub'),
+      summaryModalBody: document.getElementById('summary-modal-body'),
+      summaryModalFooter: document.getElementById('summary-modal-footer'),
+      chapterSummaryModal: document.getElementById('chapter-summary-modal'),
+      chapterSummaryCard: document.getElementById('chapter-summary-card'),
+      chsumBadge: document.getElementById('chsum-badge'),
+      chsumCarryTag: document.getElementById('chsum-carry-tag'),
+      chsumStatsGrid: document.getElementById('chsum-stats-grid'),
+      chsumCurrencyRow: document.getElementById('chsum-currency-row'),
+      chsumRelicCount: document.getElementById('chsum-relic-count'),
+      chsumRelicsRow: document.getElementById('chsum-relics-row'),
+      chsumFooter: document.getElementById('chsum-footer'),
+      btnChapterSummaryNext: document.getElementById('btn-chapter-summary-next'),
       routeMapModal: document.getElementById('route-map-modal'),
       routeMapCard: document.getElementById('route-map-card'),
       routeMapChapterTag: document.getElementById('route-map-chapter-tag'),
@@ -5119,6 +5322,9 @@
     openMetaModal: openMetaModal,
     closeMetaModal: closeMetaModal,
     hideRunModal: hideRunModal,
+    hideSummaryModal: hideSummaryModal,
+    hideChapterSummaryModal: hideChapterSummaryModal,
+    onChapterSummaryStateChanged: onChapterSummaryStateChanged,
     hideRouteMapModal: hideRouteMapModal,
     onRouteMapStateChanged: onRouteMapStateChanged,
     refreshCustomizeSelection: refreshCustomizeSelection,

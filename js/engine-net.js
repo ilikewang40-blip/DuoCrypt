@@ -823,13 +823,16 @@
         }
       } else {
         coop.peerDisconnectedSec = Math.max(0.01, coop.peerDisconnectedSec);
-        // Phase 5: If peer leaves while Route Map voting is open, immediately degrade to Solo departure (zero soft-lock!)
-        if (NS.state.run.routeMapOpen && NS.state.run.routeMapMode === 'select') {
+        // Phase 5 / 5.4: If peer leaves while Route Map voting or Chapter Summary is open, immediately degrade to Solo (zero soft-lock!)
+        if ((NS.state.run.routeMapOpen && NS.state.run.routeMapMode === 'select') || NS.state.mode === 'chapter_summary') {
           coop.peerPresent = false;
           coop.peerAiTakeover = true;
           ensureActorSlotsAndModes();
           if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInRouteMap) {
             NS.engine.combat.onCoopPeerDisconnectedInRouteMap();
+          }
+          if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInChapterSummary) {
+            NS.engine.combat.onCoopPeerDisconnectedInChapterSummary();
           }
           notifyUiChanged();
         }
@@ -1101,6 +1104,18 @@
       return;
     }
 
+    if (msg.type === 'CHAPTER_SUMMARY_READY') {
+      if (combat && combat.applyChapterSummaryReady && NS.state.run && NS.state.run.active) {
+        var readySlot = (msg.voterSlot === 'P1' || msg.voterSlot === 'P2') ? msg.voterSlot : getRemoteSlot();
+        combat.applyChapterSummaryReady({
+          slot: readySlot,
+          nextChapterId: msg.nextChapterId || '',
+          fromNetwork: true
+        });
+      }
+      return;
+    }
+
     if (msg.type === 'CHAPTER_ADVANCE') {
       if (combat && combat.applyChapterAdvance && msg.nextChapterId) {
         combat.applyChapterAdvance(msg);
@@ -1110,8 +1125,12 @@
     }
 
     if (msg.type === 'CHAPTER_ADVANCE_REQ' && isHost()) {
-      if (combat && combat.advanceToNextChapter && NS.state.run && NS.state.run.pendingChapterAdvance) {
-        combat.advanceToNextChapter();
+      if (combat && combat.confirmChapterSummaryNext && NS.state.run && NS.state.run.pendingChapterAdvance) {
+        combat.applyChapterSummaryReady({
+          slot: getRemoteSlot(),
+          nextChapterId: msg.nextChapterId || NS.state.run.pendingChapterAdvance.nextChapterId,
+          fromNetwork: true
+        });
       }
       return;
     }
@@ -1194,6 +1213,10 @@
     }
 
     if (msg.type === 'RUN_SUMMARY' && isGuest()) {
+      if (msg.victory && NS.state.run && NS.state.run.chapterId !== 'ch3_void') {
+        if (combat && combat.openChapterSummaryModal) combat.openChapterSummaryModal();
+        return;
+      }
       if (combat && combat.finalizeRunSummary) {
         combat.finalizeRunSummary(!!msg.victory, msg.reason || 'clear');
       }
@@ -1564,6 +1587,9 @@
     if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInRouteMap) {
       NS.engine.combat.onCoopPeerDisconnectedInRouteMap();
     }
+    if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInChapterSummary) {
+      NS.engine.combat.onCoopPeerDisconnectedInChapterSummary();
+    }
     notifyUiChanged();
   }
 
@@ -1712,6 +1738,15 @@
       layer: layer || 1,
       sceneId: sceneId || '',
       prngStep: NS.state.prngStep || 0
+    });
+  }
+
+  function sendChapterSummaryReady(nextChapterId, voterSlot) {
+    if (!NS.state.coop || !NS.state.coop.connected || !nextChapterId) return;
+    sendReliable('CHAPTER_SUMMARY_READY', {
+      nextChapterId: nextChapterId,
+      voterSlot: voterSlot || getLocalSlot(),
+      ready: true
     });
   }
 
@@ -1989,6 +2024,9 @@
     }
     if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInRouteMap) {
       NS.engine.combat.onCoopPeerDisconnectedInRouteMap();
+    }
+    if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInChapterSummary) {
+      NS.engine.combat.onCoopPeerDisconnectedInChapterSummary();
     }
     notifyUiChanged();
   }
@@ -2328,6 +2366,7 @@
     broadcastRouteMapOpen: broadcastRouteMapOpen,
     sendRouteMapVote: sendRouteMapVote,
     broadcastRouteMapCommit: broadcastRouteMapCommit,
+    sendChapterSummaryReady: sendChapterSummaryReady,
     broadcastChapterAdvance: broadcastChapterAdvance,
     sendChapterAdvanceRequest: sendChapterAdvanceRequest,
     broadcastHitResult: broadcastHitResult,
