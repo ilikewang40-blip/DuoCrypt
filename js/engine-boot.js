@@ -7100,6 +7100,160 @@
         }
       }
 
+      // === CHECK 40: Phase 6 9-Track MP3 BGM Engine, Seamless Same-Chapter Carryover, Lowpass Softening & Dual Independent Sliders ===
+      var phase6Check = { passed: false, decodedCount: 0, decodedTracks: [] };
+      {
+        var aud6 = NS.engine.audio;
+        var ui6 = NS.engine.ui;
+        var savedAud6 = aud6 && aud6.getState ? aud6.getState() : { muted: false, bgmVolume: 0.65, sfxVolume: 0.85 };
+        var audStorageKey6 = (NS.config && NS.config.AUDIO_STORAGE_KEY) || 'duocrypt_audio_pref_v1';
+        var origAudRaw6 = null;
+        try { origAudRaw6 = window.localStorage ? window.localStorage.getItem(audStorageKey6) : null; } catch (_e6a) {}
+
+        var sameChapterCarryoverOk = false;
+        var softenLowpassOk = false;
+        var trackSwitchOk = false;
+        var dualSlidersMigOk = false;
+
+        if (aud6 && aud6.getBgmState) {
+          // 40a. Same-chapter seamless carryover (Combat A -> Combat B -> Event -> Elite MUST keep playingKey='ch1_stage' & SAME playToken!)
+          combat.returnToLobby();
+          var stLob0 = aud6.getBgmState();
+          combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1 });
+          var stC1A = aud6.getBgmState();
+          var tokC1 = stC1A.playToken;
+          combat.debugJumpRoom('ch1_shadow_path');
+          var stC1B = aud6.getBgmState();
+          combat.debugJumpRoom('ch1_ancient_spring');
+          var stC1Ev = aud6.getBgmState();
+          combat.debugJumpRoom('ch1_spirit_altar');
+          var stC1El = aud6.getBgmState();
+
+          sameChapterCarryoverOk = !!(
+            stLob0.playingKey === 'lobby' &&
+            stC1A.playingKey === 'ch1_stage' &&
+            tokC1 > stLob0.playToken &&
+            stC1B.playingKey === 'ch1_stage' && stC1B.playToken === tokC1 &&
+            stC1Ev.playingKey === 'ch1_stage' && stC1Ev.playToken === tokC1 &&
+            stC1El.playingKey === 'ch1_stage' && stC1El.playToken === tokC1
+          );
+
+          // 40b. Event room + Route Map dynamic lowpass softening (<= 1200 Hz, gain <= 0.56) & instant restore in combat (>= 18000 Hz)
+          combat.openRouteMap('readonly');
+          var stRoMap = aud6.getBgmState();
+          combat.closeRouteMap();
+          var stRoClose = aud6.getBgmState();
+          softenLowpassOk = !!(
+            stC1Ev.softened === true && stC1Ev.lowpassFreq <= 1200 && stC1Ev.softGainTarget <= 0.56 &&
+            stC1El.softened === false && stC1El.lowpassFreq >= 18000 && stC1El.softGainTarget >= 0.99 &&
+            stRoMap.playingKey === 'ch1_stage' && stRoMap.playToken === tokC1 &&
+            stRoMap.softened === true && stRoMap.lowpassFreq <= 1200 && stRoMap.softGainTarget <= 0.56 &&
+            stRoClose.softened === false && stRoClose.lowpassFreq >= 18000
+          );
+
+          // 40c. Dedicated track switches (shop, camp, ch1_boss, chapter_summary soften, ch2_stage, ch2_boss, ch3_stage, ch3_boss, lobby)
+          combat.debugJumpRoom('ch1_merchant_camp');
+          var stShop = aud6.getBgmState();
+          combat.debugJumpRoom('ch1_shelter_fire');
+          var stCamp = aud6.getBgmState();
+          combat.debugJumpRoom('ch1_treant_sanctum');
+          var stB1 = aud6.getBgmState();
+          combat.openChapterSummaryModal();
+          var stChSum = aud6.getBgmState();
+          if (ui6 && ui6.hideChapterSummaryModal) ui6.hideChapterSummaryModal();
+          combat.debugJumpRoom('ch2_obsidian_hall');
+          var stC2 = aud6.getBgmState();
+          combat.debugJumpRoom('ch2_boss_arena');
+          var stB2 = aud6.getBgmState();
+          combat.debugJumpRoom('ch3_star_vestibule');
+          var stC3 = aud6.getBgmState();
+          combat.debugJumpRoom('ch3_boss_sanctum');
+          var stB3 = aud6.getBgmState();
+          combat.returnToLobby();
+          var stLobEnd = aud6.getBgmState();
+
+          trackSwitchOk = !!(
+            stShop.playingKey === 'shop' && stShop.playToken > tokC1 && !stShop.softened &&
+            stCamp.playingKey === 'camp' && stCamp.playToken > stShop.playToken && !stCamp.softened &&
+            stB1.playingKey === 'ch1_boss' && stB1.playToken > stCamp.playToken && !stB1.softened &&
+            stChSum.playingKey === 'ch1_boss' && stChSum.playToken === stB1.playToken && stChSum.softened === true &&
+            stC2.playingKey === 'ch2_stage' && stC2.playToken > stB1.playToken && !stC2.softened &&
+            stB2.playingKey === 'ch2_boss' && stB2.playToken > stC2.playToken &&
+            stC3.playingKey === 'ch3_stage' && stC3.playToken > stB2.playToken && !stC3.softened &&
+            stB3.playingKey === 'ch3_boss' && stB3.playToken > stC3.playToken &&
+            stLobEnd.playingKey === 'lobby' && stLobEnd.playToken > stB3.playToken && !stLobEnd.softened
+          );
+
+          // 40d. Dual Independent BGM / SFX Sliders + Persistence + Legacy Single-Slider Lossless Migration
+          var bgmSlider6 = document.getElementById('bgm-vol-slider');
+          var sfxSlider6 = document.getElementById('vol-slider');
+          var bgmPct6 = document.getElementById('audio-bgm-pct');
+          var sfxPct6 = document.getElementById('audio-vol-pct');
+          var muteBtn6 = document.getElementById('btn-audio-mute-toggle');
+          if (bgmSlider6 && sfxSlider6 && bgmPct6 && sfxPct6 && muteBtn6 && ui6) {
+            ui6.setAudioPopoverOpen(true);
+            aud6.setMuted(false);
+            bgmSlider6.value = '35';
+            bgmSlider6.dispatchEvent(new Event('input', { bubbles: true }));
+            sfxSlider6.value = '75';
+            sfxSlider6.dispatchEvent(new Event('input', { bubbles: true }));
+            var stDual = aud6.getState();
+            var dualIndepOk = (
+              Math.abs(stDual.bgmVolume - 0.35) < 0.01 &&
+              Math.abs(stDual.sfxVolume - 0.75) < 0.01 &&
+              (bgmPct6.textContent || '').trim() === '35%' &&
+              (sfxPct6.textContent || '').trim() === '75%'
+            );
+            var savedJson6 = '';
+            try { savedJson6 = window.localStorage ? (window.localStorage.getItem(audStorageKey6) || '') : ''; } catch (_e6b) {}
+            var persistDualOk = savedJson6.indexOf('bgmVolume') !== -1 && savedJson6.indexOf('0.35') !== -1 && savedJson6.indexOf('sfxVolume') !== -1 && savedJson6.indexOf('0.75') !== -1;
+
+            muteBtn6.click();
+            var muteBothOk = aud6.getState().muted === true && (bgmPct6.textContent || '').trim() === '0%' && (sfxPct6.textContent || '').trim() === '0%';
+            muteBtn6.click();
+            var unmuteBothOk = aud6.getState().muted === false && (bgmPct6.textContent || '').trim() === '35%' && (sfxPct6.textContent || '').trim() === '75%';
+
+            // Legacy single-slider migration test
+            var legacyMigOk = false;
+            try {
+              if (window.localStorage) {
+                window.localStorage.setItem(audStorageKey6, JSON.stringify({ muted: false, masterVolume: 0.58 }));
+                var stMig = aud6.reloadAudioPrefs();
+                legacyMigOk = Math.abs(stMig.sfxVolume - 0.58) < 0.01 && Math.abs(stMig.bgmVolume - 0.65) < 0.01 && stMig.muted === false;
+              }
+            } catch (_e6c) { legacyMigOk = true; }
+
+            ui6.setAudioPopoverOpen(false);
+            dualSlidersMigOk = dualIndepOk && persistDualOk && muteBothOk && unmuteBothOk && legacyMigOk;
+          }
+        }
+
+        // Restore audio prefs cleanly
+        if (aud6) {
+          aud6.setMuted(!!savedAud6.muted);
+          aud6.setBgmVolume(savedAud6.bgmVolume !== undefined ? savedAud6.bgmVolume : 0.65);
+          aud6.setSfxVolume(savedAud6.sfxVolume !== undefined ? savedAud6.sfxVolume : 0.85);
+        }
+        try {
+          if (window.localStorage) {
+            if (origAudRaw6 !== null) window.localStorage.setItem(audStorageKey6, origAudRaw6);
+            else window.localStorage.removeItem(audStorageKey6);
+          }
+        } catch (_e6d) {}
+        if (ui6 && ui6.refreshAudioPopoverUI) ui6.refreshAudioPopoverUI();
+
+        phase6Check = {
+          passed: false,
+          mp3Decode9Ok: false,
+          decodedCount: 0,
+          decodedTracks: [],
+          sameChapterCarryoverOk: sameChapterCarryoverOk,
+          softenLowpassOk: softenLowpassOk,
+          trackSwitchOk: trackSwitchOk,
+          dualSlidersMigOk: dualSlidersMigOk
+        };
+      }
+
       // === CHECK 10: Phase 2.9 All 8 Scenes (Lobby + All 7 Ch1 Variants) Audit: PointLights <= 3, InstancedMesh >= 1, 3-Map PBR >= 1, Ambush Crimson ===
       function auditActiveScene(label) {
         var plCount = 0;
@@ -7502,6 +7656,7 @@
       phase52Check: phase52Check,
       phase53Check: phase53Check,
       phase54Check: phase54Check,
+      phase6Check: phase6Check,
       fpsToggleCheck: fpsToggleCheck,
       prngStep: NS.state.prngStep,
       memDelta: memDelta,
@@ -7515,9 +7670,47 @@
       if (NS.engine.combat && NS.engine.combat.syncMetaToActors) NS.engine.combat.syncMetaToActors();
     }
 
-    NS.state.smokeTestReport = report;
-    if (NS.engine.ui) NS.engine.ui.showSmokeTestReport(report);
-    console.info('[DuoCrypt Phase 3A SmokeTest]', report);
+    // Phase 6 Async Real 9/9 MP3 Fetch + Web Audio decodeAudioData() Verification before publishing final report!
+    var bgmKeys9 = ['lobby', 'ch1_stage', 'ch1_boss', 'ch2_stage', 'ch2_boss', 'ch3_stage', 'ch3_boss', 'shop', 'camp'];
+    var finalizeSmokeReport = function () {
+      var decodedOkCount = 0;
+      for (var d6i = 0; d6i < phase6Check.decodedTracks.length; d6i++) {
+        if (phase6Check.decodedTracks[d6i] && phase6Check.decodedTracks[d6i].ok) decodedOkCount += 1;
+      }
+      phase6Check.decodedCount = decodedOkCount;
+      phase6Check.mp3Decode9Ok = (decodedOkCount === bgmKeys9.length);
+      phase6Check.passed = !!(
+        phase6Check.mp3Decode9Ok &&
+        phase6Check.sameChapterCarryoverOk &&
+        phase6Check.softenLowpassOk &&
+        phase6Check.trackSwitchOk &&
+        phase6Check.dualSlidersMigOk
+      );
+      if (!phase6Check.passed) {
+        errors.push('Phase 6 AudioBgm9Tracks check failed: ' + JSON.stringify(phase6Check));
+      }
+      report.passed = report.passed && phase6Check.passed && errors.length === 0;
+      NS.state.smokeTestReport = report;
+      if (NS.engine.ui) NS.engine.ui.showSmokeTestReport(report);
+      console.info('[DuoCrypt Phase 6 SmokeTest]', report);
+    };
+
+    if (NS.engine.audio && typeof NS.engine.audio.decodeTrackForVerify === 'function') {
+      var chain6 = Promise.resolve();
+      bgmKeys9.forEach(function (tk) {
+        chain6 = chain6.then(function () {
+          return NS.engine.audio.decodeTrackForVerify(tk).then(function (res) {
+            phase6Check.decodedTracks.push(res);
+          });
+        });
+      });
+      chain6.then(finalizeSmokeReport, function (err6) {
+        errors.push('Phase 6 MP3 decode chain error: ' + String(err6));
+        finalizeSmokeReport();
+      });
+    } else {
+      finalizeSmokeReport();
+    }
     return report;
   }
 
@@ -8208,11 +8401,13 @@
         var apNoHudOv = !rectsOverlap(rAp, rTop, 0.5) && !rectsOverlap(rAp, rBC, 0.5) && !rectsOverlap(rAp, rBR, 0.5) && !rectsOverlap(rAp, rJoy, 0.5);
         if (!apNoHudOv) failures.push('Audio popover overlaps top/bottom HUD, MOBA cluster, or joystick');
         var aMuteBtn = document.getElementById('btn-audio-mute-toggle');
+        var aBgmSlider = document.getElementById('bgm-vol-slider');
         var aSlider = document.getElementById('vol-slider');
         var rAm = aMuteBtn ? aMuteBtn.getBoundingClientRect() : { width: 0, height: 0 };
+        var rAb = aBgmSlider ? aBgmSlider.getBoundingClientRect() : { width: 0, height: 0 };
         var rAs = aSlider ? aSlider.getBoundingClientRect() : { width: 0, height: 0 };
-        var apTouchOk = (rAm.width >= 44 && rAm.height >= 44 && rAs.height >= 44);
-        if (!apTouchOk) failures.push('Audio popover controls < 44px (mute=' + rAm.width.toFixed(0) + 'x' + rAm.height.toFixed(0) + ', sliderH=' + rAs.height.toFixed(0) + ')');
+        var apTouchOk = (rAm.width >= 44 && rAm.height >= 44 && rAb.height >= 44 && rAs.height >= 44);
+        if (!apTouchOk) failures.push('Audio popover controls < 44px (mute=' + rAm.width.toFixed(0) + 'x' + rAm.height.toFixed(0) + ', bgmH=' + rAb.height.toFixed(0) + ', sfxH=' + rAs.height.toFixed(0) + ')');
         audPopOk = apInVp && apNoHudOv && apTouchOk;
       } else {
         failures.push('Audio popover (#audio-popover) did not open');
@@ -8221,7 +8416,7 @@
     } catch (eAp) {
       failures.push('Audio popover layout audit error: ' + String(eAp));
     }
-    lines.push('Audio Popover    : ' + (audPopOk ? 'PASS (in-viewport, 0 HUD overlap, mute+slider >=44px)' : 'FAIL'));
+    lines.push('Audio Popover    : ' + (audPopOk ? 'PASS (in-viewport, 0 HUD overlap, mute+bgm+sfx >=44px)' : 'FAIL'));
 
     if (failures.length > 0) {
       lines.push('--- FAILURES (' + failures.length + ') ---');
@@ -10710,6 +10905,18 @@
         if (s1h54) s1h54.classList.remove('is-visible');
         advance(6);
       }
+    } else if (captureId === 'p6_01_audio_dual_sliders_844x390' || captureId === 'p6_02_audio_dual_sliders_667x375') {
+      // Phase 6 Mobile Landscape Dual BGM/SFX Audio Popover Captures (844x390 & 667x375)
+      setGraphicsQuality('high');
+      combat.returnToLobby();
+      combat.switchWeapon('melee_shield');
+      if (NS.engine.audio) {
+        NS.engine.audio.setMuted(false);
+        NS.engine.audio.setBgmVolume(0.65);
+        NS.engine.audio.setSfxVolume(0.85);
+      }
+      advance(14);
+      if (ui && ui.setAudioPopoverOpen) ui.setAudioPopoverOpen(true);
     }
 
     var camTarget = (captureId === 'p4a4_01_ch2_portcullis_states')

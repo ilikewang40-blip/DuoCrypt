@@ -3,7 +3,7 @@
 
   var NS = window.__DUOCRYPT__ = window.__DUOCRYPT__ || {};
 
-  NS.VERSION = '0.5.4';
+  NS.VERSION = '0.6.0';
 
   // Strict local-only dev guard: public domains (e.g. Vercel) ALWAYS lock out ?debug=1 & scene jump tools!
   function detectLocalDev() {
@@ -74,6 +74,27 @@
     QUALITY_STORAGE_KEY: 'duocrypt_gfx_quality_v1',
     AUDIO_STORAGE_KEY: 'duocrypt_audio_pref_v1',
     DEFAULT_GRAPHICS_QUALITY: 'high',
+    BGM_TRACKS: {
+      lobby: 'audio/bgm_lobby.mp3',
+      ch1_stage: 'audio/bgm_ch1_stage.mp3',
+      ch1_boss: 'audio/bgm_ch1_boss.mp3',
+      ch2_stage: 'audio/bgm_ch2_stage.mp3',
+      ch2_boss: 'audio/bgm_ch2_boss.mp3',
+      ch3_stage: 'audio/bgm_ch3_stage.mp3',
+      ch3_boss: 'audio/bgm_ch3_boss.mp3',
+      shop: 'audio/bgm_shop.mp3',
+      camp: 'audio/bgm_camp.mp3'
+    },
+    BGM_CROSSFADE_SEC: 1.2,
+    BGM_LOOP_OVERLAP_SEC: 1.5,
+    BGM_SOFT_FADE_SEC: 0.6,
+    BGM_SOFT_GAIN: 0.55,
+    BGM_SOFT_LOWPASS_HZ: 1150,
+    BGM_NORMAL_LOWPASS_HZ: 20000,
+    BGM_LRU_MAX_TRACKS: 3,
+    BGM_TRIM_THRESHOLD: 0.004,
+    DEFAULT_BGM_VOLUME: 0.65,
+    DEFAULT_SFX_VOLUME: 0.85,
     THREE_CDN_URL: 'https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js',
     THREE_FALLBACK_URL: 'vendor/three.min.js',
 

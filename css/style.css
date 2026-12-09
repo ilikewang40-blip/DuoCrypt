@@ -606,18 +606,37 @@ body.lobby-drawer-open .dc-audio-popover {
   right: calc(min(334px, calc(100vw - 16px)) + 16px);
 }
 .dc-audio-popover {
-  min-width: 224px;
+  min-width: 248px;
 }
 .dc-audio-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+}
+.dc-audio-mute-btn {
+  width: 100%;
+  min-height: 44px;
+}
+.dc-audio-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+.dc-audio-lbl {
+  min-width: 30px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 800;
+  color: #e8c77b;
+  letter-spacing: 0.4px;
 }
 .dc-audio-pct {
-  min-width: 42px;
+  min-width: 38px;
+  flex-shrink: 0;
   text-align: right;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 800;
   color: #f6dfa4;
   font-variant-numeric: tabular-nums;
@@ -630,6 +649,8 @@ body.lobby-drawer-open .dc-audio-popover {
 .dc-gold-slider {
   -webkit-appearance: none;
   appearance: none;
+  flex: 1 1 auto;
+  min-width: 112px;
   width: 100%;
   height: 44px;
   background: transparent;
@@ -720,15 +741,37 @@ body.lobby-drawer-open .dc-audio-popover {
 @media (max-width: 760px) {
   .dc-display-popover,
   .dc-audio-popover {
-    padding: 8px 9px;
-    gap: 6px;
+    padding: 7px 9px;
+    gap: 5px;
   }
-  .dc-audio-popover { min-width: 204px; }
+  .dc-audio-popover { min-width: 228px; }
   .dc-disp-opt {
     min-width: 56px;
     padding: 0 9px;
     font-size: 11.5px;
   }
+}
+@media (max-height: 440px) {
+  .dc-audio-popover {
+    top: calc(max(2px, env(safe-area-inset-top)) + 48px);
+    padding: 6px 10px;
+    gap: 4px;
+    min-width: 220px;
+  }
+  .dc-audio-lbl { font-size: 11.5px; }
+  .dc-audio-pct { font-size: 11.5px; min-width: 34px; }
+}
+@media (max-width: 700px) {
+  .dc-audio-popover {
+    right: max(6px, env(safe-area-inset-right));
+    width: 202px;
+    min-width: 198px;
+    padding: 6px 8px;
+  }
+  .dc-audio-slider-row { gap: 6px; }
+  .dc-audio-lbl { min-width: 26px; font-size: 11px; }
+  .dc-gold-slider { min-width: 84px; }
+  .dc-audio-pct { min-width: 32px; font-size: 11px; }
 }
 
 /* Phase 4C Standalone Molten-Gold "出戰" War-Banner Primary CTA */

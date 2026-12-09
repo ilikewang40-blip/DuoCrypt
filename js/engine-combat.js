@@ -2430,7 +2430,69 @@
 
     updateBoundingBoxes();
     if (NS.state.debug.showColliders) rebuildColliderHelpers();
+    syncBgmForGameState();
     if (NS.engine.ui && NS.engine.ui.onModeChanged) NS.engine.ui.onModeChanged('lobby');
+  }
+
+  function resolveRoomTypeForBgm(run) {
+    if (!run) return 'combat';
+    var node = getMapNode(run.currentNodeId);
+    if (node && node.type) return node.type;
+    var sv = run.currentSceneVariant || '';
+    if (sv === 'ch1_merchant_camp' || sv === 'ch2_merchant_wagon' || sv === 'ch3_astral_merchant') return 'shop';
+    if (sv === 'ch1_shelter_fire' || sv === 'ch2_coldspring_camp' || sv === 'ch3_starlight_sanctum') return 'camp';
+    if (sv === 'ch1_ancient_spring' || sv === 'ch2_forge_altar' || sv === 'ch3_fate_astrolabe') return 'event';
+    if (sv === 'ch1_treant_sanctum' || sv === 'ch2_boss_arena' || sv === 'ch3_boss_sanctum') return 'boss';
+    return 'combat';
+  }
+
+  function syncBgmForGameState() {
+    var audio = NS.engine && NS.engine.audio;
+    if (!audio || !audio.playBgm) return;
+    var mode = NS.state && NS.state.mode;
+    var run = NS.state && NS.state.run;
+
+    // Final Summary Modal: keep the currently playing track seamlessly, just apply soft lowpass filter!
+    if (mode === 'summary') {
+      if (audio.setBgmSoftened) audio.setBgmSoftened(true);
+      return;
+    }
+
+    // Lobby Campfire
+    if (!run || !run.active || mode === 'lobby') {
+      audio.playBgm('lobby', { softened: false });
+      return;
+    }
+
+    var chPrefix = run.chapterId === 'ch3_void' ? 'ch3' : (run.chapterId === 'ch2_forge' ? 'ch2' : 'ch1');
+    var roomType = resolveRoomTypeForBgm(run);
+    var trackKey = chPrefix + '_stage';
+    var baseSoftened = false;
+
+    if (roomType === 'shop') {
+      trackKey = 'shop';
+      baseSoftened = false;
+    } else if (roomType === 'camp') {
+      trackKey = 'camp';
+      baseSoftened = false;
+    } else if (roomType === 'boss') {
+      trackKey = chPrefix + '_boss';
+      baseSoftened = false;
+    } else if (roomType === 'event') {
+      // Event Monolith Room: KEEP current chapter stage BGM seamlessly without restarting, apply lowpass softening!
+      trackKey = chPrefix + '_stage';
+      baseSoftened = true;
+    } else {
+      trackKey = chPrefix + '_stage';
+      baseSoftened = false;
+    }
+
+    var overlaySoftened = !!(
+      run.routeMapOpen ||
+      mode === 'map' ||
+      mode === 'chapter_summary'
+    );
+    audio.playBgm(trackKey, { softened: baseSoftened || overlaySoftened });
   }
 
   function init(scene) {
@@ -2995,6 +3057,7 @@
 
     updateBoundingBoxes();
     if (NS.state.debug.showColliders) rebuildColliderHelpers();
+    syncBgmForGameState();
     if (NS.engine.ui && NS.engine.ui.onModeChanged) NS.engine.ui.onModeChanged(NS.state.mode);
     return true;
   }
@@ -3937,6 +4000,7 @@
       if (!o.fromNetwork && run.mode === 'coop' && net && net.isCoopActive() && net.broadcastRouteMapOpen) {
         net.broadcastRouteMapOpen(run.currentNodeId, run.currentLayer || 1);
       }
+      syncBgmForGameState();
       if (NS.engine.ui && NS.engine.ui.onModeChanged) NS.engine.ui.onModeChanged('map');
       return true;
     }
@@ -3945,6 +4009,7 @@
     run.routeMapOpen = true;
     run.routeMapMode = 'readonly';
     run.routeSelectedNodeId = run.currentNodeId;
+    syncBgmForGameState();
     notifyRouteMapUi();
     return true;
   }
@@ -3955,6 +4020,7 @@
     if (run.routeMapMode !== 'readonly') return false;
     run.routeMapOpen = false;
     run.routeSelectedNodeId = null;
+    syncBgmForGameState();
     notifyRouteMapUi();
     return true;
   }
@@ -4034,6 +4100,7 @@
     };
 
     NS.state.mode = 'chapter_summary';
+    syncBgmForGameState();
     if (NS.engine.ui && NS.engine.ui.onModeChanged) {
       NS.engine.ui.onModeChanged('chapter_summary');
     }
@@ -4690,6 +4757,7 @@
     run.summary = summary;
     run.active = false;
     NS.state.mode = 'summary';
+    syncBgmForGameState();
     if (run.mode === 'coop' && NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost()) {
       NS.engine.net.broadcastRunSummary(victory, reason || (victory ? 'clear' : 'wipe'));
     }
@@ -11502,6 +11570,7 @@
     applyChapterSummaryReady: applyChapterSummaryReady,
     onCoopPeerDisconnectedInChapterSummary: onCoopPeerDisconnectedInChapterSummary,
     isCoopChapterSummaryConsensusActive: isCoopChapterSummaryConsensusActive,
+    syncBgmForGameState: syncBgmForGameState,
     advanceToNextChapter: advanceToNextChapter,
     applyChapterAdvance: applyChapterAdvance,
     handleBossVictory: handleBossVictory,

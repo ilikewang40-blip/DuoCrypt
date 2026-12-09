@@ -3360,6 +3360,9 @@
       }
     }
     refreshDebugSceneBar();
+    if (NS.engine.combat && NS.engine.combat.syncBgmForGameState) {
+      NS.engine.combat.syncBgmForGameState();
+    }
     if (NS.engine.net && NS.engine.net.syncLocalProfile) {
       NS.engine.net.syncLocalProfile();
     }
@@ -4052,12 +4055,25 @@
         refreshAudioPopoverUI();
       });
     }
+    if (_els.bgmVolSlider) {
+      on(_els.bgmVolSlider, 'input', function (e) {
+        unlockAudioOnGesture();
+        var pctVal = NS.utils.clamp(Math.round(Number(e.target.value) || 0), 0, 100);
+        if (NS.engine.audio) {
+          NS.engine.audio.setBgmVolume(pctVal / 100);
+          if (pctVal > 0 && NS.engine.audio.getState().muted) {
+            NS.engine.audio.setMuted(false);
+          }
+        }
+        refreshAudioPopoverUI();
+      });
+    }
     if (_els.volSlider) {
       on(_els.volSlider, 'input', function (e) {
         unlockAudioOnGesture();
         var pctVal = NS.utils.clamp(Math.round(Number(e.target.value) || 0), 0, 100);
         if (NS.engine.audio) {
-          NS.engine.audio.setMasterVolume(pctVal / 100);
+          NS.engine.audio.setSfxVolume(pctVal / 100);
           if (pctVal > 0 && NS.engine.audio.getState().muted) {
             NS.engine.audio.setMuted(false);
           }
@@ -4724,8 +4740,11 @@
   }
 
   function refreshAudioPopoverUI() {
-    var st = (NS.engine.audio && NS.engine.audio.getState) ? NS.engine.audio.getState() : { muted: false, masterVolume: 0.72 };
-    var pct = Math.round(NS.utils.clamp(st.masterVolume || 0, 0, 1) * 100);
+    var st = (NS.engine.audio && NS.engine.audio.getState)
+      ? NS.engine.audio.getState()
+      : { muted: false, bgmVolume: 0.65, sfxVolume: 0.85, masterVolume: 0.85 };
+    var bgmPct = Math.round(NS.utils.clamp(st.bgmVolume !== undefined ? st.bgmVolume : 0.65, 0, 1) * 100);
+    var sfxPct = Math.round(NS.utils.clamp(st.sfxVolume !== undefined ? st.sfxVolume : (st.masterVolume || 0.85), 0, 1) * 100);
     if (_els.btnMute) {
       _els.btnMute.textContent = st.muted ? '靜音' : '音效';
       _els.btnMute.classList.toggle('is-accent', !!st.muted);
@@ -4734,12 +4753,19 @@
       _els.btnAudioMuteToggle.textContent = st.muted ? '已靜音' : '音效：開啟';
       _els.btnAudioMuteToggle.classList.toggle('is-active', !st.muted);
     }
+    if (_els.audioBgmPct) {
+      _els.audioBgmPct.textContent = (st.muted ? 0 : bgmPct) + '%';
+    }
+    if (_els.bgmVolSlider) {
+      _els.bgmVolSlider.value = String(bgmPct);
+      _els.bgmVolSlider.style.setProperty('--vol-pct', (st.muted ? 0 : bgmPct) + '%');
+    }
     if (_els.audioVolPct) {
-      _els.audioVolPct.textContent = (st.muted ? 0 : pct) + '%';
+      _els.audioVolPct.textContent = (st.muted ? 0 : sfxPct) + '%';
     }
     if (_els.volSlider) {
-      _els.volSlider.value = String(pct);
-      _els.volSlider.style.setProperty('--vol-pct', (st.muted ? 0 : pct) + '%');
+      _els.volSlider.value = String(sfxPct);
+      _els.volSlider.style.setProperty('--vol-pct', (st.muted ? 0 : sfxPct) + '%');
     }
   }
 
@@ -4789,7 +4815,7 @@
   function showSmokeTestReport(report) {
     if (!_els.smokeOverlay || !_els.smokeBody) return;
     _els.smokeOverlay.classList.add('is-visible');
-    _els.smokeStatus.textContent = report.passed ? 'PHASE 5.4 SMOKE TEST PASSED' : 'PHASE 5.4 SMOKE TEST FAILED';
+    _els.smokeStatus.textContent = report.passed ? 'PHASE 6 SMOKE TEST PASSED' : 'PHASE 6 SMOKE TEST FAILED';
     _els.smokeStatus.className = 'dc-smoke-badge ' + (report.passed ? 'is-pass' : 'is-fail');
 
     var wa = report.weaponWorldAlign || {};
@@ -4824,6 +4850,7 @@
     var p52 = report.phase52Check || {};
     var p53 = report.phase53Check || {};
     var p54 = report.phase54Check || {};
+    var p6 = report.phase6Check || {};
     var cr = report.crossRoomMemDelta || { geometries: 0, textures: 0 };
     var cr2 = (p4a && p4a.cross8RoomsCh2) || { geometries: 0, textures: 0 };
     var cr3 = (p4b && p4b.cross8RoomsCh3) || { geometries: 0, textures: 0 };
@@ -5031,6 +5058,12 @@
         ', ch3Final=' + (p54.ch3RealKillFinalOk ? 'OK' : 'FAIL') +
         ', guard=' + (p54.hardGuardBlockedOk ? 'OK' : 'FAIL') +
         ', leak=' + (p54.fullRunLeakOk ? '0/0' : 'FAIL') + ')',
+      'Phase 6 AudioBGM  : ' + (p6.passed ? 'PASS' : 'FAIL') +
+        ' (mp3=' + (p6.decodedCount || 0) + '/9' +
+        ', carry=' + (p6.sameChapterCarryoverOk ? 'OK' : 'FAIL') +
+        ', lpf=' + (p6.softenLowpassOk ? 'OK' : 'FAIL') +
+        ', switch=' + (p6.trackSwitchOk ? 'OK' : 'FAIL') +
+        ', dual=' + (p6.dualSlidersMigOk ? 'OK' : 'FAIL') + ')',
       'Additive & Curve : ' + (report.additiveAndScalingOk ? 'PASS (Additive pool, Ch1-Ch3 continuous, Lv.5-6 XP)' : 'FAIL'),
       '10-Mob & Promo   : ' + (report.swarmSeparationOk && report.lv4PromoOrderOk ? 'PASS' : 'FAIL'),
       'Boss & Summary   : ' + (report.bossDefeated && report.summaryReturned ? ('PASS (PoiseBreaks=' + report.poiseBreaks + ')') : 'FAIL'),
@@ -5154,6 +5187,8 @@
       displayPopover: document.getElementById('display-popover'),
       audioPopover: document.getElementById('audio-popover'),
       btnAudioMuteToggle: document.getElementById('btn-audio-mute-toggle'),
+      bgmVolSlider: document.getElementById('bgm-vol-slider'),
+      audioBgmPct: document.getElementById('audio-bgm-pct'),
       audioVolPct: document.getElementById('audio-vol-pct'),
       btnGfxUltra: document.getElementById('btn-gfx-ultra'),
       btnGfxHigh: document.getElementById('btn-gfx-high'),
