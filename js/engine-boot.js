@@ -27,6 +27,19 @@
     return touchPts > 0 || /Mobi|Android|iPhone|iPad|iPod/i.test(ua) || coarse;
   }
 
+  function detectConstrainedIosDevice() {
+    var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+    var isIos = /iPhone|iPad|iPod/i.test(ua);
+    if (!isIos) return false;
+    var devMem = (typeof navigator !== 'undefined' && navigator.deviceMemory) ? Number(navigator.deviceMemory) : 0;
+    if (devMem > 0 && devMem <= 3) return true;
+    var sw = (typeof window !== 'undefined' && window.screen) ? Math.min(window.screen.width || 999, window.screen.height || 999) : 999;
+    var sh = (typeof window !== 'undefined' && window.screen) ? Math.max(window.screen.width || 0, window.screen.height || 0) : 0;
+    // iPhone X / XS / 11 Pro / 12 mini / SE / 8 (<= 375x812 CSS px, 3GB RAM tier)
+    if (sw <= 375 && sh <= 812) return true;
+    return false;
+  }
+
   function loadSavedGraphicsQuality() {
     try {
       var key = NS.config.QUALITY_STORAGE_KEY || 'duocrypt_gfx_quality_v1';
@@ -36,6 +49,10 @@
         return saved;
       }
     } catch (_e) {}
+    if (detectConstrainedIosDevice()) {
+      _memoryQualityFallback = 'standard';
+      return 'standard';
+    }
     return _memoryQualityFallback || NS.config.DEFAULT_GRAPHICS_QUALITY || 'high';
   }
 
@@ -1672,6 +1689,7 @@
         var stateSyncCount = 0;
 
         combatRelay.guest.setHandler(function (msg) {
+          if (msg.eventId) combatRelay.guest.send({ type: 'ACK', eventId: msg.eventId, from: 'guest_sim' });
           if (msg.type === 'HIT_RESULT' && guestMirror[msg.enemyId]) {
             var gm = guestMirror[msg.enemyId];
             gm.hp = msg.hp;
@@ -1679,6 +1697,19 @@
             gm.stunned = !!msg.stunned;
             if (!msg.attackerIsHost && msg.clientSentAt > 0) {
               hitRtts.push(Math.max(1, combatRelay.now() - msg.clientSentAt));
+            }
+          } else if (msg.type === 'HIT_BATCH' && Array.isArray(msg.hits)) {
+            for (var hbi16 = 0; hbi16 < msg.hits.length; hbi16++) {
+              var hh16 = msg.hits[hbi16];
+              if (hh16 && guestMirror[hh16.enemyId]) {
+                var gmb = guestMirror[hh16.enemyId];
+                gmb.hp = hh16.hp;
+                gmb.poise = hh16.poise;
+                gmb.stunned = !!hh16.stunned;
+                if (!hh16.attackerIsHost && hh16.clientSentAt > 0) {
+                  hitRtts.push(Math.max(1, combatRelay.now() - hh16.clientSentAt));
+                }
+              }
             }
           } else if (msg.type === 'KILL_EVENT' && guestMirror[msg.enemyId]) {
             guestMirror[msg.enemyId].hp = 0;
@@ -2090,6 +2121,14 @@
             mirror18.hitResults += 1;
             if (!mirror18.enemies[msg.enemyId]) mirror18.enemies[msg.enemyId] = { hp: msg.hp, poise: msg.poise };
             else { mirror18.enemies[msg.enemyId].hp = msg.hp; mirror18.enemies[msg.enemyId].poise = msg.poise; }
+          } else if (msg.type === 'HIT_BATCH' && Array.isArray(msg.hits)) {
+            for (var hbi18 = 0; hbi18 < msg.hits.length; hbi18++) {
+              var hh18 = msg.hits[hbi18];
+              if (!hh18) continue;
+              mirror18.hitResults += 1;
+              if (!mirror18.enemies[hh18.enemyId]) mirror18.enemies[hh18.enemyId] = { hp: hh18.hp, poise: hh18.poise };
+              else { mirror18.enemies[hh18.enemyId].hp = hh18.hp; mirror18.enemies[hh18.enemyId].poise = hh18.poise; }
+            }
           } else if (msg.type === 'STATE_SYNC' && Array.isArray(msg.en)) {
             mirror18.stateSyncs += 1;
             for (var si18 = 0; si18 < msg.en.length; si18++) {
@@ -7254,6 +7293,258 @@
         };
       }
 
+      // === CHECK 41: Phase 6.1 Co-op Self-Authoritative Anti-Rubberband, Dead Enemy Tombstone Zero-Ghost-Mesh, Mobile RAM/Rate/Grace & Altar Lock + Shop/Camp Independence ===
+      var phase61Check = { passed: false };
+      if (NS.engine.net && NS.engine.combat && NS.engine.audio) {
+        var net61 = NS.engine.net;
+        var aud61 = NS.engine.audio;
+        var ui61 = NS.engine.ui;
+        var noRubberbandOk = false;
+        var noGhostMeshOk = false;
+        var mobileRamRateGraceOk = false;
+        var altarLockShopCampIndepOk = false;
+        var iosAttackAntiLockOk = false;
+        var burstSentCount = 0;
+        var mobileCacheCap = 0;
+        var graceSecVal = (NS.config && NS.config.COOP_DISCONNECT_GRACE_SEC) || 0;
+        var pingSecVal = (NS.config && NS.config.COOP_PING_INTERVAL_SEC) || 0;
+
+        try {
+          // 41a. Self-Authoritative Guest Movement (zero rubberbanding on stale STATE_SYNC & same-room FULL_SYNC, snaps ONLY when forceSnap:true)
+          combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, mode: 'solo', matchSeed: 20260601 });
+          combat.debugJumpRoom('ch1_moss_courtyard');
+          var noopT61 = {
+            name: 'mock_61_guest',
+            connect: function () { return Promise.resolve({ ok: true, transport: 'mock_61_guest' }); },
+            send: function () { return true; },
+            updatePresence: function () {},
+            disconnect: function () {}
+          };
+          net61.joinRoom('P61A', { transport: noopT61, clientId: 'p_G61TEST', slot: 'P2' });
+          NS.state.coop.connected = true;
+          NS.state.coop.role = 'guest';
+          NS.state.coop.localSlot = 'P2';
+          NS.state.coop.remoteSlot = 'P1';
+          NS.state.coop.peerPresent = true;
+          NS.state.coop.peerAiTakeover = false;
+          net61.ensureActorSlotsAndModes();
+
+          p.x = 3.2; p.z = 2.4;
+          var staleSync61 = net61.buildQuantizedStateSnapshot(true);
+          staleSync61.p2[0] = net61.q(-2.5);
+          staleSync61.p2[1] = net61.q(7.8);
+          combat.applyAuthoritativeStateSync(staleSync61, { hasFreshMoveTick: false });
+          var rubDeltaState = NS.utils.dist2D(p.x, p.z, 3.2, 2.4);
+
+          var sameRoomFull61 = net61.buildQuantizedStateSnapshot(false);
+          sameRoomFull61.matchSeed = NS.state.matchSeed;
+          sameRoomFull61.chapterId = NS.state.run.chapterId;
+          sameRoomFull61.p2[0] = net61.q(-3.0);
+          sameRoomFull61.p2[1] = net61.q(8.0);
+          combat.applyAuthoritativeFullSync(sameRoomFull61);
+          var rubDeltaFull = NS.utils.dist2D(p.x, p.z, 3.2, 2.4);
+
+          var forceSnap61 = net61.buildQuantizedStateSnapshot(true);
+          forceSnap61.forceSnap = true;
+          forceSnap61.p2[0] = net61.q(-1.5);
+          forceSnap61.p2[1] = net61.q(4.0);
+          combat.applyAuthoritativeStateSync(forceSnap61, { forceSnapPositions: true });
+          var snapErr61 = NS.utils.dist2D(p.x, p.z, -1.5, 4.0);
+          noRubberbandOk = (rubDeltaState < 0.001) && (rubDeltaFull < 0.001) && (snapErr61 < 0.02);
+
+          // 41b. Dead Enemy Tombstone Set & Zero Orphan 3D Mesh (even with dropped KILL_EVENT + out-of-order stale STATE_SYNC replay!)
+          for (var ci61 = NS.state.enemies.length - 1; ci61 >= 0; ci61--) {
+            combat.despawnEnemyVisual(NS.state.enemies[ci61]);
+          }
+          NS.state.enemies = [];
+          NS.state.run.deadEnemyIds = {};
+          var row4 = [
+            ['e_g61_1', net61.q(-2.0), net61.q(-2.0), 120, 120, 40, 0, 0, 0, 0, 40, 0, 'moss_warden', 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 'CHASE'],
+            ['e_g61_2', net61.q(2.0), net61.q(-2.0), 120, 120, 40, 0, 0, 0, 0, 40, 0, 'moss_warden', 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 'CHASE'],
+            ['e_g61_3', net61.q(-2.0), net61.q(0.0), 120, 120, 40, 0, 0, 0, 0, 40, 0, 'moss_warden', 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 'CHASE'],
+            ['e_g61_4', net61.q(2.0), net61.q(0.0), 120, 120, 40, 0, 0, 0, 0, 40, 0, 'moss_warden', 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 'CHASE']
+          ];
+          combat.applyAuthoritativeStateSync({ en: row4, p1: staleSync61.p1, p2: staleSync61.p2, portalOpen: false }, {});
+          var spawned4Ok = (NS.state.enemies.length === 4) && (combat.getSceneEnemyMeshCount() === 4);
+          // Kill #1 & #2 purely via STATE_SYNC omission (missing KILL_EVENT)
+          combat.applyAuthoritativeStateSync({ en: [row4[2], row4[3]], p1: staleSync61.p1, p2: staleSync61.p2, portalOpen: false }, {});
+          // Kill #3 & #4 via HIT_RESULT hp=0 + step()
+          combat.applyAuthoritativeHitResult({ enemyId: 'e_g61_3', hp: 0, poise: 0, dmg: 120 });
+          combat.applyAuthoritativeHitResult({ enemyId: 'e_g61_4', hp: 0, poise: 0, dmg: 120 });
+          combat.step(fixedDt);
+          var zeroAfterKillOk = (NS.state.enemies.length === 0) && (combat.getSceneEnemyMeshCount() === 0);
+          // Replay out-of-order old STATE_SYNC with all 4 dead IDs -> MUST NOT respawn any!
+          combat.applyAuthoritativeStateSync({ en: row4, p1: staleSync61.p1, p2: staleSync61.p2, portalOpen: false }, {});
+          var deadMap61 = NS.state.run.deadEnemyIds || {};
+          var all4Tombstoned = !!(deadMap61.e_g61_1 && deadMap61.e_g61_2 && deadMap61.e_g61_3 && deadMap61.e_g61_4);
+          noGhostMeshOk = spawned4Ok && zeroAfterKillOk && all4Tombstoned && (NS.state.enemies.length === 0) && (combat.getSceneEnemyMeshCount() === 0);
+          net61.leaveRoom();
+
+          // 41c. Mobile 1-Track BGM Cache Cap + <= 15 msg/s Outbound Rate Governor + 12s Grace / 2.5s Ping
+          aud61.setMobileCacheModeForTest(true);
+          aud61.seedCacheEntryForTest('lobby');
+          aud61.seedCacheEntryForTest('ch1_stage');
+          aud61.seedCacheEntryForTest('shop');
+          var bgmSt61 = aud61.getBgmState();
+          mobileCacheCap = bgmSt61.cacheCap || 0;
+          var mobCacheCapOk = (mobileCacheCap === 1) && ((bgmSt61.cachedKeys || []).length <= 1);
+          aud61.setMobileCacheModeForTest(null);
+
+          burstSentCount = 0;
+          var burstT61 = {
+            name: 'mock_61_burst',
+            connect: function () { return Promise.resolve({ ok: true, transport: 'mock_61_burst' }); },
+            send: function () { burstSentCount += 1; return true; },
+            updatePresence: function () {},
+            disconnect: function () {}
+          };
+          net61.createRoom({ roomCode: 'P61B', transport: burstT61, clientId: 'p_H61BURST' });
+          NS.state.coop.connected = true;
+          NS.state.coop.role = 'host';
+          NS.state.coop.peerPresent = true;
+          NS.state.coop.peerAiTakeover = false;
+          net61.resetOutboundRateForTest();
+          burstSentCount = 0;
+          for (var b61 = 0; b61 < 40; b61++) {
+            p.x = (b61 % 5) * 0.4;
+            net61.sendPlayerAction('combo', { x: 0, z: -1 });
+            net61.broadcastHitResult({ enemyId: 'e_b_' + b61, hp: 50, poise: 10, dmg: 20 });
+            net61.broadcastEnemyTelegraph({ type: 'circle', x: 0, z: 0 });
+            net61.step(0.025); // total 1.0s
+          }
+          var rateGovOk = (burstSentCount > 0 && burstSentCount <= 15);
+          mobileRamRateGraceOk = mobCacheCapOk && rateGovOk && (graceSecVal === 12) && (pingSecVal === 2.5);
+          net61.leaveRoom();
+
+          // 41d. Event Altar Single-Use Lock + Shop/Camp Co-op Independence
+          combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, mode: 'solo', matchSeed: 20260602 });
+          combat.debugJumpRoom('ch1_ancient_spring');
+          var open1Ok = combat.openRoomInteractModal();
+          var choose1Ok = combat.chooseEventOption(0);
+          var resolvedAfter1 = !!(NS.state.run && NS.state.run.eventResolved === true);
+          var blockedReopen = (combat.openRoomInteractModal() === false);
+          var blockedRechoose = (combat.chooseEventOption(1) === false);
+
+          // Co-op Camp Independence: local player heals, partner HP untouched!
+          net61.createRoom({ roomCode: 'P61C', transport: noopT61, clientId: 'p_H61CAMP' });
+          NS.state.coop.connected = true;
+          NS.state.coop.role = 'host';
+          NS.state.coop.peerPresent = true;
+          NS.state.coop.peerAiTakeover = false;
+          net61.ensureActorSlotsAndModes();
+          combat.debugJumpRoom('ch1_shelter_fire');
+          p.hp = 40;
+          if (partner) partner.hp = 40;
+          var campRestOk = combat.chooseCampOption('rest');
+          var campIndepOk = campRestOk && (p.hp > 40) && (!partner || partner.hp === 40);
+          net61.leaveRoom();
+          if (ui61 && ui61.hideRunModal) ui61.hideRunModal();
+          combat.returnToLobby();
+
+          altarLockShopCampIndepOk = open1Ok && choose1Ok && resolvedAfter1 && blockedReopen && blockedRechoose && campIndepOk;
+
+          // 41e. iOS Safari Basic Attack Anti-Lock 4-Layer Regression Tests (Scenario A: modal interrupt; Scenario B: dropped pointerup -> touchend([]) & stale pointerId auto-takeover + NaN watchdog!)
+          var atkBtn61 = document.getElementById('btn-attack');
+          var mkPtr61 = function (type, pid) {
+            if (typeof PointerEvent === 'function') {
+              return new PointerEvent(type, { pointerId: pid, pointerType: 'touch', clientX: 700, clientY: 300, bubbles: true, cancelable: true });
+            }
+            var ev = new Event(type, { bubbles: true, cancelable: true });
+            ev.pointerId = pid;
+            ev.pointerType = 'touch';
+            ev.clientX = 700;
+            ev.clientY = 300;
+            return ev;
+          };
+
+          var scenAOk = false;
+          var scenB1Ok = false;
+          var scenB2Ok = false;
+          var scenB3Ok = false;
+
+          if (atkBtn61 && ui61 && ui61.getInputDebugState) {
+            // Scenario A: Hold attack (pointerdown 701, NO pointerup) -> open & close Route Map modal -> resetAllCombatInputs() clears lock -> next tap (702) fires melee combo!
+            combat.returnToLobby();
+            combat.switchWeapon('melee_shield');
+            combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, mode: 'solo', matchSeed: 20260619 });
+            p.actionState = 'IDLE';
+            atkBtn61.dispatchEvent(mkPtr61('pointerdown', 701));
+            simFrames(20);
+            var heldBeforeModal = (ui61.getInputDebugState().atkPointerId === 701 && NS.state.input.attackHeld === true);
+            combat.openRouteMap('readonly');
+            var clearedOnOpen = (ui61.getInputDebugState().atkPointerId === null && NS.state.input.attackHeld === false && p.actionState === 'IDLE');
+            combat.closeRouteMap();
+            atkBtn61.dispatchEvent(mkPtr61('pointerdown', 702));
+            window.dispatchEvent(mkPtr61('pointerup', 702));
+            var firedAfterModal = (p.actionState === 'ATK_1' || p.actionState === 'ATK_2' || p.actionState === 'ATK_3');
+            scenAOk = heldBeforeModal && clearedOnOpen && firedAfterModal;
+
+            // Scenario B1: Ranged Bow charge with dropped pointerup -> window touchend(touches=[]) resets -> next hold+release fires bow charge!
+            combat.returnToLobby();
+            combat.switchWeapon('ranged_longbow');
+            p.actionState = 'IDLE';
+            p.reloading = false;
+            p.ammo = p.maxAmmo;
+            atkBtn61.dispatchEvent(mkPtr61('pointerdown', 710));
+            simFrames(22);
+            var bowCharging710 = (ui61.getInputDebugState().atkPointerId === 710 && p.actionState === 'CHARGE');
+            window.dispatchEvent(new Event('touchend'));
+            var clearedOnTouchEnd = (ui61.getInputDebugState().atkPointerId === null && NS.state.input.attackHeld === false && p.actionState === 'IDLE');
+            var ammoBeforeB1 = p.ammo;
+            atkBtn61.dispatchEvent(mkPtr61('pointerdown', 711));
+            simFrames(22);
+            var bowCharging711 = (p.actionState === 'CHARGE');
+            window.dispatchEvent(mkPtr61('pointerup', 711));
+            scenB1Ok = bowCharging710 && clearedOnTouchEnd && bowCharging711 && (p.actionState === 'CHARGE_REL' || p.ammo < ammoBeforeB1);
+
+            // Scenario B2: Dropped pointerup leaving stale _atkPointerId=720 -> new touch pointerId=721 directly takes over without eating click!
+            p.actionState = 'IDLE';
+            p.reloading = false;
+            p.ammo = p.maxAmmo;
+            var ammoBeforeB2 = p.ammo;
+            atkBtn61.dispatchEvent(mkPtr61('pointerdown', 720));
+            atkBtn61.dispatchEvent(mkPtr61('pointerdown', 721));
+            var tookOver721 = (ui61.getInputDebugState().atkPointerId === 721 && NS.state.input.attackHeld === true);
+            window.dispatchEvent(mkPtr61('pointerup', 721));
+            scenB2Ok = tookOver721 && (p.actionState === 'ATK_1' || p.actionState === 'ATK_2' || p.actionState === 'ATK_3' || p.ammo < ammoBeforeB2);
+
+            // Scenario B3: Weapon action NaN / stuck-reload / stuck-duration anti-lock watchdog!
+            p.actionState = 'ATK_1';
+            p.stateDuration = NaN;
+            p.hitstopTimer = NaN;
+            p.reloading = true;
+            p.reloadTimer = NaN;
+            combat.step(fixedDt);
+            scenB3Ok = (p.actionState === 'IDLE' && !p.reloading && p.hitstopTimer === 0);
+
+            combat.switchWeapon('melee_shield');
+            combat.returnToLobby();
+          }
+          iosAttackAntiLockOk = scenAOk && scenB1Ok && scenB2Ok && scenB3Ok;
+        } catch (err61) {
+          errors.push('Phase 6.1 check exception: ' + String(err61));
+          try { net61.leaveRoom(); } catch (_e61l) {}
+          try { combat.returnToLobby(); } catch (_e61r) {}
+        }
+
+        phase61Check = {
+          passed: noRubberbandOk && noGhostMeshOk && mobileRamRateGraceOk && altarLockShopCampIndepOk && iosAttackAntiLockOk,
+          noRubberbandOk: noRubberbandOk,
+          noGhostMeshOk: noGhostMeshOk,
+          mobileRamRateGraceOk: mobileRamRateGraceOk,
+          mobileCacheCap: mobileCacheCap,
+          burstSentCount: burstSentCount,
+          graceSec: graceSecVal,
+          pingSec: pingSecVal,
+          altarLockShopCampIndepOk: altarLockShopCampIndepOk,
+          iosAttackAntiLockOk: iosAttackAntiLockOk,
+          iosDetail: { scenAOk: scenAOk, scenB1Ok: scenB1Ok, scenB2Ok: scenB2Ok, scenB3Ok: scenB3Ok }
+        };
+        if (!phase61Check.passed) {
+          errors.push('Phase 6.1 NetAltar check failed: ' + JSON.stringify(phase61Check));
+        }
+      }
+
       // === CHECK 10: Phase 2.9 All 8 Scenes (Lobby + All 7 Ch1 Variants) Audit: PointLights <= 3, InstancedMesh >= 1, 3-Map PBR >= 1, Ambush Crimson ===
       function auditActiveScene(label) {
         var plCount = 0;
@@ -7602,6 +7893,7 @@
         phase52Check.passed &&
         phase53Check.passed &&
         phase54Check.passed &&
+        phase61Check.passed &&
         fpsToggleCheck.passed &&
         memDelta.geometries <= 0 &&
         memDelta.textures <= 0 &&
@@ -7657,6 +7949,7 @@
       phase53Check: phase53Check,
       phase54Check: phase54Check,
       phase6Check: phase6Check,
+      phase61Check: phase61Check,
       fpsToggleCheck: fpsToggleCheck,
       prngStep: NS.state.prngStep,
       memDelta: memDelta,
@@ -8417,6 +8710,61 @@
       failures.push('Audio popover layout audit error: ' + String(eAp));
     }
     lines.push('Audio Popover    : ' + (audPopOk ? 'PASS (in-viewport, 0 HUD overlap, mute+bgm+sfx >=44px)' : 'FAIL'));
+
+    // 8. Phase 6.1 Event Altar Co-op Consensus Voting Modal Layout Audit (<= 86dvh, >= 44x44px, 0 overlaps, 0 clips!)
+    var altarVoteLayoutOk = false;
+    try {
+      combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, mode: 'coop', matchSeed: 20260611 });
+      combat.debugJumpRoom('ch1_ancient_spring');
+      var prevCoopSnapLa = Object.assign({}, NS.state.coop || {});
+      NS.state.run.mode = 'coop';
+      NS.state.coop.connected = true;
+      NS.state.coop.role = 'host';
+      NS.state.coop.localSlot = 'P1';
+      NS.state.coop.remoteSlot = 'P2';
+      NS.state.coop.peerPresent = true;
+      NS.state.coop.peerAiTakeover = false;
+      combat.openRoomInteractModal({ fromNetwork: true });
+      NS.state.run.altarVotes = { P1: 0, P2: 0 };
+      NS.state.run.altarConsensusChoice = 0;
+      NS.state.run.altarConsensusTimer = 0.7;
+      if (ui && ui.onAltarVoteStateChanged) ui.onAltarVoteStateChanged();
+      var altarCard = document.getElementById('run-modal-card');
+      if (altarCard && isVisible(altarCard)) {
+        var rAc = altarCard.getBoundingClientRect();
+        var acInVp = checkInViewport('AltarVoteModal', rAc);
+        var acHeightOk = rAc.height <= vh * 0.86 + 2;
+        if (!acHeightOk) failures.push('Altar voting modal height ' + rAc.height.toFixed(0) + ' > 86dvh (' + (vh * 0.86).toFixed(0) + ')');
+        var acBtns = altarCard.querySelectorAll('button');
+        var acBtnsOk = acBtns.length >= 3;
+        for (var abi = 0; abi < acBtns.length; abi++) {
+          var rAb2 = acBtns[abi].getBoundingClientRect();
+          if (rAb2.width < 44 || rAb2.height < 44) {
+            failures.push('Altar modal button #' + abi + ' < 44px (' + rAb2.width.toFixed(0) + 'x' + rAb2.height.toFixed(0) + ')');
+            acBtnsOk = false;
+          }
+          for (var abj = abi + 1; abj < acBtns.length; abj++) {
+            if (rectsOverlap(rAb2, acBtns[abj].getBoundingClientRect(), 0.5)) {
+              failures.push('Altar modal buttons overlap: #' + abi + ' & #' + abj);
+              acBtnsOk = false;
+            }
+          }
+        }
+        var statusBarLa = document.getElementById('altar-consensus-status');
+        var statusVisOk = !!(statusBarLa && isVisible(statusBarLa) && statusBarLa.textContent.indexOf('共識達成') !== -1);
+        if (!statusVisOk) failures.push('Altar consensus status bar missing or invalid text');
+        altarVoteLayoutOk = acInVp && acHeightOk && acBtnsOk && statusVisOk;
+      } else {
+        failures.push('Altar voting modal (#run-modal-card) did not open');
+      }
+      if (ui && ui.hideRunModal) ui.hideRunModal();
+      Object.assign(NS.state.coop, prevCoopSnapLa);
+      combat.returnToLobby();
+      ui.syncHud(NS.state, NS.config.FIXED_DT);
+    } catch (eAltar) {
+      failures.push('Altar voting modal layout audit error: ' + String(eAltar));
+    }
+    lines.push('Altar Co-op Vote : ' + (altarVoteLayoutOk ? 'PASS (<=86dvh, in-viewport, >=44px, 0 overlaps)' : 'FAIL'));
 
     if (failures.length > 0) {
       lines.push('--- FAILURES (' + failures.length + ') ---');
@@ -10917,6 +11265,27 @@
       }
       advance(14);
       if (ui && ui.setAudioPopoverOpen) ui.setAudioPopoverOpen(true);
+    } else if (captureId === 'p61_01_altar_coop_vote_844x390' || captureId === 'p61_02_altar_coop_vote_667x375') {
+      // Phase 6.1 Mobile Landscape Co-op Event Altar Consensus Voting Captures (844x390 & 667x375)
+      setGraphicsQuality('high');
+      combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, mode: 'coop', matchSeed: 20260611 });
+      combat.debugJumpRoom('ch1_ancient_spring');
+      NS.state.run.mode = 'coop';
+      NS.state.coop.connected = true;
+      NS.state.coop.role = 'host';
+      NS.state.coop.localSlot = 'P1';
+      NS.state.coop.remoteSlot = 'P2';
+      NS.state.coop.peerPresent = true;
+      NS.state.coop.peerAiTakeover = false;
+      NS.state.coop.peerHandle = '星影隊友';
+      p.x = -1.2; p.z = 1.6;
+      if (partner) { partner.x = 1.2; partner.z = 1.6; }
+      advance(8);
+      combat.openRoomInteractModal({ fromNetwork: true });
+      NS.state.run.altarVotes = { P1: 0, P2: 0 };
+      NS.state.run.altarConsensusChoice = 0;
+      NS.state.run.altarConsensusTimer = 0.7;
+      if (ui && ui.onAltarVoteStateChanged) ui.onAltarVoteStateChanged();
     }
 
     var camTarget = (captureId === 'p4a4_01_ch2_portcullis_states')

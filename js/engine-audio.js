@@ -29,10 +29,64 @@
   var _isPageHidden = false;
   var _visibilityBound = false;
 
-  // 3-Track LRU Decoded AudioBuffer Cache: { [trackKey]: { buffer, duration, trimStart, trimEnd, trackKey } }
+  // Phase 6.1 Mobile RAM-Safe LRU Decoded AudioBuffer Cache (Mobile/iOS = 1 track, Desktop = 2 tracks)
   var _bgmCache = {};
   var _bgmCacheOrder = [];
   var _inflightFetches = {};
+  var _mobileCacheOverride = null;
+
+  function detectMobileAudioDevice() {
+    if (typeof _mobileCacheOverride === 'boolean') return _mobileCacheOverride;
+    var touchPts = (typeof navigator !== 'undefined' && navigator.maxTouchPoints) ? navigator.maxTouchPoints : 0;
+    var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+    var memGb = (typeof navigator !== 'undefined' && typeof navigator.deviceMemory === 'number') ? navigator.deviceMemory : 8;
+    var coarse = false;
+    try {
+      coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    } catch (_e) {}
+    return touchPts > 0 || /Mobi|Android|iPhone|iPad|iPod/i.test(ua) || coarse || memGb <= 4;
+  }
+
+  function getMaxBgmCacheTracks() {
+    var mobCap = (NS.config && NS.config.BGM_LRU_MAX_TRACKS_MOBILE) || 1;
+    var deskCap = (NS.config && NS.config.BGM_LRU_MAX_TRACKS_DESKTOP) || 2;
+    return detectMobileAudioDevice() ? mobCap : deskCap;
+  }
+
+  function setMobileCacheModeForTest(flag) {
+    if (!NS.config || !NS.config.IS_LOCAL_DEV) return false;
+    _mobileCacheOverride = (typeof flag === 'boolean') ? flag : null;
+    pruneBgmCacheToCap();
+    return true;
+  }
+
+  function pruneBgmCacheToCap() {
+    var maxTracks = getMaxBgmCacheTracks();
+    var guard = 0;
+    while (_bgmCacheOrder.length > maxTracks && guard < 12) {
+      guard += 1;
+      var evictIdx = -1;
+      for (var i = 0; i < _bgmCacheOrder.length - 1; i++) {
+        if (!isTrackKeyInUse(_bgmCacheOrder[i])) {
+          evictIdx = i;
+          break;
+        }
+      }
+      if (evictIdx === -1) {
+        // If even oldest is only marked desired/inactive, evict first non-active entry
+        for (var j = 0; j < _bgmCacheOrder.length; j++) {
+          if (_bgmCacheOrder[j] !== _desiredTrackKey && (!_activeSlot || _activeSlot.trackKey !== _bgmCacheOrder[j])) {
+            evictIdx = j;
+            break;
+          }
+        }
+      }
+      if (evictIdx === -1) break;
+      var evictKey = _bgmCacheOrder.splice(evictIdx, 1)[0];
+      if (_bgmCache[evictKey]) _bgmCache[evictKey].buffer = null;
+      delete _bgmCache[evictKey];
+    }
+  }
 
   // Active playing / crossfading BGM nodes & loop scheduler
   var _activeSlot = null; // { trackKey, token, entry, source, gainNode, startedCtxTime, segStartOffset, segEndOffset }
@@ -287,23 +341,9 @@
   }
 
   function storeBgmCacheEntry(trackKey, entry) {
-    var maxTracks = (NS.config && NS.config.BGM_LRU_MAX_TRACKS) || 3;
     _bgmCache[trackKey] = entry;
     touchBgmCacheLru(trackKey);
-    var guard = 0;
-    while (_bgmCacheOrder.length > maxTracks && guard < 12) {
-      guard += 1;
-      var evictIdx = -1;
-      for (var i = 0; i < _bgmCacheOrder.length - 1; i++) {
-        if (!isTrackKeyInUse(_bgmCacheOrder[i])) {
-          evictIdx = i;
-          break;
-        }
-      }
-      if (evictIdx === -1) break;
-      var evictKey = _bgmCacheOrder.splice(evictIdx, 1)[0];
-      delete _bgmCache[evictKey];
-    }
+    pruneBgmCacheToCap();
   }
 
   function evictOtherChapterBgmCache(activeChapterPrefix) {
@@ -440,6 +480,8 @@
       disposeSlotNode(slot);
       var idx = _fadingSlots.indexOf(slot);
       if (idx !== -1) _fadingSlots.splice(idx, 1);
+      // Immediately release old decoded PCM AudioBuffer after 1.2s Crossfade finishes (crucial for iPhone X 3GB RAM!)
+      pruneBgmCacheToCap();
     }, cleanupDelay);
   }
 
@@ -577,7 +619,22 @@
     else if (trackKey.indexOf('ch3_') === 0) evictOtherChapterBgmCache('ch3_');
 
     var fadeSec = (typeof o.fadeSec === 'number') ? o.fadeSec : ((NS.config && NS.config.BGM_CROSSFADE_SEC) || 1.2);
+    pruneBgmCacheToCap();
     startDesiredTrackAsync(trackKey, reqToken, fadeSec);
+    return true;
+  }
+
+  function seedCacheEntryForTest(trackKey) {
+    if (!NS.config || !NS.config.IS_LOCAL_DEV || !trackKey) return false;
+    storeBgmCacheEntry(trackKey, {
+      trackKey: trackKey,
+      url: getBgmTracksMap()[trackKey] || '',
+      status: 200,
+      buffer: null,
+      duration: 60,
+      trimStart: 0,
+      trimEnd: 60
+    });
     return true;
   }
 
@@ -899,6 +956,8 @@
       sfxVolume: _sfxVol,
       muted: _muted,
       cachedKeys: _bgmCacheOrder.slice(),
+      cacheCap: getMaxBgmCacheTracks(),
+      isMobileCacheMode: detectMobileAudioDevice(),
       activeNodeCount: (_activeSlot ? 1 : 0) + _fadingSlots.length
     };
   }
@@ -1007,6 +1066,9 @@
     stopBgm: stopBgm,
     setBgmSoftened: setBgmSoftened,
     getBgmState: getBgmState,
+    getMaxBgmCacheTracks: getMaxBgmCacheTracks,
+    setMobileCacheModeForTest: setMobileCacheModeForTest,
+    seedCacheEntryForTest: seedCacheEntryForTest,
     evictOtherChapterBgmCache: evictOtherChapterBgmCache,
     decodeTrackForVerify: decodeTrackForVerify,
     playSwing: playSwing,

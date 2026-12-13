@@ -992,8 +992,115 @@
     return bestCand ? { x: bestCand.x, z: bestCand.z } : { x: nx, z: nz };
   }
 
+  var _enemyMeshRegistry = {};
+
+  function getDeadEnemyMap() {
+    if (!NS.state.run) return {};
+    if (!NS.state.run.deadEnemyIds || typeof NS.state.run.deadEnemyIds !== 'object') {
+      NS.state.run.deadEnemyIds = {};
+    }
+    return NS.state.run.deadEnemyIds;
+  }
+
+  function despawnEnemyVisual(enemy, enemyIdOverride) {
+    var eid = enemyIdOverride || (enemy && enemy.id) || '';
+    if (eid && (!enemy || !enemy.isDummy)) {
+      getDeadEnemyMap()[eid] = true;
+    }
+    if (enemy && enemy.rig) {
+      try {
+        if (_scene && enemy.rig.group && enemy.rig.group.parent === _scene) {
+          _scene.remove(enemy.rig.group);
+        }
+        if (typeof enemy.rig.dispose === 'function') enemy.rig.dispose();
+      } catch (_eD) {}
+      enemy.rig = null;
+    }
+    if (eid && _enemyMeshRegistry[eid]) {
+      var regRig = _enemyMeshRegistry[eid];
+      try {
+        if (_scene && regRig.group && regRig.group.parent === _scene) {
+          _scene.remove(regRig.group);
+        }
+        if (typeof regRig.dispose === 'function') regRig.dispose();
+      } catch (_eR) {}
+      delete _enemyMeshRegistry[eid];
+    }
+    // Remove any telegraph owned by this dead enemy
+    if (eid && Array.isArray(NS.state.telegraphs)) {
+      for (var ti = NS.state.telegraphs.length - 1; ti >= 0; ti--) {
+        var tg = NS.state.telegraphs[ti];
+        if (tg && tg.ownerId === eid) {
+          if (tg.mesh && _roomTracker) _roomTracker.release(tg.mesh);
+          NS.state.telegraphs.splice(ti, 1);
+        }
+      }
+    }
+  }
+
+  function reconcileSceneEnemyMeshes() {
+    var aliveMap = {};
+    var enemies = NS.state.enemies || [];
+    for (var i = 0; i < enemies.length; i++) {
+      var en = enemies[i];
+      if (en && (en.isDummy || en.hp > 0)) {
+        aliveMap[en.id] = en;
+      }
+    }
+    // 1. Clean registry entries not in aliveMap
+    var regKeys = Object.keys(_enemyMeshRegistry);
+    for (var rk = 0; rk < regKeys.length; rk++) {
+      var rKey = regKeys[rk];
+      if (!aliveMap[rKey]) {
+        despawnEnemyVisual(null, rKey);
+      }
+    }
+    // 2. Direct Three.js scene sweep for any orphan enemy rig group not in aliveMap
+    if (_scene && Array.isArray(_scene.children)) {
+      for (var ci = _scene.children.length - 1; ci >= 0; ci--) {
+        var ch = _scene.children[ci];
+        if (ch && ch.userData && ch.userData._isEnemyRig && !ch.userData._isDummyRig) {
+          var cid = ch.userData._enemyId || '';
+          if (!cid || !aliveMap[cid]) {
+            _scene.remove(ch);
+            if (cid && _enemyMeshRegistry[cid]) {
+              try { _enemyMeshRegistry[cid].dispose(); } catch (_eSw) {}
+              delete _enemyMeshRegistry[cid];
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function getSceneEnemyMeshCount() {
+    var cnt = 0;
+    if (_scene && Array.isArray(_scene.children)) {
+      for (var ci = 0; ci < _scene.children.length; ci++) {
+        var ch = _scene.children[ci];
+        if (ch && ch.userData && ch.userData._isEnemyRig && !ch.userData._isDummyRig) {
+          cnt += 1;
+        }
+      }
+    }
+    return cnt;
+  }
+
   function cleanupCurrentRoom() {
     setShowColliders(false);
+    var curEnemies = NS.state.enemies || [];
+    for (var ce = curEnemies.length - 1; ce >= 0; ce--) {
+      if (curEnemies[ce] && curEnemies[ce].rig) {
+        try { curEnemies[ce].rig.dispose(); } catch (_eC) {}
+        curEnemies[ce].rig = null;
+      }
+    }
+    var regK = Object.keys(_enemyMeshRegistry);
+    for (var rk = 0; rk < regK.length; rk++) {
+      try { if (_enemyMeshRegistry[regK[rk]]) _enemyMeshRegistry[regK[rk]].dispose(); } catch (_eC2) {}
+    }
+    _enemyMeshRegistry = {};
+    if (NS.state.run) NS.state.run.deadEnemyIds = {};
     if (_roomTracker) {
       _roomTracker.disposeAll();
       _roomTracker = null;
@@ -2544,12 +2651,14 @@
   }
 
   function returnToLobby() {
+    resetAllCombatInputs();
     buildLobbySceneAndDummy();
   }
 
   // ==================== CHAPTER 1 ROGUELITE FLOW ====================
 
   function startChapterRun(opts) {
+    resetAllCombatInputs();
     var o = opts || {};
     var p = NS.state.player;
     var partner = NS.state.partner;
@@ -2905,6 +3014,13 @@
       rig: rig,
       box3: new THREE.Box3()
     };
+    if (rig && rig.group) {
+      rig.group.userData = rig.group.userData || {};
+      rig.group.userData._isEnemyRig = true;
+      rig.group.userData._isDummyRig = false;
+      rig.group.userData._enemyId = enemy.id;
+      _enemyMeshRegistry[enemy.id] = rig;
+    }
     NS.state.enemies.push(enemy);
     return enemy;
   }
@@ -2930,6 +3046,7 @@
     if (!run.active) return false;
     var node = getMapNode(nodeId);
     if (!node) return false;
+    resetAllCombatInputs();
 
     // Guard against duplicate STAGE_ENTER overwriting an already-entered room
     if (o.fromNetwork && !o.forceRebuild && run.currentNodeId === node.id && (NS.state.mode === 'dungeon' || NS.state.mode === 'noncombat')) {
@@ -2983,6 +3100,11 @@
     run.ambushActive = false;
     run.shopStock = [];
     run.activeEvent = null;
+    run.eventResolved = false;
+    run.altarVotes = { P1: -1, P2: -1 };
+    run.altarConsensusTimer = 0;
+    run.altarConsensusChoice = -1;
+    run.deadEnemyIds = {};
     run.campResolved = false;
     run.roomInteractTarget = (_env && _env.interactTarget) ? Object.assign({ resolved: false }, _env.interactTarget) : null;
     run.activeInteractPrompt = null;
@@ -3064,6 +3186,7 @@
 
   function restoreStandingRig(actor) {
     if (!actor) return;
+    if (actor.isPlayer) resetAllCombatInputs();
     actor.downed = false;
     actor.spectating = false;
     actor.bleedTimer = 0;
@@ -3789,6 +3912,9 @@
       p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * 0.5));
       p.potionCharges = NS.config.POTION_MAX_CHARGES;
       p.potionProgress = 0;
+      if (NS.engine.net && NS.engine.net.isCoopActive() && !NS.engine.net.isHost() && NS.engine.net.sendSelfNonCombatSync) {
+        NS.engine.net.sendSelfNonCombatSync({ hp: p.hp, maxHp: p.maxHp, potionCharges: p.potionCharges, reason: 'shop' });
+      }
     }
 
     if (NS.engine.audio) NS.engine.audio.playPickup();
@@ -3796,11 +3922,36 @@
     return true;
   }
 
-  function openRoomInteractModal() {
+  function isCoopAltarConsensusActive() {
+    var run = NS.state.run;
+    var net = NS.engine.net;
+    return !!(
+      run && run.active && run.mode === 'coop' &&
+      net && net.isCoopActive && net.isCoopActive() &&
+      net.isPeerHumanControlled && net.isPeerHumanControlled()
+    );
+  }
+
+  function notifyAltarVoteUi() {
+    if (!NS.engine.ui) return;
+    if (NS.engine.ui.onAltarVoteStateChanged) {
+      NS.engine.ui.onAltarVoteStateChanged();
+    } else if (NS.engine.ui.onModeChanged) {
+      NS.engine.ui.onModeChanged(NS.state.mode);
+    }
+  }
+
+  function openRoomInteractModal(opts) {
+    var o = opts || {};
     var run = NS.state.run;
     var target = run && run.roomInteractTarget;
-    if (!run || !run.active || !target || target.resolved) return false;
-    if (NS.state.mode !== 'noncombat') return false;
+    if (!run || !run.active || !target) return false;
+    if (target.kind === 'event' && (run.eventResolved || target.resolved)) {
+      if (NS.engine.ui) NS.engine.ui.showToast('祭壇已啟動，本房無法重複操作');
+      return false;
+    }
+    if (target.resolved) return false;
+    if (!o.fromNetwork && NS.state.mode !== 'noncombat') return false;
     if (target.kind === 'shop') {
       NS.state.mode = 'shop';
     } else if (target.kind === 'camp') {
@@ -3808,12 +3959,21 @@
       NS.state.mode = 'camp';
     } else if (target.kind === 'event') {
       if (!run.activeEvent) return false;
+      if (!run.altarVotes) run.altarVotes = { P1: -1, P2: -1 };
+      if (!o.preserveVotes) {
+        run.altarVotes = { P1: -1, P2: -1 };
+        run.altarConsensusTimer = 0;
+        run.altarConsensusChoice = -1;
+      }
       NS.state.mode = 'event';
+      if (!o.fromNetwork && isCoopAltarConsensusActive() && NS.engine.net && NS.engine.net.sendAltarOpen) {
+        NS.engine.net.sendAltarOpen(run.currentNodeId);
+      }
     } else {
       return false;
     }
     run.activeInteractPrompt = null;
-    if (NS.engine.audio) NS.engine.audio.playUiClick();
+    if (NS.engine.audio && !o.silent) NS.engine.audio.playUiClick();
     if (NS.engine.ui && NS.engine.ui.onModeChanged) NS.engine.ui.onModeChanged(NS.state.mode);
     return true;
   }
@@ -3822,6 +3982,17 @@
     var run = NS.state.run;
     if (!run || !run.active) return false;
     if (NS.state.mode === 'shop' || NS.state.mode === 'camp' || NS.state.mode === 'event') {
+      if (NS.state.mode === 'event' && isCoopAltarConsensusActive()) {
+        // In co-op altar consensus, closing modal without consensus cancels local vote cleanly
+        var netC = NS.engine.net;
+        var slotC = (netC && netC.getLocalSlot) ? netC.getLocalSlot() : 'P1';
+        if (run.altarVotes && run.altarVotes[slotC] !== -1) {
+          run.altarVotes[slotC] = -1;
+          run.altarConsensusTimer = 0;
+          run.altarConsensusChoice = -1;
+          if (netC && netC.sendAltarVote) netC.sendAltarVote(-1, slotC);
+        }
+      }
       NS.state.mode = 'noncombat';
       if (NS.engine.ui && NS.engine.ui.onModeChanged) NS.engine.ui.onModeChanged('noncombat');
       return true;
@@ -3841,13 +4012,19 @@
     }
     if (_env && _env.setInteractRingVisible) _env.setInteractRingVisible(false);
 
+    var peerIsHuman = !!(NS.engine.net && NS.engine.net.isCoopActive && NS.engine.net.isCoopActive() && NS.engine.net.isPeerHumanControlled && NS.engine.net.isPeerHumanControlled());
+
     if (option === 'rest') {
       p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * 0.6));
       p.potionCharges = NS.config.POTION_MAX_CHARGES;
       p.potionProgress = 0;
-      if (partner) {
+      // Phase 6.1: Camp is 100% independent per human player in co-op; only heal AI partner in solo mode!
+      if (partner && !peerIsHuman) {
         partner.hp = Math.min(partner.maxHp, partner.hp + Math.round(partner.maxHp * 0.6));
         partner.potionCharges = NS.config.POTION_MAX_CHARGES;
+      }
+      if (peerIsHuman && NS.engine.net && !NS.engine.net.isHost() && NS.engine.net.sendSelfNonCombatSync) {
+        NS.engine.net.sendSelfNonCombatSync({ hp: p.hp, maxHp: p.maxHp, potionCharges: p.potionCharges, reason: 'camp' });
       }
       if (NS.engine.audio) NS.engine.audio.playPotion();
       if (NS.engine.ui) NS.engine.ui.showToast('營地休整：回復 60% 生命並補滿藥水');
@@ -3879,20 +4056,72 @@
     return true;
   }
 
-  function chooseEventOption(choiceIndex) {
+  function applyAltarVote(optionIndex, opts) {
+    var o = opts || {};
+    var run = NS.state.run;
+    if (!run || !run.active || run.eventResolved || !run.activeEvent) return false;
+    var idx = (typeof optionIndex === 'number') ? (optionIndex | 0) : -1;
+    if (idx >= run.activeEvent.choices.length) return false;
+
+    var net = NS.engine.net;
+    var slot = o.slot || (net && net.getLocalSlot ? net.getLocalSlot() : 'P1');
+    if (slot !== 'P1' && slot !== 'P2') slot = 'P1';
+    if (!run.altarVotes) run.altarVotes = { P1: -1, P2: -1 };
+    run.altarVotes[slot] = idx;
+
+    if (!o.fromNetwork) {
+      if (net && net.sendAltarVote) net.sendAltarVote(idx, slot);
+      if (NS.engine.audio && !o.silent) NS.engine.audio.playUiClick();
+    } else if (NS.state.mode !== 'event' && run.activeEvent && !run.eventResolved) {
+      openRoomInteractModal({ fromNetwork: true, preserveVotes: true, silent: true });
+    }
+
+    var v1 = run.altarVotes.P1;
+    var v2 = run.altarVotes.P2;
+    if (v1 >= 0 && v2 >= 0 && v1 === v2) {
+      if (run.altarConsensusChoice !== v1) {
+        run.altarConsensusChoice = v1;
+        run.altarConsensusTimer = 1.0;
+      }
+    } else {
+      run.altarConsensusChoice = -1;
+      run.altarConsensusTimer = 0;
+    }
+    notifyAltarVoteUi();
+    return true;
+  }
+
+  function commitEventAltarChoice(choiceIndex, opts) {
+    var o = opts || {};
     var run = NS.state.run;
     var p = NS.state.player;
     var partner = NS.state.partner;
-    if (!run.activeEvent) return false;
+    if (!run || !run.active || run.eventResolved || !run.activeEvent) return false;
     var ch = run.activeEvent.choices[choiceIndex];
     if (!ch) return false;
 
-    if (ch.hpCostPct) p.hp = Math.max(1, p.hp - Math.round(p.maxHp * ch.hpCostPct));
+    if (o.outcomeSeed !== undefined && o.outcomeSeed !== null) {
+      NS.utils.initPrng(o.outcomeSeed >>> 0, 0);
+    }
+
+    // Permanent one-time lock BEFORE applying outcome so repeat triggers are impossible!
+    run.eventResolved = true;
+    run.altarConsensusTimer = 0;
+    run.altarConsensusChoice = -1;
+    run.altarVotes = { P1: -1, P2: -1 };
+
+    if (ch.hpCostPct) {
+      p.hp = Math.max(1, p.hp - Math.round(p.maxHp * ch.hpCostPct));
+      if (partner && !o.fromNetwork) partner.hp = Math.max(1, partner.hp - Math.round(partner.maxHp * ch.hpCostPct));
+    }
     if (ch.healPct) {
       p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ch.healPct));
       if (partner) partner.hp = Math.min(partner.maxHp, partner.hp + Math.round(partner.maxHp * ch.healPct));
     }
-    if (ch.potionAdd) p.potionCharges = Math.min(NS.config.POTION_MAX_CHARGES, p.potionCharges + ch.potionAdd);
+    if (ch.potionAdd) {
+      p.potionCharges = Math.min(NS.config.POTION_MAX_CHARGES, p.potionCharges + ch.potionAdd);
+      if (partner) partner.potionCharges = Math.min(NS.config.POTION_MAX_CHARGES, partner.potionCharges + ch.potionAdd);
+    }
     if (ch.goldDelta) {
       p.gold += ch.goldDelta;
       if (partner) partner.gold += ch.goldDelta;
@@ -3912,9 +4141,11 @@
     run.activeEvent = null;
     if (run.roomInteractTarget && run.roomInteractTarget.kind === 'event') {
       run.roomInteractTarget.resolved = true;
+      run.roomInteractTarget.label = '祭壇已啟動';
       run.activeInteractPrompt = null;
     }
-    if (_env && _env.setInteractRingVisible) _env.setInteractRingVisible(false);
+    if (_env && _env.setEventResolved) _env.setEventResolved(true);
+    else if (_env && _env.setInteractRingVisible) _env.setInteractRingVisible(false);
 
     var ambushRoll = NS.utils.prng();
     if (ch.ambushChance > 0 && ambushRoll < ch.ambushChance) {
@@ -3925,7 +4156,9 @@
       NS.state.mode = 'dungeon';
       if (_env && _env.setAmbushState) _env.setAmbushState(true);
       var chData = NS.data.chapters.chapters[run.chapterId] || NS.data.chapters.chapters.ch1_mist;
-      spawnWave(chData.ambushWave);
+      if (!o.fromNetwork) {
+        spawnWave(chData.ambushWave);
+      }
       if (NS.engine.audio) NS.engine.audio.playWarning();
       if (NS.engine.ui) {
         NS.engine.ui.showToast('觸發伏擊戰！古碑與幽泉染紅，清空敵人即可前進');
@@ -3937,8 +4170,49 @@
       awardRunMetaCurrencies(10, 8, 12);
       run.portalOpen = true;
       if (_env && _env.setPortalOpen) _env.setPortalOpen(true);
+      if (NS.engine.audio) NS.engine.audio.playPickup();
       advanceRewardQueue();
     }
+    return true;
+  }
+
+  function chooseEventOption(choiceIndex, opts) {
+    var run = NS.state.run;
+    if (!run || !run.active || run.eventResolved || !run.activeEvent) return false;
+    if (isCoopAltarConsensusActive()) {
+      return applyAltarVote(choiceIndex, opts);
+    }
+    return commitEventAltarChoice(choiceIndex, opts);
+  }
+
+  function applyAltarCommit(msg) {
+    if (!msg || msg.optionIndex === undefined) return false;
+    return commitEventAltarChoice(msg.optionIndex | 0, {
+      outcomeSeed: msg.outcomeSeed,
+      fromNetwork: true
+    });
+  }
+
+  function onCoopPeerDisconnectedInAltar() {
+    var run = NS.state.run;
+    if (!run || !run.active) return false;
+    if (NS.state.mode === 'event' && run.activeEvent && !run.eventResolved) {
+      run.altarConsensusTimer = 0;
+      run.altarConsensusChoice = -1;
+      run.altarVotes = { P1: -1, P2: -1 };
+      if (NS.engine.ui) NS.engine.ui.showToast('隊友已離線，切換為單人祭壇抉擇');
+      notifyAltarVoteUi();
+      return true;
+    }
+    return false;
+  }
+
+  function applyPeerNonCombatSync(msg) {
+    var partner = NS.state.partner;
+    if (!partner || !msg) return false;
+    if (msg.maxHp !== undefined && msg.maxHp > 0) partner.maxHp = Math.max(1, Math.round(msg.maxHp));
+    if (msg.hp !== undefined) partner.hp = Math.max(0, Math.min(partner.maxHp, Math.round(msg.hp)));
+    if (msg.potionCharges !== undefined) partner.potionCharges = Math.max(0, Math.min(NS.config.POTION_MAX_CHARGES, msg.potionCharges | 0));
     return true;
   }
 
@@ -4189,6 +4463,7 @@
   }
 
   function advanceToNextChapter(opts) {
+    resetAllCombatInputs();
     var o = opts || {};
     var run = NS.state.run;
     var p = NS.state.player;
@@ -4773,6 +5048,7 @@
 
   function debugJumpRoom(roomOrVariant) {
     if (!NS.config.IS_LOCAL_DEV) return false;
+    resetAllCombatInputs();
     if (roomOrVariant === 'lobby' || roomOrVariant === 'lobby_campfire') {
       returnToLobby();
       return true;
@@ -5653,41 +5929,74 @@
     if (msg.dummyReset && NS.engine.ui) {
       NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.9, z: enemy.z }, '木樁重置 +HP', 'heal');
     }
+    if (!enemy.isDummy && enemy.hp <= 0 && !(enemy.hasTwoBarPhase2 && (enemy.phase || 1) < 2)) {
+      despawnEnemyVisual(enemy);
+      var idxHit = NS.state.enemies.indexOf(enemy);
+      if (idxHit !== -1) NS.state.enemies.splice(idxHit, 1);
+      reconcileSceneEnemyMeshes();
+    }
     return true;
   }
 
   function applyAuthoritativeKillEvent(msg) {
     if (!msg || !msg.enemyId) return false;
+    var deadMap = getDeadEnemyMap();
+    deadMap[msg.enemyId] = true;
+    var found = false;
     for (var i = NS.state.enemies.length - 1; i >= 0; i--) {
       if (NS.state.enemies[i].id === msg.enemyId) {
         var en = NS.state.enemies[i];
         en.hp = 0;
         onDungeonEnemyKilled(en, true);
         NS.state.enemies.splice(i, 1);
-        return true;
+        found = true;
+        break;
       }
     }
-    return false;
+    if (!found) {
+      despawnEnemyVisual(null, msg.enemyId);
+    }
+    reconcileSceneEnemyMeshes();
+    return true;
   }
 
   function applyEnemyRowsFromSnapshot(rows, allowSpawnMissing, snapPositions) {
     if (!Array.isArray(rows) || !NS.engine.net) return;
     var dq = NS.engine.net.dq;
-    var snapDist = (NS.config && NS.config.COOP_LERP_SNAP_DIST) || 1.8;
+    var snapDist = (NS.config && NS.config.COOP_LERP_SNAP_DIST) || 4.5;
     var liveIds = {};
+    var deadMap = getDeadEnemyMap();
 
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i];
       var eid = row[0];
+      var isDummyRow = !!row[13];
+      var rowHp = Math.max(0, row[3]);
+      var rowTrans = row[24] !== undefined ? dq(row[24]) : 0;
+      // Phase 6.1 Tombstone Guard: NEVER respawn or update an already-dead enemy from delayed/out-of-order STATE_SYNC!
+      if (!isDummyRow && (deadMap[eid] || (rowHp <= 0 && rowTrans <= 0))) {
+        deadMap[eid] = true;
+        continue;
+      }
       liveIds[eid] = true;
       var ex = dq(row[1]);
       var ez = dq(row[2]);
       var en = findEnemyById(eid);
       var justSpawned = false;
-      if (!en && allowSpawnMissing && row[12] && !row[13]) {
+      if (!en && allowSpawnMissing && row[12] && !isDummyRow) {
         en = spawnEnemyFromDef(row[12], ex, ez);
         if (en) {
-          en.id = eid;
+          var prevAutoId = en.id;
+          if (prevAutoId !== eid) {
+            if (_enemyMeshRegistry[prevAutoId]) {
+              _enemyMeshRegistry[eid] = _enemyMeshRegistry[prevAutoId];
+              delete _enemyMeshRegistry[prevAutoId];
+            }
+            en.id = eid;
+            if (en.rig && en.rig.group && en.rig.group.userData) {
+              en.rig.group.userData._enemyId = eid;
+            }
+          }
           justSpawned = true;
         }
       }
@@ -5783,10 +6092,11 @@
       var loc = NS.state.enemies[j];
       if (!loc.isDummy && !liveIds[loc.id]) {
         loc.hp = 0;
-        if (loc.rig) { loc.rig.dispose(); loc.rig = null; }
+        despawnEnemyVisual(loc);
         NS.state.enemies.splice(j, 1);
       }
     }
+    reconcileSceneEnemyMeshes();
     syncDynamicTotemObstacles(true);
   }
 
@@ -5873,9 +6183,11 @@
       }
     }
 
-    // Reconcile local GUEST authoritative HP/shield/downed ONLY (NEVER rubber-band local movement except on FULL_SYNC!)
+    // Phase 6.1 Self-Authoritative Movement: NEVER rubber-band local GUEST (x, z) on routine STATE_SYNC!
+    // Only snap local position when msg.forceSnap === true or explicit room-change/revive forceSnapPositions!
     if (localSnap && p) {
-      if (o.forceSnapPositions) {
+      var allowLocalSnap = !!(o.forceSnapPositions || msg.forceSnap);
+      if (allowLocalSnap) {
         p.x = dq(localSnap[0]);
         p.z = dq(localSnap[1]);
         p.facing = dq(localSnap[2]);
@@ -6025,8 +6337,13 @@
       }
       NS.state.lavaVents = localVents;
     }
-    if (msg.portalOpen !== undefined && NS.state.run && NS.state.run.active) {
+    if ((msg.portalOpen !== undefined || msg.phase === 'card') && NS.state.run && NS.state.run.active) {
       var nextOpenSync = !!msg.portalOpen;
+      var hostEnteredReward = (msg.phase === 'card');
+      if ((nextOpenSync || hostEnteredReward) && NS.state.mode === 'dungeon' && !NS.state.run.roomCleared) {
+        NS.state.run.waveQueue = [];
+        onRoomCombatCleared();
+      }
       if (!!NS.state.run.portalOpen !== nextOpenSync) {
         NS.state.run.portalOpen = nextOpenSync;
         if (nextOpenSync) {
@@ -6045,10 +6362,11 @@
     var targetPhase = msg.phase || (msg.nodeId ? 'combat' : 'lobby');
 
     if (targetPhase === 'lobby') {
-      if (NS.state.run.active) {
+      var wasInRun = !!NS.state.run.active;
+      if (wasInRun) {
         buildLobbySceneAndDummy();
       }
-      applyAuthoritativeStateSync(msg, { forceSnapPositions: true });
+      applyAuthoritativeStateSync(msg, { forceSnapPositions: wasInRun });
       if (net && net.ensureActorSlotsAndModes) net.ensureActorSlotsAndModes();
       return true;
     }
@@ -6107,8 +6425,24 @@
     if (msg.wave !== undefined) NS.state.run.currentWave = msg.wave;
     if (msg.totalWaves !== undefined) NS.state.run.totalWaves = msg.totalWaves;
     if (msg.stageIndex !== undefined) NS.state.run.countedRoomsCleared = msg.stageIndex;
+    if (Array.isArray(msg.deadEnemyIds)) {
+      var dMapFs = getDeadEnemyMap();
+      for (var dmi = 0; dmi < msg.deadEnemyIds.length; dmi++) dMapFs[msg.deadEnemyIds[dmi]] = true;
+    }
+    if (msg.eventResolved && NS.state.run) {
+      NS.state.run.eventResolved = true;
+      NS.state.run.activeEvent = null;
+      if (NS.state.run.roomInteractTarget && NS.state.run.roomInteractTarget.kind === 'event') {
+        NS.state.run.roomInteractTarget.resolved = true;
+        NS.state.run.roomInteractTarget.label = '祭壇已啟動';
+      }
+      if (_env && _env.setEventResolved) _env.setEventResolved(true);
+    }
 
-    applyAuthoritativeStateSync(msg, { forceSnapPositions: true });
+    var pFs = NS.state.player;
+    var pOutOfBounds = !!(pFs && Math.hypot(pFs.x, pFs.z) > currentArenaRadius() + 1.5);
+    // Phase 6.1: Only force-snap local GUEST coordinates on room rebuild or extreme out-of-bounds — NEVER rubberband on same-room reconnect/presence blip!
+    applyAuthoritativeStateSync(msg, { forceSnapPositions: needRoomRebuild || pOutOfBounds || !!msg.forceSnap });
 
     if (msg.portalOpen && NS.state.run.active && !NS.state.run.portalOpen) {
       NS.state.run.portalOpen = true;
@@ -6167,10 +6501,7 @@
       var totKillTxt = enemy.defId === 'furnace_core' ? '擊碎熔核爐芯！' : (enemy.defId === 'void_crystal' ? '擊碎虛空裂隙水晶！' : '擊碎再生圖騰！');
       NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.3, z: enemy.z }, totKillTxt, 'poise');
     }
-    if (enemy.rig) {
-      enemy.rig.dispose();
-      enemy.rig = null;
-    }
+    despawnEnemyVisual(enemy);
     // When Boss dies, immediately destroy & clean up all remaining Sapling Totems / Boss-room adds (zero leftover geometry!)
     if (enemy.isBoss) {
       var curNodeKill = (NS.state.run && NS.state.run.active) ? getMapNode(NS.state.run.currentNodeId) : null;
@@ -6179,11 +6510,12 @@
         var sub = NS.state.enemies[ti];
         if (sub && sub !== enemy && (sub.isTotem || inBossRoom)) {
           sub.hp = 0;
-          if (sub.rig) { sub.rig.dispose(); sub.rig = null; }
+          despawnEnemyVisual(sub);
           NS.state.enemies.splice(ti, 1);
         }
       }
     }
+    reconcileSceneEnemyMeshes();
     if (!fromNetwork && enemy.isTotem && NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.pushStateSyncNow) {
       NS.engine.net.pushStateSyncNow();
     }
@@ -6339,6 +6671,7 @@
       actor.reviveProgress = 0;
       actor.actionState = 'DOWNED';
       actor.y = 0;
+      if (actor.isPlayer) resetAllCombatInputs();
       if (actor.rig) {
         actor.rig.group.visible = true;
         actor.rig.group.position.set(actor.x, 0, actor.z);
@@ -8102,6 +8435,56 @@
       });
     }
     if (NS.engine.net && NS.engine.net.syncLocalProfile) NS.engine.net.syncLocalProfile();
+  }
+
+  var _resettingCombatInputs = false;
+  function resetAllCombatInputs(opts) {
+    if (_resettingCombatInputs) return;
+    _resettingCombatInputs = true;
+    var o = opts || {};
+    try {
+      var inp = NS.state && NS.state.input;
+      if (inp) {
+        inp.moveX = 0;
+        inp.moveZ = 0;
+        inp.attackHeld = false;
+        inp.attackHoldSec = 0;
+        inp.isAiming = false;
+        inp.aimDragged = false;
+        inp.aimMode = 'AUTO';
+        inp.aimCancelByDodge = false;
+        inp.aimLockedTargetId = null;
+        inp.skillAimActive = false;
+        inp.skillAimSlot = 0;
+        inp.skillAimDragged = false;
+      }
+      if (_aimIndicator) _aimIndicator.visible = false;
+      if (_aimTargetRing) _aimTargetRing.visible = false;
+      var p = NS.state && NS.state.player;
+      if (p) {
+        if (p.actionState === 'CHARGE') {
+          p.actionState = 'IDLE';
+        }
+        p.chargeSec = 0;
+        p.chargeRatio = 0;
+        p.chargeNotifiedFull = false;
+        p.chargeTickAccum = 0;
+        p.superArmor = false;
+        if (!Number.isFinite(p.hitstopTimer) || p.hitstopTimer < 0 || p.hitstopTimer > 0.5) p.hitstopTimer = 0;
+        if (!Number.isFinite(p.stateTimer) || p.stateTimer < 0) p.stateTimer = 0;
+        if (!Number.isFinite(p.stateDuration) || p.stateDuration < 0) p.stateDuration = 0;
+        if (!Number.isFinite(p.reloadTimer) || p.reloadTimer < 0) { p.reloadTimer = 0; p.reloading = false; }
+        if (!Number.isFinite(p.comboWindowTimer) || p.comboWindowTimer < 0) p.comboWindowTimer = 0;
+        if (!Number.isFinite(p.cdDodge) || p.cdDodge < 0) p.cdDodge = 0;
+        if (!Number.isFinite(p.cdSkill1) || p.cdSkill1 < 0) p.cdSkill1 = 0;
+        if (!Number.isFinite(p.cdSkill2) || p.cdSkill2 < 0) p.cdSkill2 = 0;
+      }
+      if (!o.fromUi && NS.engine.ui && typeof NS.engine.ui.resetAllCombatInputs === 'function') {
+        NS.engine.ui.resetAllCombatInputs({ fromCombat: true, clearKeys: !!o.clearKeys });
+      }
+    } finally {
+      _resettingCombatInputs = false;
+    }
   }
 
   function onAttackDown() {
@@ -9875,6 +10258,43 @@
     var w = getWeapon(actor.weaponId);
     var mods = actor.computedMods || createEmptyMods();
 
+    // Phase 6.1 Safeguard 4: Anti-Stuck Action / Cooldown / NaN Sanitizer (prevents iOS basic-attack permanent lock!)
+    if (!Number.isFinite(actor.cdDodge) || actor.cdDodge < 0) actor.cdDodge = 0;
+    if (!Number.isFinite(actor.cdSkill1) || actor.cdSkill1 < 0) actor.cdSkill1 = 0;
+    if (!Number.isFinite(actor.cdSkill2) || actor.cdSkill2 < 0) actor.cdSkill2 = 0;
+    if (!Number.isFinite(actor.hitstopTimer) || actor.hitstopTimer < 0 || actor.hitstopTimer > 0.5) actor.hitstopTimer = 0;
+    if (!Number.isFinite(actor.comboWindowTimer) || actor.comboWindowTimer < 0) actor.comboWindowTimer = 0;
+    if (!Number.isFinite(actor.stateTimer) || actor.stateTimer < 0) actor.stateTimer = 0;
+    if (!Number.isFinite(actor.stateDuration) || actor.stateDuration < 0) actor.stateDuration = 0;
+    if (!Number.isFinite(actor.chargeSec) || actor.chargeSec < 0) actor.chargeSec = 0;
+    if (actor.reloading) {
+      if (!Number.isFinite(actor.reloadTimer) || actor.reloadTimer < 0) {
+        actor.reloadTimer = 0;
+        actor.reloading = false;
+      } else if (actor.reloadTimer > 3.5) {
+        actor.reloadTimer = 2.0;
+      }
+    }
+    if (actor.isPlayer && actor.actionState === 'CHARGE' && actor.chargeSec > 6.5) {
+      actor.actionState = 'IDLE';
+      actor.chargeSec = 0;
+      actor.chargeRatio = 0;
+      actor.chargeNotifiedFull = false;
+      actor.superArmor = false;
+      if (_aimIndicator) _aimIndicator.visible = false;
+      if (_aimTargetRing) _aimTargetRing.visible = false;
+    }
+    if (actor.actionState === 'ATK_1' || actor.actionState === 'ATK_2' || actor.actionState === 'ATK_3' ||
+        actor.actionState === 'CHARGE_REL' || actor.actionState === 'SKILL_1' || actor.actionState === 'SKILL_2' ||
+        actor.actionState === 'DODGE') {
+      if (actor.stateDuration <= 0 || actor.stateDuration > 3.0 || actor.stateTimer > Math.max(2.5, actor.stateDuration + 0.45)) {
+        actor.actionState = 'IDLE';
+        actor.stateTimer = 0;
+        actor.stateDuration = 0;
+        actor.superArmor = false;
+      }
+    }
+
     if (actor.cdDodge > 0) actor.cdDodge = Math.max(0, actor.cdDodge - dt);
     if (actor.cdSkill1 > 0) actor.cdSkill1 = Math.max(0, actor.cdSkill1 - dt);
     if (actor.cdSkill2 > 0) actor.cdSkill2 = Math.max(0, actor.cdSkill2 - dt);
@@ -10563,10 +10983,31 @@
       }
     }
 
+    if (NS.state.mode === 'event' && NS.state.run && NS.state.run.active && !NS.state.run.eventResolved && isCoopAltarConsensusActive()) {
+      var aRun = NS.state.run;
+      if (aRun.altarConsensusTimer > 0 && aRun.altarVotes && aRun.altarVotes.P1 >= 0 && aRun.altarVotes.P1 === aRun.altarVotes.P2) {
+        var prevDisp = Math.ceil(aRun.altarConsensusTimer * 10);
+        aRun.altarConsensusTimer = Math.max(0, aRun.altarConsensusTimer - dt);
+        if (Math.ceil(aRun.altarConsensusTimer * 10) !== prevDisp) {
+          notifyAltarVoteUi();
+        }
+        if (aRun.altarConsensusTimer <= 0) {
+          var commitChoice = aRun.altarConsensusChoice >= 0 ? aRun.altarConsensusChoice : aRun.altarVotes.P1;
+          aRun.altarConsensusChoice = -1;
+          if (net && net.isHost()) {
+            var outSeed = ((((aRun.matchSeed || NS.state.matchSeed || 1337) ^ (NS.state.tick * 2654435761)) >>> 0) || 202661);
+            if (net.broadcastAltarCommit) net.broadcastAltarCommit(commitChoice, outSeed);
+            commitEventAltarChoice(commitChoice, { outcomeSeed: outSeed });
+          }
+        }
+      }
+    }
+
     // Update enemies
     for (var ei = NS.state.enemies.length - 1; ei >= 0; ei--) {
       var en = NS.state.enemies[ei];
       if (!en.isDummy && en.hp <= 0) {
+        despawnEnemyVisual(en);
         NS.state.enemies.splice(ei, 1);
         continue;
       }
@@ -10616,6 +11057,7 @@
             applyDamageToEnemy(p, en, { dmg: 12, poise: 0, heavy: false, color: 0xff7043 });
           }
           if (!en.isDummy && en.hp <= 0) {
+            despawnEnemyVisual(en);
             NS.state.enemies.splice(ei, 1);
             continue;
           }
@@ -10639,6 +11081,7 @@
             applyDamageToEnemy(p, en, { dmg: 10, poise: 0, heavy: false, color: 0x84cc16 });
           }
           if (!en.isDummy && en.hp <= 0) {
+            despawnEnemyVisual(en);
             NS.state.enemies.splice(ei, 1);
             continue;
           }
@@ -10653,6 +11096,7 @@
             applyDamageToEnemy(p, en, { dmg: Math.max(8, Math.round((en.bleedDps || 16) * 0.65)), poise: 0, heavy: false, color: 0xf43f5e });
           }
           if (!en.isDummy && en.hp <= 0) {
+            despawnEnemyVisual(en);
             NS.state.enemies.splice(ei, 1);
             continue;
           }
@@ -10666,6 +11110,7 @@
         en.vx = dt > 0.0001 ? NS.utils.clamp((en.x - prevEnX) / dt, -18, 18) : 0;
         en.vz = dt > 0.0001 ? NS.utils.clamp((en.z - prevEnZ) / dt, -18, 18) : 0;
         if (en.hp <= 0) {
+          despawnEnemyVisual(en);
           NS.state.enemies.splice(ei, 1);
           continue;
         }
@@ -10766,9 +11211,13 @@
       }
     }
 
-    // Wave / room clear check
+    // Wave / room clear check (Phase 6.1: GUEST NEVER spawns local waveQueue — waits strictly for HOST STATE_SYNC!)
     if (NS.state.run.active && NS.state.mode === 'dungeon' && NS.state.enemies.length === 0) {
-      if (NS.state.run.waveQueue.length > 0) {
+      if (net && net.isGuest && net.isGuest()) {
+        if ((NS.state.run.portalOpen || NS.state.run.roomCleared) && !NS.state.run.activeDraft) {
+          onRoomCombatCleared();
+        }
+      } else if (NS.state.run.waveQueue.length > 0) {
         var nextWave = NS.state.run.waveQueue.shift();
         NS.state.run.currentWave += 1;
         spawnWave(nextWave);
@@ -11605,6 +12054,15 @@
     buyShopItem: buyShopItem,
     chooseCampOption: chooseCampOption,
     chooseEventOption: chooseEventOption,
+    applyAltarVote: applyAltarVote,
+    applyAltarCommit: applyAltarCommit,
+    commitEventAltarChoice: commitEventAltarChoice,
+    isCoopAltarConsensusActive: isCoopAltarConsensusActive,
+    onCoopPeerDisconnectedInAltar: onCoopPeerDisconnectedInAltar,
+    applyPeerNonCombatSync: applyPeerNonCombatSync,
+    despawnEnemyVisual: despawnEnemyVisual,
+    reconcileSceneEnemyMeshes: reconcileSceneEnemyMeshes,
+    getSceneEnemyMeshCount: getSceneEnemyMeshCount,
     openRoomInteractModal: openRoomInteractModal,
     closeRoomInteractModal: closeRoomInteractModal,
     confirmNonCombatReady: confirmNonCombatReady,
@@ -11628,6 +12086,7 @@
     step: step,
     onAttackDown: onAttackDown,
     onAttackRelease: onAttackRelease,
+    resetAllCombatInputs: resetAllCombatInputs,
     onDodge: onDodge,
     onSkill: onSkill,
     onPotion: onPotion,

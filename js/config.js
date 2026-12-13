@@ -3,7 +3,7 @@
 
   var NS = window.__DUOCRYPT__ = window.__DUOCRYPT__ || {};
 
-  NS.VERSION = '0.6.0';
+  NS.VERSION = '0.6.1';
 
   // Strict local-only dev guard: public domains (e.g. Vercel) ALWAYS lock out ?debug=1 & scene jump tools!
   function detectLocalDev() {
@@ -91,7 +91,9 @@
     BGM_SOFT_GAIN: 0.55,
     BGM_SOFT_LOWPASS_HZ: 1150,
     BGM_NORMAL_LOWPASS_HZ: 20000,
-    BGM_LRU_MAX_TRACKS: 3,
+    BGM_LRU_MAX_TRACKS: 2,
+    BGM_LRU_MAX_TRACKS_DESKTOP: 2,
+    BGM_LRU_MAX_TRACKS_MOBILE: 1,
     BGM_TRIM_THRESHOLD: 0.004,
     DEFAULT_BGM_VOLUME: 0.65,
     DEFAULT_SFX_VOLUME: 0.85,
@@ -125,16 +127,21 @@
     LEVEL_UP_ATK_PCT: 0.03,
     LEVEL_UP_HP_PCT: 0.05,
 
-    // Phase 3B / 3B.1 / 3B.2 Real-Time Co-op & UX Polish Constants
+    // Phase 3B / 3B.1 / 3B.2 / 6.1 Real-Time Co-op Hardening Constants
     COOP_HP_MULT: 1.15,
-    COOP_MOVE_ACTIVE_HZ: 15,
+    COOP_MOVE_ACTIVE_HZ: 10,
     COOP_MOVE_IDLE_HZ: 2,
-    COOP_SYNC_HZ: 10,
+    COOP_SYNC_HZ: 6,
+    COOP_MAX_OUTBOUND_HZ: 15,
+    COOP_HIT_BATCH_MS: 70,
+    COOP_PING_INTERVAL_SEC: 2.5,
     COOP_ACK_RETRY_MS: 400,
     COOP_ACK_MAX_RETRIES: 5,
-    COOP_HEARTBEAT_TIMEOUT_SEC: 4.5,
-    COOP_DISCONNECT_GRACE_SEC: 15.0,
-    COOP_LERP_SNAP_DIST: 1.8,
+    COOP_HEARTBEAT_TIMEOUT_SEC: 6.0,
+    COOP_SILENCE_START_SEC: 4.5,
+    COOP_DISCONNECT_GRACE_SEC: 12.0,
+    COOP_RECONNECT_MAX_ATTEMPTS: 3,
+    COOP_LERP_SNAP_DIST: 4.5,
     COOP_LERP_SOFT_DIST: 0.6,
     COOP_ACTION_MAX_SNAP_DIST: 7.5,
     DEFAULT_DISPLAY_NAME: '無名旅人',
@@ -365,6 +372,11 @@
       ambushActive: false,
       shopStock: [],
       activeEvent: null,
+      eventResolved: false,
+      altarVotes: { P1: -1, P2: -1 },
+      altarConsensusTimer: 0,
+      altarConsensusChoice: -1,
+      deadEnemyIds: {},
       campResolved: false,
       roomInteractTarget: null,
       activeInteractPrompt: null,

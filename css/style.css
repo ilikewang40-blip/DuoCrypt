@@ -4620,3 +4620,99 @@ body.is-debug-mode .dc-ver-tag {
     font-size: 13.5px;
   }
 }
+
+/* ==================== PHASE 6.1 EVENT ALTAR CO-OP CONSENSUS VOTING ==================== */
+.dc-choice-card.is-altar-choice {
+  position: relative;
+  min-height: 54px;
+}
+.dc-choice-card.is-altar-voted {
+  border-color: rgba(212, 169, 89, 0.72);
+  background: linear-gradient(160deg, rgba(46, 38, 22, 0.92), rgba(16, 20, 32, 0.96));
+}
+.dc-choice-card.is-altar-agreed {
+  border-color: #f5c542;
+  box-shadow: 0 0 18px rgba(245, 197, 66, 0.34), inset 0 0 0 1px rgba(253, 230, 138, 0.32);
+  background: linear-gradient(160deg, rgba(120, 84, 22, 0.42), rgba(16, 20, 32, 0.96));
+}
+.dc-altar-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+.dc-altar-vote-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.dc-altar-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.4px;
+  border: 1px solid transparent;
+}
+.dc-altar-badge.is-p1 {
+  background: linear-gradient(135deg, rgba(30, 78, 138, 0.92), rgba(18, 42, 78, 0.96));
+  border-color: rgba(147, 197, 253, 0.85);
+  color: #e0f2fe;
+  box-shadow: 0 0 8px rgba(96, 165, 250, 0.35);
+}
+.dc-altar-badge.is-p2 {
+  background: linear-gradient(135deg, rgba(16, 108, 76, 0.92), rgba(12, 58, 44, 0.96));
+  border-color: rgba(110, 231, 183, 0.85);
+  color: #d1fae5;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.35);
+}
+.dc-altar-status-bar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(205, 168, 98, 0.42);
+  background: rgba(18, 22, 34, 0.92);
+  color: #e7d4ab;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+}
+.dc-altar-status-bar.is-disagree {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(68, 38, 14, 0.84);
+  color: #fde68a;
+}
+.dc-altar-status-bar.is-agreed {
+  border-color: #f5c542;
+  background: linear-gradient(135deg, rgba(146, 98, 20, 0.78), rgba(66, 44, 14, 0.92));
+  color: #fef3c7;
+  box-shadow: 0 0 14px rgba(245, 197, 66, 0.28);
+}
+
+@media (max-height: 440px) {
+  .dc-choice-card.is-altar-choice {
+    min-height: 48px;
+    padding: 7px 10px;
+  }
+  .dc-altar-badge {
+    min-width: 24px;
+    height: 18px;
+    padding: 0 6px;
+    font-size: 10px;
+  }
+  .dc-altar-status-bar {
+    min-height: 44px;
+    padding: 0 11px;
+    font-size: 11.5px;
+  }
+}

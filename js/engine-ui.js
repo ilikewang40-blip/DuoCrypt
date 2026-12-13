@@ -19,6 +19,11 @@
   var _selectedRelicSlot = -1;
 
   var _atkPointerId = null;
+  var _atkLastUpdateMs = 0;
+  var _joyLastUpdateMs = 0;
+  var _skillLastUpdateMs = 0;
+  var _activePointerIds = {};
+  var _resettingUiInputs = false;
   var _atkOriginX = 0;
   var _atkOriginY = 0;
   var _atkMode = 'AUTO';
@@ -26,6 +31,120 @@
   var _atkDragAim = { x: 0, z: 1, active: false };
   var _chTransTimer = 0;
   var _diffSelectOpen = false;
+
+  function nowInputMs() {
+    return (typeof window !== 'undefined' && window.performance && window.performance.now) ? window.performance.now() : Date.now();
+  }
+
+  function safeReleaseCapture(el, ptrId) {
+    if (!el || ptrId === null || ptrId === undefined) return;
+    try {
+      if (typeof el.hasPointerCapture === 'function' && el.hasPointerCapture(ptrId)) {
+        el.releasePointerCapture(ptrId);
+      } else if (typeof el.releasePointerCapture === 'function') {
+        el.releasePointerCapture(ptrId);
+      }
+    } catch (_eRel) {}
+  }
+
+  function safeSetCapture(el, ptrId) {
+    if (!el || ptrId === null || ptrId === undefined || !el.isConnected) return;
+    try {
+      var st = window.getComputedStyle(el);
+      if (st && st.display !== 'none' && st.visibility !== 'hidden') {
+        el.setPointerCapture(ptrId);
+      }
+    } catch (_eCap) {}
+  }
+
+  function forceClearAttackPointer(opts) {
+    var o = opts || {};
+    if (_atkPointerId !== null) {
+      safeReleaseCapture(_els.btnAttack, _atkPointerId);
+      delete _activePointerIds[_atkPointerId];
+    }
+    _atkPointerId = null;
+    _atkLastUpdateMs = 0;
+    _atkMode = 'AUTO';
+    _atkHistory = [];
+    _atkDragAim.active = false;
+    if (_els.btnAttack) _els.btnAttack.classList.remove('is-pressed');
+    if (o.clearCombat && NS.state && NS.state.input) {
+      NS.state.input.attackHeld = false;
+      NS.state.input.attackHoldSec = 0;
+      NS.state.input.isAiming = false;
+      NS.state.input.aimDragged = false;
+      NS.state.input.aimMode = 'AUTO';
+      NS.state.input.aimCancelByDodge = false;
+      NS.state.input.aimLockedTargetId = null;
+      if (NS.state.player && NS.state.player.actionState === 'CHARGE') {
+        NS.state.player.actionState = 'IDLE';
+        NS.state.player.chargeSec = 0;
+        NS.state.player.chargeRatio = 0;
+        NS.state.player.chargeNotifiedFull = false;
+        NS.state.player.superArmor = false;
+      }
+    }
+  }
+
+  function forceClearJoystickPointer() {
+    if (_joyPointerId !== null) {
+      safeReleaseCapture(_els.joyZone, _joyPointerId);
+      delete _activePointerIds[_joyPointerId];
+    }
+    _joyPointerId = null;
+    _joyLastUpdateMs = 0;
+    if (_els.joyBase) {
+      _els.joyBase.classList.remove('is-active');
+      _els.joyBase.style.left = '';
+      _els.joyBase.style.top = '';
+    }
+    if (_els.joyKnob) _els.joyKnob.style.transform = 'translate(-50%, -50%)';
+    if (_els.joyDirArc) _els.joyDirArc.classList.remove('is-aiming');
+  }
+
+  function forceClearSkillPointer() {
+    if (_skillPointerId !== null) {
+      safeReleaseCapture(_els.btnSkill1, _skillPointerId);
+      safeReleaseCapture(_els.btnSkill2, _skillPointerId);
+      delete _activePointerIds[_skillPointerId];
+    }
+    _skillPointerId = null;
+    _skillSlotActive = 0;
+    _skillLastUpdateMs = 0;
+    _skillDragAim.active = false;
+    if (_els.btnSkill1) _els.btnSkill1.classList.remove('is-pressed');
+    if (_els.btnSkill2) _els.btnSkill2.classList.remove('is-pressed');
+  }
+
+  function resetAllCombatInputs(opts) {
+    if (_resettingUiInputs) return;
+    _resettingUiInputs = true;
+    var o = opts || {};
+    try {
+      forceClearAttackPointer({ clearCombat: true });
+      forceClearJoystickPointer();
+      forceClearSkillPointer();
+      _activePointerIds = {};
+      _mouseAimDown = false;
+      if (o.clearKeys) _keysDown = {};
+      if (!o.fromCombat && NS.engine.combat && typeof NS.engine.combat.resetAllCombatInputs === 'function') {
+        NS.engine.combat.resetAllCombatInputs({ fromUi: true, clearKeys: !!o.clearKeys });
+      }
+    } finally {
+      _resettingUiInputs = false;
+    }
+  }
+
+  function getInputDebugState() {
+    return {
+      atkPointerId: _atkPointerId,
+      joyPointerId: _joyPointerId,
+      skillPointerId: _skillPointerId,
+      atkMode: _atkMode,
+      activePointerCount: Object.keys(_activePointerIds).length
+    };
+  }
 
   function resolveStableReleaseAim(history, releaseTsMs) {
     if (!Array.isArray(history) || history.length === 0) return null;
@@ -669,6 +788,7 @@
   }
 
   function closeDifficultySelectModal() {
+    resetAllCombatInputs();
     _diffSelectOpen = false;
     hideRunModal();
   }
@@ -731,6 +851,7 @@
   }
 
   function hideRunModal() {
+    resetAllCombatInputs();
     if (_draftLockTimerId) { clearTimeout(_draftLockTimerId); _draftLockTimerId = 0; }
     _draftLockRemainMs = 0;
     _diffSelectOpen = false;
@@ -742,6 +863,7 @@
   }
 
   function openRunModal(titleText) {
+    resetAllCombatInputs();
     if (!_els.runModal || !_els.modalTitle || !_els.modalBody || !_els.modalFooter) return false;
     if (_draftLockTimerId) { clearTimeout(_draftLockTimerId); _draftLockTimerId = 0; }
     _draftLockRemainMs = 0;
@@ -1024,6 +1146,7 @@
   }
 
   function hideRouteMapModal() {
+    resetAllCombatInputs();
     if (_els.routeMapModal) _els.routeMapModal.classList.remove('is-visible');
     if (_els.wavePill) _els.wavePill.classList.remove('is-open');
     _routeLastRenderedKey = '';
@@ -1186,6 +1309,7 @@
       return;
     }
     var o = opts || {};
+    resetAllCombatInputs();
     hideRunModal();
     _els.routeMapModal.classList.add('is-visible');
     if (_els.wavePill) _els.wavePill.classList.add('is-open');
@@ -1563,9 +1687,69 @@
     _els.modalFooter.appendChild(closeCampBtn);
   }
 
+  var _altarChoiceNodes = [];
+  var _altarStatusEl = null;
+
+  function updateAltarVoteUI() {
+    var run = NS.state && NS.state.run;
+    if (!run || NS.state.mode !== 'event') return;
+    var combat = NS.engine.combat;
+    var isCoop = !!(combat && combat.isCoopAltarConsensusActive && combat.isCoopAltarConsensusActive());
+    var votes = run.altarVotes || { P1: null, P2: null };
+    var agreedIdx = run.altarConsensusChoice;
+    for (var i = 0; i < _altarChoiceNodes.length; i++) {
+      var item = _altarChoiceNodes[i];
+      if (!item || !item.btn || !item.badges) continue;
+      item.badges.textContent = '';
+      var hasP1 = isCoop && votes.P1 === i;
+      var hasP2 = isCoop && votes.P2 === i;
+      if (hasP1) {
+        var b1 = document.createElement('span');
+        b1.className = 'dc-altar-badge is-p1';
+        b1.textContent = '1P';
+        item.badges.appendChild(b1);
+      }
+      if (hasP2) {
+        var b2 = document.createElement('span');
+        b2.className = 'dc-altar-badge is-p2';
+        b2.textContent = '2P';
+        item.badges.appendChild(b2);
+      }
+      item.btn.classList.toggle('is-altar-voted', hasP1 || hasP2);
+      item.btn.classList.toggle('is-altar-agreed', isCoop && agreedIdx === i && hasP1 && hasP2);
+    }
+    if (_altarStatusEl) {
+      _altarStatusEl.classList.remove('is-disagree', 'is-agreed');
+      if (!isCoop) {
+        _altarStatusEl.classList.add('dc-hidden');
+      } else {
+        _altarStatusEl.classList.remove('dc-hidden');
+        if (agreedIdx !== null && agreedIdx >= 0 && run.altarConsensusTimer > 0) {
+          _altarStatusEl.textContent = '共識達成 · ' + Math.max(0.1, run.altarConsensusTimer).toFixed(1) + 's';
+          _altarStatusEl.classList.add('is-agreed');
+        } else if (votes.P1 !== null && votes.P1 >= 0 && votes.P2 !== null && votes.P2 >= 0 && votes.P1 !== votes.P2) {
+          _altarStatusEl.textContent = '意見分歧 · 請選同一項';
+          _altarStatusEl.classList.add('is-disagree');
+        } else {
+          _altarStatusEl.textContent = '等待雙人選擇同一選項';
+        }
+      }
+    }
+  }
+
+  function onAltarVoteStateChanged() {
+    if (NS.state.mode !== 'event') return;
+    if (_els.runModal && _els.runModal.classList.contains('is-visible')) {
+      updateAltarVoteUI();
+    }
+  }
+
   function renderEventModal(run) {
     var ev = run.activeEvent;
-    if (!ev || !openRunModal('隨機事件：' + ev.title)) return;
+    if (!ev || run.eventResolved || !openRunModal('隨機事件：' + ev.title)) return;
+    _altarChoiceNodes = [];
+    _altarStatusEl = null;
+
     var pDesc = document.createElement('div');
     pDesc.className = 'dc-currency-banner';
     pDesc.textContent = ev.desc;
@@ -1577,22 +1761,35 @@
       (function (idx, ch) {
         var btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'dc-choice-card';
+        btn.className = 'dc-choice-card is-altar-choice';
+        var head = document.createElement('div');
+        head.className = 'dc-altar-card-head';
         var t = document.createElement('div');
         t.className = 'dc-choice-title';
         t.textContent = ch.label;
+        var badges = document.createElement('div');
+        badges.className = 'dc-altar-vote-badges';
+        head.appendChild(t);
+        head.appendChild(badges);
         var d = document.createElement('div');
         d.className = 'dc-choice-desc';
         d.textContent = ch.hint;
-        btn.appendChild(t);
+        btn.appendChild(head);
         btn.appendChild(d);
         btn.addEventListener('click', function () {
           NS.engine.combat.chooseEventOption(idx);
         });
         grid.appendChild(btn);
+        _altarChoiceNodes.push({ btn: btn, badges: badges });
       })(i, ev.choices[i]);
     }
     _els.modalBody.appendChild(grid);
+
+    var statusBar = document.createElement('div');
+    statusBar.id = 'altar-consensus-status';
+    statusBar.className = 'dc-altar-status-bar';
+    _els.modalFooter.appendChild(statusBar);
+    _altarStatusEl = statusBar;
 
     var closeEvBtn = document.createElement('button');
     closeEvBtn.type = 'button';
@@ -1600,14 +1797,18 @@
     closeEvBtn.textContent = '暫時退開';
     closeEvBtn.addEventListener('click', function () { NS.engine.combat.closeRoomInteractModal(); });
     _els.modalFooter.appendChild(closeEvBtn);
+
+    updateAltarVoteUI();
   }
 
   function hideSummaryModal() {
+    resetAllCombatInputs();
     if (_els.summaryModal) _els.summaryModal.classList.remove('is-visible');
     if (_els.summaryModalCard) _els.summaryModalCard.classList.remove('is-glory-clear');
   }
 
   function openSummaryModal(titleText) {
+    resetAllCombatInputs();
     if (!_els.summaryModal || !_els.summaryModalTitle || !_els.summaryModalBody || !_els.summaryModalFooter) return false;
     hideRunModal();
     hideChapterSummaryModal();
@@ -1622,6 +1823,7 @@
   }
 
   function hideChapterSummaryModal() {
+    resetAllCombatInputs();
     if (_els.chapterSummaryModal) _els.chapterSummaryModal.classList.remove('is-visible');
   }
 
@@ -1662,6 +1864,7 @@
 
   function renderChapterSummaryModal(cs) {
     if (!cs || !_els.chapterSummaryModal) return;
+    resetAllCombatInputs();
     hideRunModal();
     hideSummaryModal();
     hideRouteMapModal();
@@ -1904,12 +2107,14 @@
   // ==================== PHASE 3A LOBBY META MODALS (TALENT, ACHIEVEMENT/SKIN, CLOUD SAVE) ====================
 
   function closeMetaModal() {
+    resetAllCombatInputs();
     _metaModalKind = null;
     if (_els.metaModal) _els.metaModal.classList.remove('is-visible');
     NS.state.uiPaused = false;
   }
 
   function openMetaModal(kind, subTab, extraTab) {
+    resetAllCombatInputs();
     if (NS.state.run && NS.state.run.active) return false;
     if (!_els.metaModal) return false;
     setCustomizeOpen(false);
@@ -3590,14 +3795,31 @@
     var joyArc = _els.joyDirArc;
     var leashDist = _joyMaxRadius * _joyLeashMult; // 1.18x radius tight leash prevents overshoot!
 
+    // Phase 6.1 Safeguard 1 & 2: Global active pointer tracking + window-level pointer/touch zero-finger safety nets!
+    on(window, 'pointerdown', function (e) {
+      if (e && e.pointerId !== undefined) _activePointerIds[e.pointerId] = nowInputMs();
+    }, true);
+    on(window, 'pointerup', function (e) {
+      if (e && e.pointerId !== undefined) delete _activePointerIds[e.pointerId];
+    }, true);
+    on(window, 'pointercancel', function (e) {
+      if (e && e.pointerId !== undefined) delete _activePointerIds[e.pointerId];
+    }, true);
+
     on(joyZone, 'pointerdown', function (e) {
       unlockAudioOnGesture();
-      if (_joyPointerId !== null) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (_joyPointerId !== null && _joyPointerId !== e.pointerId) {
+        var joyStale = (!_activePointerIds[_joyPointerId]) || ((nowInputMs() - _joyLastUpdateMs) > 1000) || (e.pointerId !== _atkPointerId);
+        if (!joyStale) return;
+        forceClearJoystickPointer();
+      }
       e.preventDefault();
       _joyPointerId = e.pointerId;
+      _joyLastUpdateMs = nowInputMs();
+      _activePointerIds[e.pointerId] = _joyLastUpdateMs;
       NS.state.input.activeDevice = e.pointerType === 'touch' ? 'touch' : 'mouse';
-      try { joyZone.setPointerCapture(e.pointerId); } catch (_err) {}
+      safeSetCapture(joyZone, e.pointerId);
 
       var rect = joyZone.getBoundingClientRect();
       _joyBaseX = NS.utils.clamp(e.clientX - rect.left, 56, Math.max(56, rect.width - 56));
@@ -3610,8 +3832,9 @@
       if (joyArc) joyArc.classList.remove('is-aiming');
     });
 
-    on(joyZone, 'pointermove', function (e) {
+    function moveJoystick(e) {
       if (e.pointerId !== _joyPointerId) return;
+      _joyLastUpdateMs = nowInputMs();
       e.preventDefault();
       var rect = joyZone.getBoundingClientRect();
       var px = e.clientX - rect.left;
@@ -3654,32 +3877,38 @@
       }
       NS.state.input.moveX = effMag > 0 ? ux * effMag : 0;
       NS.state.input.moveZ = effMag > 0 ? uz * effMag : 0;
-    });
+    }
 
     function endJoystick(e) {
       if (e.pointerId !== _joyPointerId) return;
-      _joyPointerId = null;
-      joyBase.classList.remove('is-active');
-      joyBase.style.left = '';
-      joyBase.style.top = '';
-      joyKnob.style.transform = 'translate(-50%, -50%)';
-      if (joyArc) joyArc.classList.remove('is-aiming');
+      forceClearJoystickPointer();
       NS.state.input.moveX = 0;
       NS.state.input.moveZ = 0;
       updateKeyboardMoveVector();
     }
-    on(joyZone, 'pointerup', endJoystick);
-    on(joyZone, 'pointercancel', endJoystick);
+    on(window, 'pointermove', moveJoystick);
+    on(window, 'pointerup', endJoystick);
+    on(window, 'pointercancel', endJoystick);
+    on(joyZone, 'lostpointercapture', endJoystick);
 
-    // Attack / Hold-Drag Charge button (Phase 5.1: strict independent pointerId + 18px AUTO/MANUAL deadzone + 60ms release snapback guard)
+    // Attack / Hold-Drag Charge button (Phase 5.1 + Phase 6.1 iOS Safari 4-Layer Anti-Lock!)
     var atkBtn = _els.btnAttack;
     on(atkBtn, 'pointerdown', function (e) {
       unlockAudioOnGesture();
-      if (_atkPointerId !== null) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      // Safeguard 1: NEVER drop tap due to stale _atkPointerId! Auto-takeover whenever old pointer is gone, idle >1.0s, or new finger != joystick!
+      if (_atkPointerId !== null) {
+        var atkNow = nowInputMs();
+        var atkStale = (!_activePointerIds[_atkPointerId]) || ((atkNow - _atkLastUpdateMs) > 1000) || (e.pointerId !== _joyPointerId);
+        if (!atkStale) return;
+        forceClearAttackPointer({ clearCombat: true });
+      }
       e.preventDefault();
       e.stopPropagation();
       _atkPointerId = e.pointerId;
-      try { atkBtn.setPointerCapture(e.pointerId); } catch (_err) {}
+      _atkLastUpdateMs = nowInputMs();
+      _activePointerIds[e.pointerId] = _atkLastUpdateMs;
+      safeSetCapture(atkBtn, e.pointerId);
       var rect = atkBtn.getBoundingClientRect();
       _atkOriginX = (typeof e.clientX === 'number' && e.clientX !== 0) ? e.clientX : (rect.left + rect.width * 0.5);
       _atkOriginY = (typeof e.clientY === 'number' && e.clientY !== 0) ? e.clientY : (rect.top + rect.height * 0.5);
@@ -3695,8 +3924,9 @@
       NS.engine.combat.onAttackDown();
     });
 
-    on(atkBtn, 'pointermove', function (e) {
+    function moveAttackBtn(e) {
       if (e.pointerId !== _atkPointerId) return;
+      _atkLastUpdateMs = nowInputMs();
       e.preventDefault();
       if (NS.state.input.aimCancelByDodge) return;
       var deadzonePx = (NS.config && NS.config.AIM_MANUAL_DEADZONE_PX) || 18;
@@ -3716,7 +3946,7 @@
           ? NS.engine.camera.screenDragToGroundDir(dx, dy)
           : (d > 0.01 ? { x: dx / d, z: dy / d } : null);
         if (projDir) {
-          var tsMs = (typeof e.timeStamp === 'number' && e.timeStamp > 0) ? e.timeStamp : ((window.performance && performance.now) ? performance.now() : Date.now());
+          var tsMs = (typeof e.timeStamp === 'number' && e.timeStamp > 0) ? e.timeStamp : nowInputMs();
           _atkDragAim.x = projDir.x;
           _atkDragAim.z = projDir.z;
           _atkDragAim.active = true;
@@ -3733,43 +3963,49 @@
           NS.state.input.aimDist = NS.utils.lerp(NS.config.MAGICBOW_MIN_DIST || 2.5, NS.config.MAGICBOW_MAX_DIST || 10.5, tDist);
         }
       }
-    });
+    }
 
     function endAttackBtn(e) {
       if (e.pointerId !== _atkPointerId) return;
-      e.preventDefault();
-      _atkPointerId = null;
-      atkBtn.classList.remove('is-pressed');
-      if (e.type === 'pointercancel' || NS.state.input.aimCancelByDodge) {
-        _atkMode = 'AUTO';
-        _atkHistory = [];
-        _atkDragAim.active = false;
+      if (e.cancelable) e.preventDefault();
+      var prevMode = _atkMode;
+      var prevHist = _atkHistory.slice();
+      var prevDragActive = _atkDragAim.active;
+      var prevDragX = _atkDragAim.x;
+      var prevDragZ = _atkDragAim.z;
+      forceClearAttackPointer({ clearCombat: false });
+      if (e.type === 'pointercancel' || e.type === 'lostpointercapture' || NS.state.input.aimCancelByDodge) {
         NS.engine.combat.onAttackRelease(null);
         return;
       }
       var dir = null;
-      if (_atkMode === 'MANUAL' && _atkDragAim.active) {
-        var relTs = (typeof e.timeStamp === 'number' && e.timeStamp > 0) ? e.timeStamp : ((window.performance && performance.now) ? performance.now() : Date.now());
-        var stable = resolveStableReleaseAim(_atkHistory, relTs);
-        dir = stable ? { x: stable.x, z: stable.z, manual: true } : { x: _atkDragAim.x, z: _atkDragAim.z, manual: true };
+      if (prevMode === 'MANUAL' && prevDragActive) {
+        var relTs = (typeof e.timeStamp === 'number' && e.timeStamp > 0) ? e.timeStamp : nowInputMs();
+        var stable = resolveStableReleaseAim(prevHist, relTs);
+        dir = stable ? { x: stable.x, z: stable.z, manual: true } : { x: prevDragX, z: prevDragZ, manual: true };
       }
-      _atkMode = 'AUTO';
-      _atkHistory = [];
-      _atkDragAim.active = false;
       NS.engine.combat.onAttackRelease(dir);
     }
-    on(atkBtn, 'pointerup', endAttackBtn);
-    on(atkBtn, 'pointercancel', endAttackBtn);
+    on(window, 'pointermove', moveAttackBtn);
+    on(window, 'pointerup', endAttackBtn);
+    on(window, 'pointercancel', endAttackBtn);
+    on(atkBtn, 'lostpointercapture', endAttackBtn);
 
     function bindSkillButton(btn, slot) {
       on(btn, 'pointerdown', function (e) {
         unlockAudioOnGesture();
-        if (_skillPointerId !== null) return;
+        if (_skillPointerId !== null) {
+          var skStale = (!_activePointerIds[_skillPointerId]) || ((nowInputMs() - _skillLastUpdateMs) > 1000) || (e.pointerId !== _joyPointerId && e.pointerId !== _atkPointerId);
+          if (!skStale) return;
+          forceClearSkillPointer();
+        }
         e.preventDefault();
         e.stopPropagation();
         _skillPointerId = e.pointerId;
         _skillSlotActive = slot;
-        try { btn.setPointerCapture(e.pointerId); } catch (_err) {}
+        _skillLastUpdateMs = nowInputMs();
+        _activePointerIds[e.pointerId] = _skillLastUpdateMs;
+        safeSetCapture(btn, e.pointerId);
         var rect = btn.getBoundingClientRect();
         _skillOriginX = rect.left + rect.width * 0.5;
         _skillOriginY = rect.top + rect.height * 0.5;
@@ -3781,8 +4017,9 @@
         btn.classList.add('is-pressed');
       });
 
-      on(btn, 'pointermove', function (e) {
+      function moveSkill(e) {
         if (e.pointerId !== _skillPointerId || _skillSlotActive !== slot) return;
+        _skillLastUpdateMs = nowInputMs();
         e.preventDefault();
         var dx = e.clientX - _skillOriginX;
         var dy = e.clientY - _skillOriginY;
@@ -3801,28 +4038,47 @@
             tDist
           );
         }
-      });
+      }
 
       function endSkill(e) {
         if (e.pointerId !== _skillPointerId || _skillSlotActive !== slot) return;
-        e.preventDefault();
-        _skillPointerId = null;
-        _skillSlotActive = 0;
-        btn.classList.remove('is-pressed');
+        if (e.cancelable) e.preventDefault();
         var dir = _skillDragAim.active
           ? { x: _skillDragAim.x, z: _skillDragAim.z, dragged: true, dist: NS.state.input.skillAimDist }
           : null;
-        _skillDragAim.active = false;
+        forceClearSkillPointer();
         NS.state.input.skillAimActive = false;
         NS.state.input.skillAimSlot = 0;
         NS.state.input.skillAimDragged = false;
-        NS.engine.combat.onSkill(slot, dir);
+        if (e.type !== 'pointercancel' && e.type !== 'lostpointercapture') {
+          NS.engine.combat.onSkill(slot, dir);
+        }
       }
-      on(btn, 'pointerup', endSkill);
-      on(btn, 'pointercancel', endSkill);
+      on(window, 'pointermove', moveSkill);
+      on(window, 'pointerup', endSkill);
+      on(window, 'pointercancel', endSkill);
+      on(btn, 'lostpointercapture', endSkill);
     }
     bindSkillButton(_els.btnSkill1, 1);
     bindSkillButton(_els.btnSkill2, 2);
+
+    // Phase 6.1 Safeguard 2: Passive window touchend / touchcancel zero-finger hard reset!
+    function onWindowZeroTouch(e) {
+      var remainingTouches = (e && e.touches) ? e.touches.length : 0;
+      if (e && e.type !== 'touchcancel' && remainingTouches > 0) return;
+      var hasStuckInput = (
+        _atkPointerId !== null ||
+        _joyPointerId !== null ||
+        _skillPointerId !== null ||
+        (NS.state.input && NS.state.input.attackHeld) ||
+        (NS.state.player && NS.state.player.actionState === 'CHARGE')
+      );
+      if (hasStuckInput) {
+        resetAllCombatInputs({ reason: (e && e.type) || 'touchend' });
+      }
+    }
+    on(window, 'touchend', onWindowZeroTouch, { passive: true });
+    on(window, 'touchcancel', onWindowZeroTouch, { passive: true });
 
     on(_els.btnDodge, 'pointerdown', function (e) {
       unlockAudioOnGesture();
@@ -4174,12 +4430,11 @@
     });
 
     on(window, 'blur', function () {
-      _keysDown = {};
-      _mouseAimDown = false;
-      NS.state.input.moveX = 0;
-      NS.state.input.moveZ = 0;
-      NS.state.input.attackHeld = false;
-      NS.state.input.attackHoldSec = 0;
+      resetAllCombatInputs({ clearKeys: true, reason: 'blur' });
+    });
+
+    on(document, 'visibilitychange', function () {
+      resetAllCombatInputs({ clearKeys: true, reason: 'visibilitychange' });
     });
   }
 
@@ -4247,6 +4502,9 @@
     }
     if (state.run && state.run.active && state.run.routeMapOpen) {
       updateRouteMapFooterLive(state.run);
+    }
+    if (state.run && state.run.active && state.mode === 'event' && state.run.altarConsensusTimer > 0) {
+      updateAltarVoteUI();
     }
 
     // Phase 3B.1 Anti-Misclick 0.8s Lock Countdown & Proximity Room Interaction CTA
@@ -4815,7 +5073,7 @@
   function showSmokeTestReport(report) {
     if (!_els.smokeOverlay || !_els.smokeBody) return;
     _els.smokeOverlay.classList.add('is-visible');
-    _els.smokeStatus.textContent = report.passed ? 'PHASE 6 SMOKE TEST PASSED' : 'PHASE 6 SMOKE TEST FAILED';
+    _els.smokeStatus.textContent = report.passed ? 'PHASE 6.1 SMOKE TEST PASSED' : 'PHASE 6.1 SMOKE TEST FAILED';
     _els.smokeStatus.className = 'dc-smoke-badge ' + (report.passed ? 'is-pass' : 'is-fail');
 
     var wa = report.weaponWorldAlign || {};
@@ -4851,6 +5109,7 @@
     var p53 = report.phase53Check || {};
     var p54 = report.phase54Check || {};
     var p6 = report.phase6Check || {};
+    var p61 = report.phase61Check || {};
     var cr = report.crossRoomMemDelta || { geometries: 0, textures: 0 };
     var cr2 = (p4a && p4a.cross8RoomsCh2) || { geometries: 0, textures: 0 };
     var cr3 = (p4b && p4b.cross8RoomsCh3) || { geometries: 0, textures: 0 };
@@ -5064,6 +5323,12 @@
         ', lpf=' + (p6.softenLowpassOk ? 'OK' : 'FAIL') +
         ', switch=' + (p6.trackSwitchOk ? 'OK' : 'FAIL') +
         ', dual=' + (p6.dualSlidersMigOk ? 'OK' : 'FAIL') + ')',
+      'Phase 6.1 NetAltar: ' + (p61.passed ? 'PASS' : 'FAIL') +
+        ' (noRub=' + (p61.noRubberbandOk ? 'OK' : 'FAIL') +
+        ', ghost0=' + (p61.noGhostMeshOk ? 'OK [mesh=0]' : 'FAIL') +
+        ', ramRate=' + (p61.mobileRamRateGraceOk ? ('OK [cap=' + (p61.mobileCacheCap || 0) + ',tx=' + (p61.burstSentCount || 0) + '<=15,grc=' + (p61.graceSec || 0) + 's]') : 'FAIL') +
+        ', altarIndep=' + (p61.altarLockShopCampIndepOk ? 'OK' : 'FAIL') +
+        ', iosAtk=' + (p61.iosAttackAntiLockOk ? 'OK' : 'FAIL') + ')',
       'Additive & Curve : ' + (report.additiveAndScalingOk ? 'PASS (Additive pool, Ch1-Ch3 continuous, Lv.5-6 XP)' : 'FAIL'),
       '10-Mob & Promo   : ' + (report.swarmSeparationOk && report.lv4PromoOrderOk ? 'PASS' : 'FAIL'),
       'Boss & Summary   : ' + (report.bossDefeated && report.summaryReturned ? ('PASS (PoiseBreaks=' + report.poiseBreaks + ')') : 'FAIL'),
@@ -5362,6 +5627,7 @@
     onChapterSummaryStateChanged: onChapterSummaryStateChanged,
     hideRouteMapModal: hideRouteMapModal,
     onRouteMapStateChanged: onRouteMapStateChanged,
+    onAltarVoteStateChanged: onAltarVoteStateChanged,
     refreshCustomizeSelection: refreshCustomizeSelection,
     refreshFpsToggleUI: refreshFpsToggleUI,
     setDisplayPopoverOpen: setDisplayPopoverOpen,
@@ -5375,6 +5641,8 @@
     showLayoutAuditReport: showLayoutAuditReport,
     showToast: showToast,
     resolveStableReleaseAim: resolveStableReleaseAim,
+    resetAllCombatInputs: resetAllCombatInputs,
+    getInputDebugState: getInputDebugState,
     registerPanelExtension: registerPanelExtension,
     dispose: dispose
   };

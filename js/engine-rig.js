@@ -13578,6 +13578,20 @@
     function setInteractRingVisible(vis) {
       if (interactRingGroup) interactRingGroup.visible = !!vis;
     }
+    var eventResolvedVisual = false;
+    function setEventResolved(resolved) {
+      eventResolvedVisual = !!resolved;
+      if (interactRingGroup && eventResolvedVisual) interactRingGroup.visible = false;
+      if (eventResolvedVisual && envGroup) {
+        envGroup.traverse(function (o) {
+          if (o && o.isMesh && o.material && o.material.emissiveIntensity !== undefined && o.material.emissiveIntensity > 0.35) {
+            if (o.name && (o.name.indexOf('monolith') !== -1 || o.name.indexOf('altar') !== -1 || o.name.indexOf('mirror') !== -1 || o.name.indexOf('rune') !== -1 || o.name.indexOf('crystal') !== -1)) {
+              o.material.emissiveIntensity = 0.12;
+            }
+          }
+        });
+      }
+    }
     function setProximityActive(active) {
       proximityTarget = active ? 1 : 0;
     }
@@ -13706,6 +13720,7 @@
       getPortalState: getPortalState,
       setAmbushState: setAmbushState,
       setInteractRingVisible: setInteractRingVisible,
+      setEventResolved: setEventResolved,
       setProximityActive: setProximityActive,
       getProximityResponse: getProximityResponse,
       getInteractRingMeta: getInteractRingMeta,

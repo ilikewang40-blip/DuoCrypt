@@ -40,6 +40,10 @@
   var _syncAccum = 0;
   var _moveSendAccum = 0;
   var _heartbeatAccum = 0;
+  var _hitBatchAccum = 0;
+  var _hitBatchQueue = [];
+  var _lastStateSyncSentSec = -999;
+  var _txRateWindowTs = [];
   var _peerLastSeenSec = 0;
   var _clockSec = 0;
   var _remoteMoveTarget = null;
@@ -48,7 +52,7 @@
   var _onUiUpdateCb = null;
   var _reconnectRetryTimerSec = 0;
   var _reconnectInFlight = false;
-  var _reconnectBackoffSec = [0.5, 1.0, 2.0, 4.0];
+  var _reconnectBackoffSec = [0.8, 1.6, 3.2];
 
   var _rateWindowSec = 0;
   var _txWindowCount = 0;
@@ -66,6 +70,10 @@
     staleMoveDropped: 0,
     staleStateDropped: 0,
     staleActionDropped: 0,
+    rateThrottled: 0,
+    hitBatchesSent: 0,
+    pingsSent: 0,
+    pongsReceived: 0,
     reconnectCount: 0,
     reclaimCount: 0,
     hitRttSamples: [],
@@ -636,11 +644,50 @@
 
   // ==================== 2. RELIABLE LAYER-3 QUEUE & PACKET DISPATCH ====================
 
-  function sendRaw(msg) {
+  function pruneOutboundRateWindow() {
+    var cutoff = _clockSec - 1.005;
+    while (_txRateWindowTs.length > 0 && _txRateWindowTs[0] < cutoff) {
+      _txRateWindowTs.shift();
+    }
+  }
+
+  function getOutboundRateCap() {
+    return (NS.config && NS.config.COOP_MAX_OUTBOUND_HZ) || 15;
+  }
+
+  function sendRaw(msg, opts) {
     if (!_transport || !NS.state.coop.connected) return false;
+    pruneOutboundRateWindow();
+    if (opts && opts.throttled) {
+      var cap = (opts.maxBudget !== undefined) ? opts.maxBudget : getOutboundRateCap();
+      if (_txRateWindowTs.length >= cap) {
+        _telemetry.rateThrottled += 1;
+        return false;
+      }
+    }
+    _txRateWindowTs.push(_clockSec);
     _telemetry.sentPackets += 1;
     _txWindowCount += 1;
     return _transport.send(msg);
+  }
+
+  function getOutboundRateMetrics() {
+    pruneOutboundRateWindow();
+    return {
+      currentWindowCount: _txRateWindowTs.length,
+      capHz: getOutboundRateCap(),
+      measuredTxHz: _measuredTxHz,
+      rateThrottled: _telemetry.rateThrottled || 0,
+      hitBatchesSent: _telemetry.hitBatchesSent || 0
+    };
+  }
+
+  function resetOutboundRateForTest() {
+    _txRateWindowTs = [];
+    _hitBatchQueue = [];
+    _hitBatchAccum = 0;
+    _telemetry.rateThrottled = 0;
+    _telemetry.hitBatchesSent = 0;
   }
 
   function sendReliable(type, payload) {
@@ -823,8 +870,8 @@
         }
       } else {
         coop.peerDisconnectedSec = Math.max(0.01, coop.peerDisconnectedSec);
-        // Phase 5 / 5.4: If peer leaves while Route Map voting or Chapter Summary is open, immediately degrade to Solo (zero soft-lock!)
-        if ((NS.state.run.routeMapOpen && NS.state.run.routeMapMode === 'select') || NS.state.mode === 'chapter_summary') {
+        // Phase 5 / 5.4 / 6.1: If peer leaves while Route Map voting, Chapter Summary, or Event Altar voting is open, immediately degrade to Solo (zero soft-lock!)
+        if ((NS.state.run.routeMapOpen && NS.state.run.routeMapMode === 'select') || NS.state.mode === 'chapter_summary' || NS.state.mode === 'event') {
           coop.peerPresent = false;
           coop.peerAiTakeover = true;
           ensureActorSlotsAndModes();
@@ -833,6 +880,9 @@
           }
           if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInChapterSummary) {
             NS.engine.combat.onCoopPeerDisconnectedInChapterSummary();
+          }
+          if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInAltar) {
+            NS.engine.combat.onCoopPeerDisconnectedInAltar();
           }
           notifyUiChanged();
         }
@@ -907,6 +957,20 @@
 
     if (msg.type === 'HEARTBEAT') {
       if (msg.profile) applyPeerProfileToPartner(msg.profile);
+      return;
+    }
+
+    if (msg.type === 'PING') {
+      if (msg.profile) applyPeerProfileToPartner(msg.profile);
+      sendRaw({ type: 'PONG', echoAt: msg.sentAt || 0, from: _selfClientId });
+      return;
+    }
+
+    if (msg.type === 'PONG') {
+      _telemetry.pongsReceived += 1;
+      if (msg.echoAt && typeof window !== 'undefined' && window.performance) {
+        coop.lastRttMs = Math.max(0, Math.min(2000, window.performance.now() - msg.echoAt));
+      }
       return;
     }
 
@@ -1010,7 +1074,25 @@
       return;
     }
 
-    if (msg.type === 'KILL_EVENT' && isGuest()) {
+    if (msg.type === 'HIT_BATCH' && isGuest() && Array.isArray(msg.hits)) {
+      var nowPerfHit = (typeof window !== 'undefined' && window.performance) ? window.performance.now() : 0;
+      for (var hbIdx = 0; hbIdx < msg.hits.length; hbIdx++) {
+        var hItem = msg.hits[hbIdx];
+        if (!hItem) continue;
+        if (hItem.clientSentAt && nowPerfHit > 0) {
+          var hbRtt = Math.max(0, nowPerfHit - hItem.clientSentAt);
+          coop.lastRttMs = hbRtt;
+          _telemetry.hitRttSamples.push(hbRtt);
+          if (_telemetry.hitRttSamples.length > 64) _telemetry.hitRttSamples.shift();
+        }
+        if (combat && combat.applyAuthoritativeHitResult) {
+          combat.applyAuthoritativeHitResult(hItem);
+        }
+      }
+      return;
+    }
+
+    if ((msg.type === 'KILL_EVENT' || msg.type === 'ENEMY_DEATH') && isGuest()) {
       if (combat && combat.applyAuthoritativeKillEvent) {
         combat.applyAuthoritativeKillEvent(msg);
       }
@@ -1131,6 +1213,48 @@
           nextChapterId: msg.nextChapterId || NS.state.run.pendingChapterAdvance.nextChapterId,
           fromNetwork: true
         });
+      }
+      return;
+    }
+
+    // Phase 6.1: Event Altar Strict Co-op Consensus (Layer-3 Reliable Open / Vote / Commit)
+    if (msg.type === 'ALTAR_OPEN') {
+      if (combat && combat.openRoomInteractModal && NS.state.run && NS.state.run.active && !NS.state.run.eventResolved) {
+        combat.openRoomInteractModal({ fromNetwork: true });
+      }
+      notifyUiChanged();
+      return;
+    }
+
+    if (msg.type === 'ALTAR_VOTE') {
+      if (combat && combat.applyAltarVote && NS.state.run && NS.state.run.active && !NS.state.run.eventResolved) {
+        var altarVoterSlot = (msg.voterSlot === 'P1' || msg.voterSlot === 'P2') ? msg.voterSlot : getRemoteSlot();
+        if (NS.state.mode !== 'event' && combat.openRoomInteractModal) {
+          combat.openRoomInteractModal({ fromNetwork: true, preserveVotes: true, silent: true });
+        }
+        combat.applyAltarVote(msg.optionIndex, { slot: altarVoterSlot, fromNetwork: true });
+      }
+      return;
+    }
+
+    if (msg.type === 'ALTAR_COMMIT') {
+      if (combat && NS.state.run && NS.state.run.active) {
+        if (combat.applyAltarCommit) {
+          combat.applyAltarCommit(msg);
+        } else if (combat.commitEventAltarChoice) {
+          combat.commitEventAltarChoice(msg.optionIndex, {
+            fromNetwork: true,
+            outcomeSeed: msg.outcomeSeed || 0
+          });
+        }
+      }
+      notifyUiChanged();
+      return;
+    }
+
+    if (msg.type === 'SELF_NONCOMBAT_SYNC') {
+      if (combat && combat.applyPeerNonCombatSync) {
+        combat.applyPeerNonCombatSync(msg);
       }
       return;
     }
@@ -1354,6 +1478,10 @@
     _lastRxStateSeq = 0;
     _lastRxActionSeq = 0;
     _lastMoveRxClockSec = -999;
+    _hitBatchQueue = [];
+    _hitBatchAccum = 0;
+    _lastStateSyncSentSec = -999;
+    _txRateWindowTs = [];
     _reconnectRetryTimerSec = 0;
     _reconnectInFlight = false;
     _transportFactory = null;
@@ -1530,11 +1658,24 @@
     }).then(function (res) {
       _reconnectInFlight = false;
       if (!res || !res.ok) {
-        // Schedule exponential backoff retry (0.5s -> 1s -> 2s -> 4s)
+        var maxAttempts = (NS.config && NS.config.COOP_RECONNECT_MAX_ATTEMPTS) || 3;
+        if (coop.reconnectAttempt >= maxAttempts) {
+          coop.reconnecting = false;
+          _reconnectRetryTimerSec = 0;
+          coop.channelStatus = 'CLOSED';
+          coop.statusBanner = '自動重連已達上限，轉由本機續戰';
+          coop.statusTone = 'is-warn';
+          if (NS.state.run.active && !coop.peerAiTakeover) {
+            triggerAiTakeover();
+          }
+          notifyUiChanged();
+          return { ok: false, error: '重連次數已達上限' };
+        }
+        // Schedule exponential backoff retry (0.8s -> 1.6s -> 3.2s)
         var idx = Math.min(Math.max(0, coop.reconnectAttempt - 1), _reconnectBackoffSec.length - 1);
         _reconnectRetryTimerSec = _reconnectBackoffSec[idx];
         coop.channelStatus = 'CLOSED';
-        coop.statusBanner = '正在重新連線通道…（第 ' + coop.reconnectAttempt + ' 次重試）';
+        coop.statusBanner = '正在重新連線通道…（第 ' + coop.reconnectAttempt + '/' + maxAttempts + ' 次）';
         coop.statusTone = 'is-warn';
         notifyUiChanged();
         return { ok: false, error: (res && res.error) || '重連失敗，等待下次退避重試' };
@@ -1590,6 +1731,9 @@
     if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInChapterSummary) {
       NS.engine.combat.onCoopPeerDisconnectedInChapterSummary();
     }
+    if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInAltar) {
+      NS.engine.combat.onCoopPeerDisconnectedInAltar();
+    }
     notifyUiChanged();
   }
 
@@ -1630,7 +1774,10 @@
       sentAt: (typeof window !== 'undefined' && window.performance) ? window.performance.now() : Date.now(),
       from: _selfClientId
     };
-    sendRaw(msg);
+    // Merge current coordinates into action packet and reset MOVE_TICK timer to stay within outbound rate budget
+    _moveSendAccum = 0;
+    _lastSentMoveSnap = { x: p.x, z: p.z, yaw: p.facing };
+    sendRaw(msg, { throttled: true });
   }
 
   function sendReadyState(isReady) {
@@ -1766,19 +1913,87 @@
     });
   }
 
+  function sendAltarOpen(roomNodeId) {
+    if (!NS.state.coop || !NS.state.coop.connected) return;
+    sendReliable('ALTAR_OPEN', {
+      nodeId: roomNodeId || (NS.state.run && NS.state.run.currentNodeId) || '',
+      voterSlot: getLocalSlot()
+    });
+  }
+
+  function sendAltarVote(optionIndex, voterSlot) {
+    if (!NS.state.coop || !NS.state.coop.connected) return;
+    sendReliable('ALTAR_VOTE', {
+      optionIndex: optionIndex | 0,
+      voterSlot: voterSlot || getLocalSlot()
+    });
+  }
+
+  function broadcastAltarCommit(optionIndex, outcomeSeed) {
+    if (!NS.state.coop || !NS.state.coop.connected || !isHost()) return;
+    sendReliable('ALTAR_COMMIT', {
+      optionIndex: optionIndex | 0,
+      outcomeSeed: (outcomeSeed | 0) || 1
+    });
+  }
+
+  function sendSelfNonCombatSync(payloadOrHp, maxHpOpt, potionChargesOpt) {
+    if (!NS.state.coop || !NS.state.coop.connected) return;
+    var pl = (payloadOrHp && typeof payloadOrHp === 'object')
+      ? payloadOrHp
+      : { hp: payloadOrHp, maxHp: maxHpOpt, potionCharges: potionChargesOpt, reason: 'noncombat' };
+    sendReliable('SELF_NONCOMBAT_SYNC', {
+      slot: getLocalSlot(),
+      hp: Math.round(pl.hp || 0),
+      maxHp: Math.round(pl.maxHp || 0),
+      potionCharges: pl.potionCharges !== undefined ? (pl.potionCharges | 0) : undefined,
+      reason: pl.reason || 'noncombat'
+    });
+  }
+
+  function flushHitBatchNow(force) {
+    if (_hitBatchQueue.length === 0) return false;
+    if (!NS.state.coop || !NS.state.coop.connected || !isHost()) {
+      _hitBatchQueue = [];
+      return false;
+    }
+    if (!force) {
+      pruneOutboundRateWindow();
+      if (_txRateWindowTs.length >= getOutboundRateCap()) {
+        _telemetry.rateThrottled += 1;
+        return false;
+      }
+    }
+    var batch = _hitBatchQueue;
+    _hitBatchQueue = [];
+    _hitBatchAccum = 0;
+    if (batch.length === 1) {
+      return sendRaw(Object.assign({ type: 'HIT_RESULT', from: _selfClientId }, batch[0]));
+    }
+    _telemetry.hitBatchesSent += 1;
+    return sendRaw({ type: 'HIT_BATCH', hits: batch, from: _selfClientId });
+  }
+
   function broadcastHitResult(payload) {
     if (!NS.state.coop || !NS.state.coop.connected || !isHost()) return;
-    sendRaw(Object.assign({ type: 'HIT_RESULT', from: _selfClientId }, payload));
+    _hitBatchQueue.push(payload);
+    if (_hitBatchQueue.length >= 10) {
+      flushHitBatchNow(false);
+    }
   }
 
   function broadcastKillEvent(payload) {
     if (!NS.state.coop || !NS.state.coop.connected || !isHost()) return;
-    sendRaw(Object.assign({ type: 'KILL_EVENT', from: _selfClientId }, payload));
+    if (_hitBatchQueue.length > 0) flushHitBatchNow(true);
+    sendReliable('KILL_EVENT', payload || {});
   }
 
   function broadcastEnemyTelegraph(payload) {
     if (!NS.state.coop || !NS.state.coop.connected || !isHost()) return;
-    sendRaw(Object.assign({ type: 'ENEMY_TELEGRAPH', from: _selfClientId }, payload));
+    sendRaw(Object.assign({ type: 'ENEMY_TELEGRAPH', from: _selfClientId }, payload), {
+      throttled: true,
+      maxBudget: Math.max(6, getOutboundRateCap() - 5)
+    });
   }
 
   function broadcastReviveComplete(targetIsHost, targetSlot) {
@@ -1992,6 +2207,8 @@
     snap.difficulty = NS.state.run.difficulty || 1;
     snap.clearedNodeIds = (NS.state.run.clearedNodeIds || []).slice();
     snap.visitedNodeIds = (NS.state.run.visitedNodeIds || []).slice();
+    snap.deadEnemyIds = Object.keys((NS.state.run && NS.state.run.deadEnemyIds) || {});
+    snap.eventResolved = !!(NS.state.run && NS.state.run.eventResolved);
     snap.hostProfile = buildLocalProfile();
     sendReliable('FULL_SYNC', snap);
   }
@@ -2005,12 +2222,13 @@
     if (NS.state.run.active && NS.state.run.readyFlags) {
       NS.state.run.readyFlags.partner = true;
     }
+    var graceSecLabel = Math.round((NS.config && NS.config.COOP_DISCONNECT_GRACE_SEC) || 12);
 
     if (coop.role === 'host') {
       coop.statusBanner = '隊友逾時未歸，已由 AI 隊友無縫接管繼續戰鬥';
       coop.statusTone = 'is-ai';
       ensureActorSlotsAndModes();
-      if (NS.engine.ui) NS.engine.ui.showToast('隊友斷線逾 15 秒：已由 AI 無縫接管 P2');
+      if (NS.engine.ui) NS.engine.ui.showToast('隊友斷線逾 ' + graceSecLabel + ' 秒：已由 AI 無縫接管 P2');
     } else if (coop.role === 'guest') {
       // Bidirectional Takeover: GUEST auto-promotes to HOST while KEEPING its fixed P2 slot (no body swap!)
       coop.role = 'host';
@@ -2020,13 +2238,16 @@
       coop.statusTone = 'is-ai';
       ensureActorSlotsAndModes();
       sendReliable('HOST_MIGRATE', { newHostId: _selfClientId, hostSlot: coop.localSlot, prngStep: NS.state.prngStep || 0 });
-      if (NS.engine.ui) NS.engine.ui.showToast('房主逾 15 秒未歸：您已接管房主，P1 交由 AI');
+      if (NS.engine.ui) NS.engine.ui.showToast('房主逾 ' + graceSecLabel + ' 秒未歸：您已接管房主，P1 交由 AI');
     }
     if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInRouteMap) {
       NS.engine.combat.onCoopPeerDisconnectedInRouteMap();
     }
     if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInChapterSummary) {
       NS.engine.combat.onCoopPeerDisconnectedInChapterSummary();
+    }
+    if (NS.engine.combat && NS.engine.combat.onCoopPeerDisconnectedInAltar) {
+      NS.engine.combat.onCoopPeerDisconnectedInAltar();
     }
     notifyUiChanged();
   }
@@ -2074,14 +2295,30 @@
       }
     }
 
-    // 2. Heartbeat & local activity presence (every 2.0s)
-    _heartbeatAccum += dt;
-    if (_heartbeatAccum >= 2.0) {
-      _heartbeatAccum = 0;
-      sendRaw({ type: 'HEARTBEAT', profile: buildLocalProfile(), from: _selfClientId });
+    // 1.5 Phase 6.1 Coalesced HIT_BATCH Flush (every 70ms)
+    if (_hitBatchQueue.length > 0 && isHost()) {
+      _hitBatchAccum += dt;
+      var batchWinSec = ((NS.config && NS.config.COOP_HIT_BATCH_MS) || 70) / 1000;
+      if (_hitBatchAccum >= batchWinSec) {
+        flushHitBatchNow(false);
+      }
     }
 
-    // 3. Layer 1 Adaptive MOVE_TICK: 15Hz (66.7ms) when moving/turning/acting, 2Hz (500ms) when idle!
+    // 2. Active PING/PONG Heartbeat & local activity presence (every 2.5s)
+    var pingIntSec = (NS.config && NS.config.COOP_PING_INTERVAL_SEC) || 2.5;
+    _heartbeatAccum += dt;
+    if (_heartbeatAccum >= pingIntSec) {
+      _heartbeatAccum = 0;
+      _telemetry.pingsSent += 1;
+      sendRaw({
+        type: 'PING',
+        sentAt: (typeof window !== 'undefined' && window.performance) ? window.performance.now() : Date.now(),
+        profile: buildLocalProfile(),
+        from: _selfClientId
+      });
+    }
+
+    // 3. Layer 1 Adaptive MOVE_TICK (governed <= COOP_MAX_OUTBOUND_HZ)
     _moveSendAccum += dt;
     var lp = NS.state.player;
     if (lp) {
@@ -2094,7 +2331,8 @@
       var isMoving = movedDist > 0.015 || actSt === 'MOVE' ||
         (NS.state.input && (Math.abs(NS.state.input.moveX) > 0.05 || Math.abs(NS.state.input.moveZ) > 0.05));
       var isActive = isMoving || yawDiff > 0.02 || (actSt !== 'IDLE');
-      var activeHz = (NS.config && NS.config.COOP_MOVE_ACTIVE_HZ) || 15;
+      var activeHz = (NS.config && NS.config.COOP_MOVE_ACTIVE_HZ) || 10;
+      if (isHost() && activeHz > 8) activeHz = 8; // Host shares budget with 6Hz STATE_SYNC (<= 14Hz steady)
       var idleHz = (NS.config && NS.config.COOP_MOVE_IDLE_HZ) || 2;
       var moveInterval = isActive ? (1 / activeHz) : (1 / idleHz);
 
@@ -2104,7 +2342,7 @@
         var vx = prev ? (dxSent / elapsed) : 0;
         var vz = prev ? (dzSent / elapsed) : 0;
         _txMoveSeq += 1;
-        sendRaw({
+        var sentMv = sendRaw({
           type: 'MOVE_TICK',
           seq: _txMoveSeq,
           slot: getLocalSlot(),
@@ -2119,12 +2357,14 @@
           st: actSt,
           weaponId: lp.weaponId,
           from: _selfClientId
-        });
-        _lastSentMoveSnap = { x: lp.x, z: lp.z, yaw: lp.facing };
+        }, { throttled: true, maxBudget: Math.max(6, getOutboundRateCap() - 5) });
+        if (sentMv) {
+          _lastSentMoveSnap = { x: lp.x, z: lp.z, yaw: lp.facing };
+        }
       }
     }
 
-    // 4. Phase 3B.3 Bounded Dead-Reckoning (<= 0.055s, max 0.28m lead, obstacle-clamped) + Exponential Damping + Shortest-Angle Turn!
+    // 4. Phase 3B.3/6.1 Smooth Remote Peer Interpolation (no harsh snaps up to 4.5m, obstacle-clamped)
     var rp = NS.state.partner;
     if (isPeerHumanControlled() && rp && rp.controlMode === 'remote' && _remoteMoveTarget) {
       var leadSec = _remoteMoveTarget.moving ? NS.utils.clamp(_clockSec - (_remoteMoveTarget.ts || _clockSec), 0, 0.055) : 0;
@@ -2143,16 +2383,16 @@
         predZ = clampedR.z;
       }
       var dist = NS.utils.dist2D(rp.x, rp.z, predX, predZ);
-      var snapDist = (NS.config && NS.config.COOP_LERP_SNAP_DIST) || 1.8;
+      var snapDist = (NS.config && NS.config.COOP_LERP_SNAP_DIST) || 4.5;
       if (dist >= snapDist) {
         rp.x = predX;
         rp.z = predZ;
       } else if (dist > 0.006) {
-        var posAlpha = 1 - Math.exp(-18 * dt);
+        var posAlpha = 1 - Math.exp(-16 * dt);
         rp.x = NS.utils.lerp(rp.x, predX, posAlpha);
         rp.z = NS.utils.lerp(rp.z, predZ, posAlpha);
       }
-      var yawAlpha = 1 - Math.exp(-22 * dt);
+      var yawAlpha = 1 - Math.exp(-20 * dt);
       rp.facing = NS.utils.lerpAngle(rp.facing, _remoteMoveTarget.yaw, yawAlpha);
       rp._remoteMoving = !!(_remoteMoveTarget.moving || dist > 0.06);
       if (rp.rig) {
@@ -2163,22 +2403,24 @@
       rp._remoteMoving = false;
     }
 
-    // 5. Layer 2 HOST 10Hz Compact Authoritative STATE_SYNC (runs in BOTH Lobby & Dungeon so dummy HP never splits!)
+    // 5. Layer 2 HOST 6Hz Compact Authoritative STATE_SYNC (runs in BOTH Lobby & Dungeon so dummy HP never splits!)
     if (isHost() && isPeerHumanControlled()) {
-      var syncInterval = 1 / ((NS.config && NS.config.COOP_SYNC_HZ) || 10);
+      var syncInterval = 1 / ((NS.config && NS.config.COOP_SYNC_HZ) || 6);
       _syncAccum += dt;
       if (_syncAccum >= syncInterval) {
         _syncAccum = 0;
         var snap = buildQuantizedStateSnapshot(true);
         snap.type = 'STATE_SYNC';
         snap.from = _selfClientId;
-        sendRaw(snap);
+        if (sendRaw(snap, { throttled: true, maxBudget: Math.max(8, getOutboundRateCap() - 3) })) {
+          _lastStateSyncSentSec = _clockSec;
+        }
       }
     }
 
-    // 6. Heartbeat Timeout (>4.5s on real Supabase GUEST triggers auto-reconnect) + 15s Grace -> AI Takeover
+    // 6. Heartbeat Timeout (>6.0s on real Supabase triggers auto-reconnect) + 12s Grace -> AI Takeover
     var silenceSec = _clockSec - _peerLastSeenSec;
-    var hbTimeout = (NS.config && NS.config.COOP_HEARTBEAT_TIMEOUT_SEC) || 4.5;
+    var hbTimeout = (NS.config && NS.config.COOP_HEARTBEAT_TIMEOUT_SEC) || 6.0;
     if (isGuest() && coop.peerPresent && _transport && _transport.name === 'supabase_realtime' && silenceSec > hbTimeout && !coop.reconnecting && !coop.peerAiTakeover) {
       if (!NS.state.run.active) {
         triggerAutoReconnect('heartbeat_timeout');
@@ -2186,9 +2428,10 @@
     }
 
     if (NS.state.run.active && coop.peerPresent && !coop.peerAiTakeover) {
-      if (coop.peerDisconnectedSec > 0 || silenceSec > 3.5) {
+      var silenceStart = (NS.config && NS.config.COOP_SILENCE_START_SEC) || 4.5;
+      if (coop.peerDisconnectedSec > 0 || silenceSec > silenceStart) {
         coop.peerDisconnectedSec += dt;
-        var grace = (NS.config && NS.config.COOP_DISCONNECT_GRACE_SEC) || 15.0;
+        var grace = (NS.config && NS.config.COOP_DISCONNECT_GRACE_SEC) || 12.0;
         coop.graceRemainingSec = Math.max(0, grace - coop.peerDisconnectedSec);
         coop.statusBanner = '隊友連線中斷，等待重連：剩餘 ' + Math.ceil(coop.graceRemainingSec) + 's…';
         coop.statusTone = 'is-warn';
@@ -2369,6 +2612,11 @@
     sendChapterSummaryReady: sendChapterSummaryReady,
     broadcastChapterAdvance: broadcastChapterAdvance,
     sendChapterAdvanceRequest: sendChapterAdvanceRequest,
+    sendAltarOpen: sendAltarOpen,
+    sendAltarVote: sendAltarVote,
+    broadcastAltarCommit: broadcastAltarCommit,
+    sendSelfNonCombatSync: sendSelfNonCombatSync,
+    flushHitBatchNow: flushHitBatchNow,
     broadcastHitResult: broadcastHitResult,
     broadcastKillEvent: broadcastKillEvent,
     broadcastEnemyTelegraph: broadcastEnemyTelegraph,
@@ -2381,6 +2629,8 @@
     createBroadcastChannelTransport: createBroadcastChannelTransport,
     resolveTransportKind: resolveTransportKind,
     simulateChannelStatusForTest: simulateChannelStatusForTest,
+    getOutboundRateMetrics: getOutboundRateMetrics,
+    resetOutboundRateForTest: resetOutboundRateForTest,
     getDebugMonitorLine: getDebugMonitorLine,
     getEffectiveUnlockCaps: getEffectiveUnlockCaps,
     checkUnlockAllowed: checkUnlockAllowed,
