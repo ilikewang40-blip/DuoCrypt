@@ -60,9 +60,24 @@
   var _measuredTxHz = 0;
   var _measuredRxHz = 0;
 
+  // Phase 6.2 WebRTC P2P Dual-Channel Layer (dc_fast unordered UDP-like + dc_rel ordered, auto-fallback to Supabase WS)
+  var _rtcPc = null;
+  var _rtcFastDc = null;
+  var _rtcRelDc = null;
+  var _rtcState = 'idle'; // 'idle' | 'connecting' | 'open' | 'fallback'
+  var _rtcIceQueue = [];
+  var _rtcRemoteDescSet = false;
+  var _rtcRetryCooldownSec = 0;
+  var _pingLastRawMs = 0;
+  var _pingEmaMs = 0;
+  var _pingJitterMs = 0;
+  var _pingSampleCount = 0;
+
   var _telemetry = {
     sentPackets: 0,
     receivedPackets: 0,
+    p2pSentPackets: 0,
+    p2pReceivedPackets: 0,
     reliableSent: 0,
     reliableAcked: 0,
     reliableRetries: 0,
@@ -303,6 +318,21 @@
     return sanitizePeerName(dn);
   }
 
+  function buildCompactMetaSnapshot() {
+    var meta = NS.state && NS.state.meta;
+    if (!meta) return null;
+    var tal = {};
+    if (meta.talents && typeof meta.talents === 'object') {
+      var ks = Object.keys(meta.talents);
+      for (var i = 0; i < ks.length; i++) {
+        var v = meta.talents[ks[i]] | 0;
+        if (v > 0) tal[ks[i]] = v;
+      }
+    }
+    var ak = meta.activeKeystones ? JSON.parse(JSON.stringify(meta.activeKeystones)) : {};
+    return { talents: tal, activeKeystones: ak };
+  }
+
   function buildLocalProfile() {
     var p = NS.state.player;
     var cos = (NS.state.meta && NS.state.meta.cosmetics) || {};
@@ -326,6 +356,7 @@
       weaponId: p ? p.weaponId : 'melee_shield',
       unlockedChapter: Math.max(1, Math.min(3, (meta.unlockedChapter | 0) || 1)),
       unlockedDifficulty: Math.max(1, Math.min(3, (meta.unlockedDifficulty | 0) || 1)),
+      metaSnapshot: buildCompactMetaSnapshot(),
       ready: !!NS.state.coop.selfReady,
       activity: getLocalActivityLabel()
     };
@@ -690,6 +721,366 @@
     _telemetry.hitBatchesSent = 0;
   }
 
+  function isP2pOpen() {
+    return !!(_rtcFastDc && _rtcFastDc.readyState === 'open');
+  }
+
+  function supportsWebRtcTransport() {
+    if (typeof window === 'undefined' || typeof window.RTCPeerConnection !== 'function') return false;
+    if (!_transport) return false;
+    return _transport.name === 'supabase_realtime' || _transport.name === 'local_broadcast_channel';
+  }
+
+  function recordPingSample(rawRttMs) {
+    var clamped = Math.max(1, Math.min(2000, Number(rawRttMs) || 0));
+    if (_pingSampleCount === 0 || (_pingSampleCount === 1 && clamped < _pingEmaMs * 0.4)) {
+      _pingEmaMs = clamped;
+      _pingJitterMs = 0;
+    } else {
+      var diff = Math.abs(clamped - _pingLastRawMs);
+      _pingEmaMs = _pingEmaMs * 0.75 + clamped * 0.25;
+      _pingJitterMs = _pingJitterMs * 0.75 + diff * 0.25;
+    }
+    _pingLastRawMs = clamped;
+    _pingSampleCount += 1;
+    var coop = NS.state.coop;
+    if (coop) {
+      coop.lastRttMs = clamped;
+      coop.pingEmaMs = Math.round(_pingEmaMs);
+      coop.jitterMs = Math.round(_pingJitterMs);
+      coop.p2pConnected = isP2pOpen();
+      coop.transportLabel = coop.p2pConnected ? 'P2P' : 'WS';
+    }
+  }
+
+  function getPingMetrics() {
+    var coop = NS.state.coop || {};
+    var p2p = isP2pOpen() || !!coop.p2pConnected;
+    var sCount = Math.max(_pingSampleCount || 0, coop.pingSamples || 0);
+    var ema = _pingSampleCount > 0
+      ? Math.round(_pingEmaMs)
+      : Math.round(coop.pingEmaMs || coop.lastRttMs || 0);
+    return {
+      rttMs: Math.round(_pingLastRawMs || coop.lastRttMs || ema || 0),
+      emaMs: ema,
+      jitterMs: Math.round(_pingJitterMs || coop.jitterMs || 0),
+      mode: p2p ? 'P2P' : (coop.transportLabel || 'WS'),
+      p2p: p2p,
+      p2pConnected: p2p,
+      rtcState: _rtcState,
+      sampleCount: sCount,
+      hasSample: sCount > 0 || ema > 0,
+      interpBufferMs: p2p
+        ? ((NS.config && NS.config.COOP_INTERP_BUFFER_P2P_MS) || 60)
+        : ((NS.config && NS.config.COOP_INTERP_BUFFER_WS_MS) || 90)
+    };
+  }
+
+  function closeWebRtcPeer(nextState) {
+    if (_rtcFastDc) {
+      try { _rtcFastDc.onmessage = null; _rtcFastDc.onopen = null; _rtcFastDc.onclose = null; _rtcFastDc.close(); } catch (_e1) {}
+      _rtcFastDc = null;
+    }
+    if (_rtcRelDc) {
+      try { _rtcRelDc.onmessage = null; _rtcRelDc.onopen = null; _rtcRelDc.onclose = null; _rtcRelDc.close(); } catch (_e2) {}
+      _rtcRelDc = null;
+    }
+    if (_rtcPc) {
+      try { _rtcPc.onicecandidate = null; _rtcPc.ondatachannel = null; _rtcPc.onconnectionstatechange = null; _rtcPc.close(); } catch (_e3) {}
+      _rtcPc = null;
+    }
+    _rtcIceQueue = [];
+    _rtcRemoteDescSet = false;
+    _rtcState = nextState || 'idle';
+    if (NS.state.coop) {
+      NS.state.coop.p2pConnected = false;
+      NS.state.coop.transportLabel = 'WS';
+    }
+  }
+
+  function bindRtcDataChannel(dc, kind) {
+    if (!dc) return;
+    if (kind === 'fast') _rtcFastDc = dc;
+    else _rtcRelDc = dc;
+    dc.onopen = function () {
+      if (isP2pOpen()) {
+        _rtcState = 'open';
+        if (NS.state.coop) {
+          NS.state.coop.p2pConnected = true;
+          NS.state.coop.transportLabel = 'P2P';
+        }
+        // Immediately fire a P2P ping probe so HUD shows fresh <70ms P2P RTT right away
+        _pingSampleCount = 0;
+        _pingEmaMs = 0;
+        _pingJitterMs = 0;
+        sendFast({
+          type: 'PING',
+          sentAt: (typeof window !== 'undefined' && window.performance) ? window.performance.now() : Date.now(),
+          from: _selfClientId
+        });
+        notifyUiChanged();
+      }
+    };
+    dc.onclose = function () {
+      if (!isP2pOpen() && _rtcState === 'open') {
+        _rtcState = 'fallback';
+        if (NS.state.coop) {
+          NS.state.coop.p2pConnected = false;
+          NS.state.coop.transportLabel = 'WS';
+        }
+        notifyUiChanged();
+      }
+    };
+    dc.onerror = function () {};
+    dc.onmessage = function (ev) {
+      if (!ev || typeof ev.data !== 'string') return;
+      try {
+        var parsed = JSON.parse(ev.data);
+        _telemetry.p2pReceivedPackets += 1;
+        handleIncomingMessage(parsed);
+      } catch (_eParse) {}
+    };
+  }
+
+  function createWebRtcPeer() {
+    closeWebRtcPeer('connecting');
+    if (typeof window === 'undefined' || typeof window.RTCPeerConnection !== 'function') {
+      _rtcState = 'fallback';
+      return null;
+    }
+    var iceServers = (NS.config && NS.config.WEBRTC_ICE_SERVERS) || [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ];
+    try {
+      var pc = new window.RTCPeerConnection({ iceServers: iceServers });
+      _rtcPc = pc;
+      _rtcIceQueue = [];
+      _rtcRemoteDescSet = false;
+      pc.onicecandidate = function (ev) {
+        if (ev && ev.candidate && NS.state.coop && NS.state.coop.connected) {
+          var cObj = (typeof ev.candidate.toJSON === 'function')
+            ? ev.candidate.toJSON()
+            : { candidate: ev.candidate.candidate, sdpMid: ev.candidate.sdpMid, sdpMLineIndex: ev.candidate.sdpMLineIndex };
+          sendRaw({ type: 'RTC_ICE', cand: cObj, from: _selfClientId });
+        }
+      };
+      pc.onconnectionstatechange = function () {
+        if (!_rtcPc || _rtcPc !== pc) return;
+        var cs = pc.connectionState;
+        if (cs === 'failed' || cs === 'closed') {
+          closeWebRtcPeer('fallback');
+          _rtcRetryCooldownSec = 8.0;
+          notifyUiChanged();
+        } else if (cs === 'disconnected') {
+          if (NS.state.coop) {
+            NS.state.coop.p2pConnected = false;
+            NS.state.coop.transportLabel = 'WS';
+          }
+          notifyUiChanged();
+        }
+      };
+      pc.ondatachannel = function (ev) {
+        if (!ev || !ev.channel) return;
+        if (ev.channel.label === 'dc_fast') bindRtcDataChannel(ev.channel, 'fast');
+        else bindRtcDataChannel(ev.channel, 'rel');
+      };
+      return pc;
+    } catch (_eRtc) {
+      _rtcState = 'fallback';
+      return null;
+    }
+  }
+
+  function flushRtcIceQueue() {
+    if (!_rtcPc || !_rtcRemoteDescSet || _rtcIceQueue.length === 0) return;
+    while (_rtcIceQueue.length > 0) {
+      var c = _rtcIceQueue.shift();
+      try {
+        var pr = _rtcPc.addIceCandidate(new window.RTCIceCandidate(c));
+        if (pr && typeof pr.catch === 'function') pr.catch(function () {});
+      } catch (_eIce) {}
+    }
+  }
+
+  function initiateWebRtcP2p() {
+    if (!supportsWebRtcTransport() || !isHost() || !NS.state.coop || !NS.state.coop.connected || !NS.state.coop.peerPresent) return false;
+    if (_rtcState === 'connecting' || _rtcState === 'open') return false;
+    var pc = createWebRtcPeer();
+    if (!pc) return false;
+    try {
+      var fastDc = pc.createDataChannel('dc_fast', { ordered: false, maxRetransmits: 0 });
+      var relDc = pc.createDataChannel('dc_rel', { ordered: true });
+      bindRtcDataChannel(fastDc, 'fast');
+      bindRtcDataChannel(relDc, 'rel');
+      pc.createOffer().then(function (offer) {
+        if (!_rtcPc || _rtcPc !== pc) return;
+        return pc.setLocalDescription(offer).then(function () {
+          sendRaw({ type: 'RTC_OFFER', sdp: { type: offer.type, sdp: offer.sdp }, from: _selfClientId });
+        });
+      }).catch(function () {
+        closeWebRtcPeer('fallback');
+      });
+      return true;
+    } catch (_eOffer) {
+      closeWebRtcPeer('fallback');
+      return false;
+    }
+  }
+
+  function handleRtcSignalMessage(msg) {
+    if (!msg || !supportsWebRtcTransport()) return;
+    if (msg.type === 'RTC_OFFER' && msg.sdp) {
+      var pc = createWebRtcPeer();
+      if (!pc) return;
+      try {
+        pc.setRemoteDescription(new window.RTCSessionDescription(msg.sdp)).then(function () {
+          if (!_rtcPc || _rtcPc !== pc) return;
+          _rtcRemoteDescSet = true;
+          flushRtcIceQueue();
+          return pc.createAnswer();
+        }).then(function (answer) {
+          if (!answer || !_rtcPc || _rtcPc !== pc) return;
+          return pc.setLocalDescription(answer).then(function () {
+            sendRaw({ type: 'RTC_ANSWER', sdp: { type: answer.type, sdp: answer.sdp }, from: _selfClientId });
+          });
+        }).catch(function () {
+          closeWebRtcPeer('fallback');
+        });
+      } catch (_eAns) {
+        closeWebRtcPeer('fallback');
+      }
+      return;
+    }
+    if (msg.type === 'RTC_ANSWER' && msg.sdp && _rtcPc) {
+      try {
+        _rtcPc.setRemoteDescription(new window.RTCSessionDescription(msg.sdp)).then(function () {
+          _rtcRemoteDescSet = true;
+          flushRtcIceQueue();
+        }).catch(function () {
+          closeWebRtcPeer('fallback');
+        });
+      } catch (_eRd) {}
+      return;
+    }
+    if (msg.type === 'RTC_ICE' && msg.cand) {
+      if (_rtcPc && _rtcRemoteDescSet) {
+        try {
+          var pIce = _rtcPc.addIceCandidate(new window.RTCIceCandidate(msg.cand));
+          if (pIce && typeof pIce.catch === 'function') pIce.catch(function () {});
+        } catch (_eIc2) {}
+      } else {
+        _rtcIceQueue.push(msg.cand);
+      }
+    }
+  }
+
+  function sendFast(msg, opts) {
+    if (!NS.state.coop || !NS.state.coop.connected) return false;
+    if (_rtcFastDc && _rtcFastDc.readyState === 'open') {
+      try {
+        _rtcFastDc.send(JSON.stringify(msg));
+        _telemetry.sentPackets += 1;
+        _telemetry.p2pSentPackets += 1;
+        _txWindowCount += 1;
+        return true;
+      } catch (_eFast) {
+        // Auto-fallback seamlessly to Supabase WS transport
+      }
+    }
+    return sendRaw(msg, opts);
+  }
+
+  function sendRelChannelOrRaw(msg) {
+    if (!NS.state.coop || !NS.state.coop.connected) return false;
+    if (_rtcRelDc && _rtcRelDc.readyState === 'open') {
+      try {
+        _rtcRelDc.send(JSON.stringify(msg));
+        _telemetry.sentPackets += 1;
+        _telemetry.p2pSentPackets += 1;
+        _txWindowCount += 1;
+        return true;
+      } catch (_eRelSend) {}
+    }
+    return sendRaw(msg);
+  }
+
+  function runWebRtcLoopbackSelfTest() {
+    if (typeof window === 'undefined' || typeof window.RTCPeerConnection !== 'function') {
+      return Promise.resolve({ ok: false, error: 'RTCPeerConnection unavailable' });
+    }
+    return new Promise(function (resolve) {
+      var pcA = null;
+      var pcB = null;
+      var settled = false;
+      function finish(res) {
+        if (settled) return;
+        settled = true;
+        try { if (pcA) pcA.close(); } catch (_a) {}
+        try { if (pcB) pcB.close(); } catch (_b) {}
+        resolve(res);
+      }
+      var timeoutId = setTimeout(function () {
+        finish({ ok: false, error: 'loopback_timeout' });
+      }, 4500);
+      try {
+        pcA = new window.RTCPeerConnection({ iceServers: [] });
+        pcB = new window.RTCPeerConnection({ iceServers: [] });
+        var dcA = pcA.createDataChannel('dc_fast', { ordered: false, maxRetransmits: 0 });
+        var samples = [];
+        pcA.onicecandidate = function (ev) { if (ev.candidate) pcB.addIceCandidate(ev.candidate).catch(function () {}); };
+        pcB.onicecandidate = function (ev) { if (ev.candidate) pcA.addIceCandidate(ev.candidate).catch(function () {}); };
+        pcB.ondatachannel = function (ev) {
+          var dcB = ev.channel;
+          dcB.onmessage = function (m) {
+            try {
+              var d = JSON.parse(m.data);
+              if (d && d.type === 'PING') {
+                dcB.send(JSON.stringify({ type: 'PONG', echoAt: d.sentAt }));
+              }
+            } catch (_e) {}
+          };
+        };
+        dcA.onopen = function () {
+          dcA.send(JSON.stringify({ type: 'PING', sentAt: window.performance.now() }));
+        };
+        dcA.onmessage = function (m) {
+          try {
+            var d = JSON.parse(m.data);
+            if (d && d.type === 'PONG') {
+              samples.push(Math.max(0.2, window.performance.now() - d.echoAt));
+              if (samples.length < 3) {
+                dcA.send(JSON.stringify({ type: 'PING', sentAt: window.performance.now() }));
+              } else {
+                clearTimeout(timeoutId);
+                var avg = (samples[0] + samples[1] + samples[2]) / 3;
+                finish({
+                  ok: avg < 70 && dcA.ordered === false && dcA.maxRetransmits === 0,
+                  rttMs: Number(avg.toFixed(2)),
+                  ordered: dcA.ordered,
+                  maxRetransmits: dcA.maxRetransmits
+                });
+              }
+            }
+          } catch (_e2) {}
+        };
+        pcA.createOffer().then(function (offer) {
+          return pcA.setLocalDescription(offer).then(function () { return pcB.setRemoteDescription(offer); });
+        }).then(function () {
+          return pcB.createAnswer();
+        }).then(function (ans) {
+          return pcB.setLocalDescription(ans).then(function () { return pcA.setRemoteDescription(ans); });
+        }).catch(function (err) {
+          clearTimeout(timeoutId);
+          finish({ ok: false, error: String(err) });
+        });
+      } catch (eInit) {
+        clearTimeout(timeoutId);
+        finish({ ok: false, error: String(eInit) });
+      }
+    });
+  }
+
   function sendReliable(type, payload) {
     if (!NS.state.coop.connected) return null;
     _eventSeq += 1;
@@ -707,7 +1098,7 @@
       maxRetries: (NS.config && NS.config.COOP_ACK_MAX_RETRIES) || 5
     };
     _telemetry.reliableSent += 1;
-    sendRaw(msg);
+    sendRelChannelOrRaw(msg);
     return eventId;
   }
 
@@ -745,6 +1136,12 @@
     var partner = NS.state.partner;
     if (partner) {
       partner.name = coop.peerHandle;
+      if (prof.metaSnapshot && typeof prof.metaSnapshot === 'object') {
+        partner._peerMetaSnapshot = prof.metaSnapshot;
+        if (NS.engine.combat && NS.engine.combat.recomputeActorMods) {
+          NS.engine.combat.recomputeActorMods(partner);
+        }
+      }
       // Only sync weapon from Lobby presence profile when NOT inside an active dungeon run
       // (prevents an F5-reloading peer's default Lobby weapon from overwriting HOST's authoritative in-run weapon!)
       if (!NS.state.run.active && prof.weaponId && NS.data.weapons[prof.weaponId] && partner.weaponId !== prof.weaponId) {
@@ -854,6 +1251,7 @@
         }
         if (isHost()) {
           broadcastFullSync();
+          initiateWebRtcP2p();
         }
       }
       applyPeerProfileToPartner(map[peerKey]);
@@ -955,6 +1353,12 @@
     var combat = NS.engine.combat;
     var partner = NS.state.partner;
 
+    // Phase 6.2 WebRTC Trickle ICE Signaling (over reliable Supabase/BC channel)
+    if (msg.type === 'RTC_OFFER' || msg.type === 'RTC_ANSWER' || msg.type === 'RTC_ICE') {
+      handleRtcSignalMessage(msg);
+      return;
+    }
+
     if (msg.type === 'HEARTBEAT') {
       if (msg.profile) applyPeerProfileToPartner(msg.profile);
       return;
@@ -962,14 +1366,14 @@
 
     if (msg.type === 'PING') {
       if (msg.profile) applyPeerProfileToPartner(msg.profile);
-      sendRaw({ type: 'PONG', echoAt: msg.sentAt || 0, from: _selfClientId });
+      sendFast({ type: 'PONG', echoAt: msg.sentAt || 0, from: _selfClientId });
       return;
     }
 
     if (msg.type === 'PONG') {
       _telemetry.pongsReceived += 1;
       if (msg.echoAt && typeof window !== 'undefined' && window.performance) {
-        coop.lastRttMs = Math.max(0, Math.min(2000, window.performance.now() - msg.echoAt));
+        recordPingSample(window.performance.now() - msg.echoAt);
       }
       return;
     }
@@ -1064,7 +1468,7 @@
     if (msg.type === 'HIT_RESULT' && isGuest()) {
       if (msg.clientSentAt && typeof window !== 'undefined' && window.performance) {
         var rtt = Math.max(0, window.performance.now() - msg.clientSentAt);
-        coop.lastRttMs = rtt;
+        recordPingSample(rtt);
         _telemetry.hitRttSamples.push(rtt);
         if (_telemetry.hitRttSamples.length > 64) _telemetry.hitRttSamples.shift();
       }
@@ -1081,7 +1485,7 @@
         if (!hItem) continue;
         if (hItem.clientSentAt && nowPerfHit > 0) {
           var hbRtt = Math.max(0, nowPerfHit - hItem.clientSentAt);
-          coop.lastRttMs = hbRtt;
+          recordPingSample(hbRtt);
           _telemetry.hitRttSamples.push(hbRtt);
           if (_telemetry.hitRttSamples.length > 64) _telemetry.hitRttSamples.shift();
         }
@@ -1307,6 +1711,7 @@
         _lastRxMoveSeq = 0;
         _lastRxStateSeq = msg.seq ? (msg.seq | 0) : 0;
         _lastRxActionSeq = 0;
+        if (msg.hostProfile) applyPeerProfileToPartner(msg.hostProfile);
         if (combat && combat.applyAuthoritativeFullSync) {
           combat.applyAuthoritativeFullSync(msg);
         }
@@ -1461,10 +1866,20 @@
       statusBanner: '',
       statusTone: '',
       lastRttMs: 0,
+      pingEmaMs: 0,
+      jitterMs: 0,
+      p2pConnected: false,
+      transportLabel: 'WS',
       hostMigrated: false,
       swapPendingIn: null,
       swapPendingOut: false
     };
+    closeWebRtcPeer('idle');
+    _pingLastRawMs = 0;
+    _pingEmaMs = 0;
+    _pingJitterMs = 0;
+    _pingSampleCount = 0;
+    _rtcRetryCooldownSec = 0;
     _pendingReliable = {};
     _processedEvents = {};
     _processedList = [];
@@ -1777,7 +2192,7 @@
     // Merge current coordinates into action packet and reset MOVE_TICK timer to stay within outbound rate budget
     _moveSendAccum = 0;
     _lastSentMoveSnap = { x: p.x, z: p.z, yaw: p.facing };
-    sendRaw(msg, { throttled: true });
+    sendFast(msg, { throttled: true });
   }
 
   function sendReadyState(isReady) {
@@ -1968,14 +2383,18 @@
     _hitBatchQueue = [];
     _hitBatchAccum = 0;
     if (batch.length === 1) {
-      return sendRaw(Object.assign({ type: 'HIT_RESULT', from: _selfClientId }, batch[0]));
+      return sendFast(Object.assign({ type: 'HIT_RESULT', from: _selfClientId }, batch[0]));
     }
     _telemetry.hitBatchesSent += 1;
-    return sendRaw({ type: 'HIT_BATCH', hits: batch, from: _selfClientId });
+    return sendFast({ type: 'HIT_BATCH', hits: batch, from: _selfClientId });
   }
 
   function broadcastHitResult(payload) {
     if (!NS.state.coop || !NS.state.coop.connected || !isHost()) return;
+    if (isP2pOpen()) {
+      sendFast(Object.assign({ type: 'HIT_RESULT', from: _selfClientId }, payload));
+      return;
+    }
     _hitBatchQueue.push(payload);
     if (_hitBatchQueue.length >= 10) {
       flushHitBatchNow(false);
@@ -1990,10 +2409,17 @@
 
   function broadcastEnemyTelegraph(payload) {
     if (!NS.state.coop || !NS.state.coop.connected || !isHost()) return;
-    sendRaw(Object.assign({ type: 'ENEMY_TELEGRAPH', from: _selfClientId }, payload), {
-      throttled: true,
-      maxBudget: Math.max(6, getOutboundRateCap() - 5)
-    });
+    var msg = Object.assign({
+      type: 'ENEMY_TELEGRAPH',
+      from: _selfClientId,
+      sentAt: (typeof window !== 'undefined' && window.performance) ? window.performance.now() : Date.now()
+    }, payload);
+    if (isP2pOpen()) {
+      sendFast(msg);
+      return;
+    }
+    // High priority on WS: do NOT throttle behind MOVE_TICK so 2P always gets early dodge warning!
+    sendRaw(msg, { throttled: true, maxBudget: getOutboundRateCap() });
   }
 
   function broadcastReviveComplete(targetIsHost, targetSlot) {
@@ -2295,7 +2721,13 @@
       }
     }
 
-    // 1.5 Phase 6.1 Coalesced HIT_BATCH Flush (every 70ms)
+    // 1.4 Phase 6.2 Auto-initiate or retry WebRTC P2P when peer is present on real/BC transport
+    if (_rtcRetryCooldownSec > 0) _rtcRetryCooldownSec = Math.max(0, _rtcRetryCooldownSec - dt);
+    if (isHost() && coop.peerPresent && !coop.peerAiTakeover && supportsWebRtcTransport() && (_rtcState === 'idle' || (_rtcState === 'fallback' && _rtcRetryCooldownSec <= 0))) {
+      initiateWebRtcP2p();
+    }
+
+    // 1.5 Phase 6.1 Coalesced HIT_BATCH Flush (every 70ms on WS fallback; P2P sends immediately)
     if (_hitBatchQueue.length > 0 && isHost()) {
       _hitBatchAccum += dt;
       var batchWinSec = ((NS.config && NS.config.COOP_HIT_BATCH_MS) || 70) / 1000;
@@ -2304,13 +2736,17 @@
       }
     }
 
-    // 2. Active PING/PONG Heartbeat & local activity presence (every 2.5s)
-    var pingIntSec = (NS.config && NS.config.COOP_PING_INTERVAL_SEC) || 2.5;
+    // 2. Active PING/PONG Heartbeat & EMA Ping Probe (1.0s on P2P/BC, 2.5s on Supabase WS)
+    var p2pActive = isP2pOpen();
+    var isLocalBc = !!(_transport && _transport.name === 'local_broadcast_channel');
+    var pingIntSec = (p2pActive || isLocalBc)
+      ? ((NS.config && NS.config.COOP_PING_UI_INTERVAL_SEC) || 1.0)
+      : ((NS.config && NS.config.COOP_PING_INTERVAL_SEC) || 2.5);
     _heartbeatAccum += dt;
     if (_heartbeatAccum >= pingIntSec) {
       _heartbeatAccum = 0;
       _telemetry.pingsSent += 1;
-      sendRaw({
+      sendFast({
         type: 'PING',
         sentAt: (typeof window !== 'undefined' && window.performance) ? window.performance.now() : Date.now(),
         profile: buildLocalProfile(),
@@ -2318,7 +2754,7 @@
       });
     }
 
-    // 3. Layer 1 Adaptive MOVE_TICK (governed <= COOP_MAX_OUTBOUND_HZ)
+    // 3. Layer 1 Adaptive MOVE_TICK (30Hz on WebRTC P2P fast channel; governed <= COOP_MAX_OUTBOUND_HZ on WS)
     _moveSendAccum += dt;
     var lp = NS.state.player;
     if (lp) {
@@ -2331,8 +2767,10 @@
       var isMoving = movedDist > 0.015 || actSt === 'MOVE' ||
         (NS.state.input && (Math.abs(NS.state.input.moveX) > 0.05 || Math.abs(NS.state.input.moveZ) > 0.05));
       var isActive = isMoving || yawDiff > 0.02 || (actSt !== 'IDLE');
-      var activeHz = (NS.config && NS.config.COOP_MOVE_ACTIVE_HZ) || 10;
-      if (isHost() && activeHz > 8) activeHz = 8; // Host shares budget with 6Hz STATE_SYNC (<= 14Hz steady)
+      var activeHz = p2pActive
+        ? ((NS.config && NS.config.COOP_P2P_MOVE_HZ) || 30)
+        : ((NS.config && NS.config.COOP_MOVE_ACTIVE_HZ) || 10);
+      if (!p2pActive && isHost() && activeHz > 8) activeHz = 8; // Host shares WS budget with STATE_SYNC (<= 14Hz steady)
       var idleHz = (NS.config && NS.config.COOP_MOVE_IDLE_HZ) || 2;
       var moveInterval = isActive ? (1 / activeHz) : (1 / idleHz);
 
@@ -2342,7 +2780,7 @@
         var vx = prev ? (dxSent / elapsed) : 0;
         var vz = prev ? (dzSent / elapsed) : 0;
         _txMoveSeq += 1;
-        var sentMv = sendRaw({
+        var sentMv = sendFast({
           type: 'MOVE_TICK',
           seq: _txMoveSeq,
           slot: getLocalSlot(),
@@ -2364,16 +2802,17 @@
       }
     }
 
-    // 4. Phase 3B.3/6.1 Smooth Remote Peer Interpolation (no harsh snaps up to 4.5m, obstacle-clamped)
+    // 4. Phase 3B.3/6.2 Smooth Remote Peer Velocity-Buffered Interpolation (adaptive 60ms P2P / 90ms WS)
     var rp = NS.state.partner;
     if (isPeerHumanControlled() && rp && rp.controlMode === 'remote' && _remoteMoveTarget) {
-      var leadSec = _remoteMoveTarget.moving ? NS.utils.clamp(_clockSec - (_remoteMoveTarget.ts || _clockSec), 0, 0.055) : 0;
+      var leadCap = p2pActive ? 0.045 : 0.065;
+      var leadSec = _remoteMoveTarget.moving ? NS.utils.clamp(_clockSec - (_remoteMoveTarget.ts || _clockSec), 0, leadCap) : 0;
       var exDx = (_remoteMoveTarget.vx || 0) * leadSec;
       var exDz = (_remoteMoveTarget.vz || 0) * leadSec;
       var exLen = Math.sqrt(exDx * exDx + exDz * exDz);
-      if (exLen > 0.28) {
-        exDx = (exDx / exLen) * 0.28;
-        exDz = (exDz / exLen) * 0.28;
+      if (exLen > 0.34) {
+        exDx = (exDx / exLen) * 0.34;
+        exDz = (exDz / exLen) * 0.34;
       }
       var predX = _remoteMoveTarget.x + exDx;
       var predZ = _remoteMoveTarget.z + exDz;
@@ -2387,12 +2826,13 @@
       if (dist >= snapDist) {
         rp.x = predX;
         rp.z = predZ;
-      } else if (dist > 0.006) {
-        var posAlpha = 1 - Math.exp(-16 * dt);
+      } else if (dist > 0.005) {
+        var dampK = p2pActive ? 22 : 16;
+        var posAlpha = 1 - Math.exp(-dampK * dt);
         rp.x = NS.utils.lerp(rp.x, predX, posAlpha);
         rp.z = NS.utils.lerp(rp.z, predZ, posAlpha);
       }
-      var yawAlpha = 1 - Math.exp(-20 * dt);
+      var yawAlpha = 1 - Math.exp(-22 * dt);
       rp.facing = NS.utils.lerpAngle(rp.facing, _remoteMoveTarget.yaw, yawAlpha);
       rp._remoteMoving = !!(_remoteMoveTarget.moving || dist > 0.06);
       if (rp.rig) {
@@ -2403,16 +2843,19 @@
       rp._remoteMoving = false;
     }
 
-    // 5. Layer 2 HOST 6Hz Compact Authoritative STATE_SYNC (runs in BOTH Lobby & Dungeon so dummy HP never splits!)
+    // 5. Layer 2 HOST Authoritative STATE_SYNC (30Hz on WebRTC P2P fast channel; 6Hz compact on Supabase WS!)
     if (isHost() && isPeerHumanControlled()) {
-      var syncInterval = 1 / ((NS.config && NS.config.COOP_SYNC_HZ) || 6);
+      var syncHz = p2pActive
+        ? ((NS.config && NS.config.COOP_P2P_SYNC_HZ) || 30)
+        : ((NS.config && NS.config.COOP_SYNC_HZ) || 6);
+      var syncInterval = 1 / syncHz;
       _syncAccum += dt;
       if (_syncAccum >= syncInterval) {
         _syncAccum = 0;
         var snap = buildQuantizedStateSnapshot(true);
         snap.type = 'STATE_SYNC';
         snap.from = _selfClientId;
-        if (sendRaw(snap, { throttled: true, maxBudget: Math.max(8, getOutboundRateCap() - 3) })) {
+        if (sendFast(snap, { throttled: true, maxBudget: Math.max(8, getOutboundRateCap() - 3) })) {
           _lastStateSyncSentSec = _clockSec;
         }
       }
@@ -2631,6 +3074,9 @@
     simulateChannelStatusForTest: simulateChannelStatusForTest,
     getOutboundRateMetrics: getOutboundRateMetrics,
     resetOutboundRateForTest: resetOutboundRateForTest,
+    getPingMetrics: getPingMetrics,
+    isP2pOpen: isP2pOpen,
+    runWebRtcLoopbackSelfTest: runWebRtcLoopbackSelfTest,
     getDebugMonitorLine: getDebugMonitorLine,
     getEffectiveUnlockCaps: getEffectiveUnlockCaps,
     checkUnlockAllowed: checkUnlockAllowed,

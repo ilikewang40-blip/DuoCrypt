@@ -185,6 +185,9 @@
   var _lastMouseClient = { x: 0, y: 0 };
 
   var _floatingTexts = [];
+  var _floatPool = [];
+  var _FLOAT_POOL_CAP = 32;
+  var _healFloatCount = 0;
   var _toastTimer = 0;
   var _hintTimer = 0;
   var _levelupBannerTimer = 0;
@@ -448,6 +451,62 @@
     summary.appendChild(sumLeft);
     summary.appendChild(sumRight);
     _els.buildBody.appendChild(summary);
+
+    // 0. Phase 6.2: 契印天賦加成 (Live Active Meta Talents Summary)
+    if (NS.data.meta && NS.data.meta.getActiveTalentSummaryList) {
+      var metaSec = document.createElement('div');
+      metaSec.className = 'dc-tier-section is-tier-meta';
+      var metaHead = document.createElement('div');
+      metaHead.className = 'dc-tier-heading';
+      var activeTalents = NS.data.meta.getActiveTalentSummaryList(NS.state.meta, p.weaponId, {
+        resonanceActive: !!(p.computedMods && p.computedMods.resonanceActive)
+      });
+      var metaHeadL = document.createElement('span');
+      metaHeadL.textContent = '契印天賦加成';
+      var metaHeadR = document.createElement('span');
+      metaHeadR.textContent = activeTalents.length + ' 項生效';
+      metaHead.appendChild(metaHeadL);
+      metaHead.appendChild(metaHeadR);
+      metaSec.appendChild(metaHead);
+
+      var mMods = p.computedMods || {};
+      var totalsRow = document.createElement('div');
+      totalsRow.className = 'dc-meta-totals-row';
+      var statPills = [];
+      if ((mMods.dmgPct || 0) > 0) statPills.push({ label: '攻擊 +' + Math.round(mMods.dmgPct * 100) + '%', cls: '' });
+      if ((mMods.flatHp || 0) > 0 || (mMods.hpPct || 0) > 0) {
+        statPills.push({ label: '生命 ' + Math.round(p.maxHp || 0), cls: '' });
+      }
+      if ((mMods.critChance || 0) > 0) statPills.push({ label: '暴擊 +' + Math.round(mMods.critChance * 100) + '%', cls: '' });
+      if ((mMods.dbCritLifestealPct || 0) > 0) statPills.push({ label: '暴擊吸血 ' + Math.round(mMods.dbCritLifestealPct * 100) + '%', cls: 'is-vamp' });
+      if ((mMods.cdrPct || 0) > 0) statPills.push({ label: '冷卻 -' + Math.round(mMods.cdrPct * 100) + '%', cls: '' });
+      for (var spI = 0; spI < statPills.length; spI++) {
+        var spEl = document.createElement('span');
+        spEl.className = 'dc-meta-total-pill' + (statPills[spI].cls ? (' ' + statPills[spI].cls) : '');
+        spEl.textContent = statPills[spI].label;
+        totalsRow.appendChild(spEl);
+      }
+      if (statPills.length > 0) metaSec.appendChild(totalsRow);
+
+      var mWrap = document.createElement('div');
+      mWrap.className = 'dc-meta-chip-list';
+      if (!activeTalents.length) {
+        var mEmpty = document.createElement('span');
+        mEmpty.className = 'dc-chip';
+        mEmpty.textContent = '尚未投資生效天賦';
+        mWrap.appendChild(mEmpty);
+      } else {
+        for (var mtI = 0; mtI < activeTalents.length; mtI++) {
+          var mt = activeTalents[mtI];
+          var mChip = document.createElement('span');
+          mChip.className = 'dc-meta-chip' + (mt.tier >= 2 && (mt.treeId || mt.tree) !== 'common' ? ' is-branch' : '');
+          mChip.textContent = mt.name + ' Lv.' + (mt.lv !== undefined ? mt.lv : (mt.level || 1));
+          mWrap.appendChild(mChip);
+        }
+      }
+      metaSec.appendChild(mWrap);
+      _els.buildBody.appendChild(metaSec);
+    }
 
     // 1. 升級卡（翡翠綠／天藍基礎成長 + 5 格進度點）
     var upSec = document.createElement('div');
@@ -4438,24 +4497,55 @@
     });
   }
 
-  function spawnFloatingText(worldPos, text, kind) {
-    if (!_els.floatingLayer || !NS.engine.camera) return;
-    if (_floatingTexts.length > 26) {
-      var oldest = _floatingTexts.shift();
-      if (oldest && oldest.el && oldest.el.parentNode) oldest.el.parentNode.removeChild(oldest.el);
+  function acquireFloatingTextEl(kind, text) {
+    var el = null;
+    if (_floatPool.length > 0) {
+      el = _floatPool.pop();
+    } else {
+      el = document.createElement('div');
+      if (_els.floatingLayer) _els.floatingLayer.appendChild(el);
     }
-    var el = document.createElement('div');
     el.className = 'dc-float-txt is-' + (kind || 'dmg');
     el.textContent = String(text);
-    _els.floatingLayer.appendChild(el);
+    el.style.opacity = '1';
+    return el;
+  }
+
+  function releaseFloatingTextEl(el) {
+    if (!el) return;
+    if (_floatPool.length < _FLOAT_POOL_CAP) {
+      el.className = 'dc-float-txt is-pooled-hidden';
+      el.textContent = '';
+      _floatPool.push(el);
+    } else if (el.parentNode) {
+      el.parentNode.removeChild(el);
+    }
+  }
+
+  function spawnFloatingText(worldPos, text, kind) {
+    if (!_els.floatingLayer || !NS.engine.camera) return;
+    if (kind === 'heal') _healFloatCount += 1;
+    if (_floatingTexts.length >= _FLOAT_POOL_CAP) {
+      var oldest = _floatingTexts.shift();
+      if (oldest && oldest.el) releaseFloatingTextEl(oldest.el);
+    }
+    var el = acquireFloatingTextEl(kind, text);
     _floatingTexts.push({
       el: el,
       wx: worldPos.x,
       wy: worldPos.y || 2.0,
       wz: worldPos.z,
       age: 0,
-      life: kind === 'poise' || kind === 'skill' ? 1.15 : 0.78
+      life: kind === 'poise' || kind === 'skill' ? 1.15 : (kind === 'heal' ? 0.92 : 0.78)
     });
+  }
+
+  function getHealTextCountForTest() {
+    return _healFloatCount;
+  }
+
+  function resetHealTextCountForTest() {
+    _healFloatCount = 0;
   }
 
   function updateCooldownBadge(btn, cdEl, cdSec) {
@@ -4499,6 +4589,26 @@
       var curLayer = state.run.currentLayer || 1;
       var totLayers = state.run.totalLayers || 9;
       _els.waveText.textContent = 'Ch' + curChNum + ' · ' + curLayer + '/' + totLayers;
+    }
+
+    // Phase 6.2: Live Co-op Ping / Transport HUD Capsule (hidden in solo, color-coded <70ms / 70-120ms / >120ms)
+    if (_els.netPingPill) {
+      var netApi = NS.engine.net;
+      var coopLive = !!(netApi && netApi.isCoopActive && netApi.isCoopActive());
+      if (!coopLive) {
+        if (!_els.netPingPill.classList.contains('dc-hidden')) {
+          _els.netPingPill.className = 'dc-ping-pill dc-hidden';
+        }
+      } else {
+        var pm = netApi.getPingMetrics ? netApi.getPingMetrics() : { emaMs: 0, mode: 'WS', hasSample: false };
+        var msVal = pm.hasSample ? Math.round(pm.emaMs) : -1;
+        var modeTag = pm.mode || (pm.p2p ? 'P2P' : 'WS');
+        var qCls = msVal < 0 ? 'is-good' : (msVal < 70 ? 'is-good' : (msVal <= 120 ? 'is-warn' : 'is-bad'));
+        var pingLabel = (msVal >= 0 ? (msVal + 'ms') : '--ms') + ' · ' + modeTag;
+        if (_els.netPingPill.textContent !== pingLabel) _els.netPingPill.textContent = pingLabel;
+        var targetCls = 'dc-ping-pill ' + qCls;
+        if (_els.netPingPill.className !== targetCls) _els.netPingPill.className = targetCls;
+      }
     }
     if (state.run && state.run.active && state.run.routeMapOpen) {
       updateRouteMapFooterLive(state.run);
@@ -4935,16 +5045,16 @@
       }
     }
 
-    // Floating texts
+    // Floating texts (Phase 6.2: fixed-capacity 32-node DOM pool with translate3d zero-GC recycling)
     for (var i = _floatingTexts.length - 1; i >= 0; i--) {
       var ft = _floatingTexts[i];
       ft.age += stepDt;
       ft.wy += stepDt * 1.15;
       var sp = NS.engine.camera.worldToScreen({ x: ft.wx, y: ft.wy, z: ft.wz });
-      ft.el.style.transform = 'translate(' + sp.x.toFixed(1) + 'px, ' + sp.y.toFixed(1) + 'px) translate(-50%, -50%)';
+      ft.el.style.transform = 'translate3d(' + sp.x.toFixed(1) + 'px, ' + sp.y.toFixed(1) + 'px, 0) translate(-50%, -50%)';
       ft.el.style.opacity = String(Math.max(0, 1 - ft.age / ft.life));
       if (ft.age >= ft.life) {
-        if (ft.el.parentNode) ft.el.parentNode.removeChild(ft.el);
+        releaseFloatingTextEl(ft.el);
         _floatingTexts.splice(i, 1);
       }
     }
@@ -5073,7 +5183,7 @@
   function showSmokeTestReport(report) {
     if (!_els.smokeOverlay || !_els.smokeBody) return;
     _els.smokeOverlay.classList.add('is-visible');
-    _els.smokeStatus.textContent = report.passed ? 'PHASE 6.1 SMOKE TEST PASSED' : 'PHASE 6.1 SMOKE TEST FAILED';
+    _els.smokeStatus.textContent = report.passed ? 'PHASE 6.2 SMOKE TEST PASSED' : 'PHASE 6.2 SMOKE TEST FAILED';
     _els.smokeStatus.className = 'dc-smoke-badge ' + (report.passed ? 'is-pass' : 'is-fail');
 
     var wa = report.weaponWorldAlign || {};
@@ -5110,6 +5220,7 @@
     var p54 = report.phase54Check || {};
     var p6 = report.phase6Check || {};
     var p61 = report.phase61Check || {};
+    var p62 = report.phase62Check || {};
     var cr = report.crossRoomMemDelta || { geometries: 0, textures: 0 };
     var cr2 = (p4a && p4a.cross8RoomsCh2) || { geometries: 0, textures: 0 };
     var cr3 = (p4b && p4b.cross8RoomsCh3) || { geometries: 0, textures: 0 };
@@ -5329,6 +5440,12 @@
         ', ramRate=' + (p61.mobileRamRateGraceOk ? ('OK [cap=' + (p61.mobileCacheCap || 0) + ',tx=' + (p61.burstSentCount || 0) + '<=15,grc=' + (p61.graceSec || 0) + 's]') : 'FAIL') +
         ', altarIndep=' + (p61.altarLockShopCampIndepOk ? 'OK' : 'FAIL') +
         ', iosAtk=' + (p61.iosAttackAntiLockOk ? 'OK' : 'FAIL') + ')',
+      'Phase 6.2 NetTalent: ' + (p62.passed ? 'PASS' : 'FAIL') +
+        ' (p2p=' + (p62.webrtcPingHudOk ? ('OK [rtt=' + (p62.webrtcLoopbackRttMs || 0).toFixed(1) + 'ms]') : 'FAIL') +
+        ', tgInterp=' + (p62.telegraphInterpOk ? 'OK' : 'FAIL') +
+        ', talents=' + (p62.talentsPassedCount || 0) + '/' + (p62.talentsTotalCount || 33) +
+        ', peer2p=' + (p62.peerMetaSyncOk ? 'OK' : 'FAIL') +
+        ', dbVamp=' + (p62.dualBladesLifestealOk ? ('OK [+' + (p62.soloVampGain || 0) + 'hp,coop=' + (p62.coopVampDiff || 0) + ']') : 'FAIL') + ')',
       'Additive & Curve : ' + (report.additiveAndScalingOk ? 'PASS (Additive pool, Ch1-Ch3 continuous, Lv.5-6 XP)' : 'FAIL'),
       '10-Mob & Promo   : ' + (report.swarmSeparationOk && report.lv4PromoOrderOk ? 'PASS' : 'FAIL'),
       'Boss & Summary   : ' + (report.bossDefeated && report.summaryReturned ? ('PASS (PoiseBreaks=' + report.poiseBreaks + ')') : 'FAIL'),
@@ -5381,6 +5498,7 @@
       wavePill: document.getElementById('hud-wave-pill'),
       waveIcon: document.getElementById('hud-wave-icon'),
       waveText: document.getElementById('hud-wave-text'),
+      netPingPill: document.getElementById('net-ping-pill'),
       partnerMini: document.getElementById('partner-mini'),
       partnerMiniText: document.getElementById('partner-mini-text'),
       partnerModeBadge: document.getElementById('partner-mode-badge'),
@@ -5597,6 +5715,10 @@
       if (_floatingTexts[f].el && _floatingTexts[f].el.parentNode) _floatingTexts[f].el.parentNode.removeChild(_floatingTexts[f].el);
     }
     _floatingTexts = [];
+    for (var fp = 0; fp < _floatPool.length; fp++) {
+      if (_floatPool[fp] && _floatPool[fp].parentNode) _floatPool[fp].parentNode.removeChild(_floatPool[fp]);
+    }
+    _floatPool = [];
   }
 
   NS.engine.ui = {
@@ -5605,6 +5727,8 @@
     syncHud: syncHud,
     onModeChanged: onModeChanged,
     spawnFloatingText: spawnFloatingText,
+    getHealTextCountForTest: getHealTextCountForTest,
+    resetHealTextCountForTest: resetHealTextCountForTest,
     showStage1Hint: showStage1Hint,
     showLevelUpBanner: showLevelUpBanner,
     showChapterTransitionBanner: showChapterTransitionBanner,

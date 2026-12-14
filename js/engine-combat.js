@@ -215,13 +215,31 @@
         }
       }
     } else if (!actor.isPlayer && NS.data.meta && NS.data.meta.computeMetaBonuses) {
+      // Phase 6.2: Apply 2P's own synced meta talent snapshot on Host authoritative combat calculations!
+      var peerResonance = isDuoResonanceCurrentlyActive();
+      if (actor._peerMetaSnapshot) {
+        var peerMetaB = NS.data.meta.computeMetaBonuses(actor._peerMetaSnapshot, actor.weaponId, {
+          resonanceActive: peerResonance
+        });
+        var pmKeys = Object.keys(peerMetaB);
+        for (var pmi = 0; pmi < pmKeys.length; pmi++) {
+          var pmk = pmKeys[pmi];
+          var pmv = peerMetaB[pmk];
+          if (typeof pmv === 'number') {
+            if (pmk === 'cbTurretMaxCount') mods[pmk] = Math.max(mods[pmk] || 1, pmv);
+            else mods[pmk] = (mods[pmk] || 0) + pmv;
+          } else {
+            mods[pmk] = pmv;
+          }
+        }
+      }
       // Common T3 Dual Resonance buffs BOTH teammates when within <= 8m or after poise/elemental combo!
       var pMetaB = NS.data.meta.computeMetaBonuses(NS.state.meta, NS.state.player ? NS.state.player.weaponId : 'melee_shield', {
-        resonanceActive: isDuoResonanceCurrentlyActive()
+        resonanceActive: peerResonance
       });
-      if (pMetaB.resonanceActive && pMetaB.resonancePct > 0) {
+      if (pMetaB.resonanceActive && pMetaB.resonancePct > 0 && !mods.resonanceActive) {
         mods.resonanceActive = true;
-        mods.resonancePct = pMetaB.resonancePct;
+        mods.resonancePct = Math.max(mods.resonancePct || 0, pMetaB.resonancePct);
         mods.dmgPct += pMetaB.resonancePct;
         mods.cdrPct += pMetaB.resonancePct;
       }
@@ -365,7 +383,10 @@
       cbShotCounter: 0,
       lightningBuffTimer: 0,
       postDodgeCritBuff: false,
+      postDodgeCritBonusTimer: 0,
       postDodgeShadowTimer: 0,
+      healAccumulator: 0,
+      _peerMetaSnapshot: null,
       dodgeNextVulnBuff: 0,
       voidShieldCd: 0,
       voidCloakReady: false,
@@ -2844,7 +2865,9 @@
     actor.frenzyTimer = 0;
     actor.overdriveTimer = 0;
     actor.cbShotCounter = 0;
+    actor.postDodgeCritBonusTimer = 0;
     actor.postDodgeShadowTimer = 0;
+    actor.healAccumulator = 0;
     actor.dodgeNextVulnBuff = 0;
     actor.voidShieldCd = 0;
     actor.voidCloakReady = false;
@@ -3590,6 +3613,10 @@
     actor.reloading = false;
     actor.reloadTimer = 0;
     actor.maxAmmo = 0;
+    // Phase 6.2: Auto-align activeKeystones to the equipped/promoted weapon when player invested in it
+    if (actor.isPlayer && NS.data.meta && NS.data.meta.syncActiveKeystoneForWeapon) {
+      NS.data.meta.syncActiveKeystoneForWeapon(NS.state.meta, w.id);
+    }
     recomputeActorMods(actor);
     actor.hp = Math.max(1, Math.round(actor.maxHp * hpRatio));
     actor.ammo = actor.maxAmmo;
@@ -5380,6 +5407,45 @@
     return true;
   }
 
+  function applyLifestealToActor(attacker, rawHealAmt, opts) {
+    if (!attacker || attacker.downed || attacker.spectating) return { hpGain: 0, shieldGain: 0 };
+    var amt = Number(rawHealAmt) || 0;
+    if (amt <= 0) return { hpGain: 0, shieldGain: 0 };
+    var o = opts || {};
+    attacker.healAccumulator = (attacker.healAccumulator || 0) + amt;
+    var whole = Math.floor(attacker.healAccumulator);
+    if (whole < 1) return { hpGain: 0, shieldGain: 0 };
+    attacker.healAccumulator -= whole;
+
+    var missingHp = Math.max(0, attacker.maxHp - attacker.hp);
+    var hpGain = Math.min(missingHp, whole);
+    if (hpGain > 0) attacker.hp += hpGain;
+
+    var shieldGain = 0;
+    var overHeal = whole - hpGain;
+    if (overHeal > 0 && o.allowOverhealShield) {
+      var maxShield = Math.round(attacker.maxHp * 0.30);
+      var prevShield = attacker.shieldHp || 0;
+      attacker.shieldHp = Math.min(maxShield, prevShield + overHeal);
+      shieldGain = Math.max(0, attacker.shieldHp - prevShield);
+      if (shieldGain > 0) {
+        attacker.shieldTimer = Math.max(attacker.shieldTimer || 0, 5.0);
+      }
+    }
+
+    if (hpGain >= 1 && !o.silent) {
+      if (NS.engine.ui) {
+        NS.engine.ui.spawnFloatingText(
+          { x: attacker.x + (NS.utils.prng() - 0.5) * 0.45, y: 2.35, z: attacker.z },
+          '+' + hpGain,
+          'heal'
+        );
+      }
+      spawnVfxMesh('ring', { x: attacker.x, z: attacker.z, color: 0x34d399, targetRadius: 1.45, life: 0.24 });
+    }
+    return { hpGain: hpGain, shieldGain: shieldGain };
+  }
+
   function applyDamageToEnemy(attacker, enemy, opts) {
     if (!attacker || !enemy || enemy.hp <= 0) return;
     if ((enemy.phaseTransitionTimer || 0) > 0) {
@@ -5393,9 +5459,9 @@
     var mods = attacker.computedMods || createEmptyMods();
     var o = opts || {};
 
-    // Phase 3B.2 Single-Source Authoritative Damage:
+    // Phase 3B.2 / 6.2 Single-Source Authoritative Damage + 0ms Local Predicted Hit Feedback:
     // Whenever connected as GUEST (Lobby training_dummy OR Dungeon mobs/Boss), NEVER subtract hp/poise locally!
-    // Play 0ms local visual hit-flash/sound only and let HOST HIT_RESULT + 10Hz STATE_SYNC drive HP/poise!
+    // Play 0ms local visual hit-flash, sound, and predicted hit number; HOST HIT_RESULT + STATE_SYNC reconcile HP/poise!
     var net = NS.engine.net;
     var isCoopConnected = !!(net && net.isCoopActive());
     if (isCoopConnected && net.isGuest()) {
@@ -5407,11 +5473,24 @@
       if (NS.engine.audio && attacker.isPlayer) {
         NS.engine.audio.playHit({ heavy: !!o.heavy, crit: false, weaponType: w.role });
       }
+      if (NS.engine.ui && attacker.isPlayer) {
+        var predBonus = (mods.dmgPct || 0) + (o.isCharge ? (mods.chargeDmgPct || 0) : 0);
+        var predDmg = Math.max(1, Math.round((o.dmg || 20) * (1 + predBonus) * (o.dmgMult && o.dmgMult > 0 ? o.dmgMult : 1)));
+        enemy._lastPredictedHitAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        NS.engine.ui.spawnFloatingText(
+          { x: enemy.x + (NS.utils.prng() - 0.5) * 0.5, y: 2.0, z: enemy.z },
+          String(predDmg),
+          o.heavy ? 'heavy' : 'dmg'
+        );
+      }
       return;
     }
 
     var forceCrit = !!o.guaranteedCrit || !!attacker.postDodgeCritBuff;
     var critChance = w.critChance + (mods.critChance || 0) + (o.bonusCrit || 0);
+    if (w.id === 'melee_dualblade' && (attacker.postDodgeCritBonusTimer || 0) > 0) {
+      critChance += 0.25;
+    }
     var critMult = w.critMult + (mods.critDmgBonus || 0);
     // Longbow T3-A 極遠狙擊流: distance-scaled crit chance & crit dmg + full-charge armor shred!
     if (w.id === 'ranged_longbow' && mods.lbSniperLv > 0) {
@@ -5535,18 +5614,12 @@
       }
     }
 
-    // Dualblade T3-A 嗜血暴擊流: crit lifesteal + overheal converts to temporary shield!
+    // Phase 6.2 Dualblade T3-A 嗜血暴擊流: fractional healAccumulator + minimum crit heal floor + overheal temporary shield + emerald VFX!
+    var totalLifestealHeal = 0;
     if (isCrit && w.id === 'melee_dualblade' && mods.dbCritLifestealPct > 0) {
-      var vampAmt = Math.max(1, Math.round(finalDmg * mods.dbCritLifestealPct));
-      var missingHp = Math.max(0, attacker.maxHp - attacker.hp);
-      var hpGain = Math.min(missingHp, vampAmt);
-      attacker.hp += hpGain;
-      var overHeal = vampAmt - hpGain;
-      if (overHeal > 0) {
-        var maxShield = Math.round(attacker.maxHp * 0.30);
-        attacker.shieldHp = Math.min(maxShield, (attacker.shieldHp || 0) + overHeal);
-        attacker.shieldTimer = Math.max(attacker.shieldTimer || 0, 5.0);
-      }
+      var rawVamp = Math.max(0.85, finalDmg * mods.dbCritLifestealPct);
+      var vampRes = applyLifestealToActor(attacker, rawVamp, { allowOverhealShield: true });
+      totalLifestealHeal += vampRes.hpGain;
     }
 
     // Dualblade T3-B 影步連斬流: Hit 3-5 & post-dodge hits apply bleed + cut Q/E CD!
@@ -5596,8 +5669,9 @@
     }
 
     if (attacker.frenzyTimer > 0 && w.skill2 && w.skill2.lifestealRatio) {
-      var heal = Math.max(1, Math.round(finalDmg * w.skill2.lifestealRatio));
-      attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
+      var rawFrenzyHeal = Math.max(0.75, finalDmg * w.skill2.lifestealRatio);
+      var frenzyRes = applyLifestealToActor(attacker, rawFrenzyHeal, { allowOverhealShield: false });
+      totalLifestealHeal += frenzyRes.hpGain;
     }
 
     var brokePoise = false;
@@ -5775,6 +5849,9 @@
         brokePoise: brokePoise,
         dummyReset: dummyDidReset,
         attackerIsHost: !!attacker.isPlayer,
+        lifestealHeal: totalLifestealHeal,
+        attackerHp: Math.round(attacker.hp || 0),
+        attackerShieldHp: Math.round(attacker.shieldHp || 0),
         clientSentAt: attacker._lastClientSentAt || 0
       });
     }
@@ -5920,11 +5997,33 @@
       if (NS.engine.ui) NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.6, z: enemy.z }, '破韌！易傷 +35%', 'poise');
     }
     if (NS.engine.ui && msg.dmg > 0) {
-      NS.engine.ui.spawnFloatingText(
-        { x: enemy.x, y: 2.0, z: enemy.z },
-        String(msg.dmg) + (msg.isCrit ? '!' : ''),
-        msg.isCrit ? 'crit' : (msg.heavy ? 'heavy' : 'dmg')
-      );
+      var nowHitMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      var hadRecentPrediction = creditLocal && enemy._lastPredictedHitAt && (nowHitMs - enemy._lastPredictedHitAt < 180);
+      if (!hadRecentPrediction || msg.isCrit || msg.brokePoise) {
+        NS.engine.ui.spawnFloatingText(
+          { x: enemy.x, y: 2.0, z: enemy.z },
+          String(msg.dmg) + (msg.isCrit ? '!' : ''),
+          msg.isCrit ? 'crit' : (msg.heavy ? 'heavy' : 'dmg')
+        );
+      }
+    }
+    if (creditActor && msg.lifestealHeal > 0) {
+      if (msg.attackerHp !== undefined && Number(msg.attackerHp) > 0) {
+        creditActor.hp = Math.min(creditActor.maxHp, Math.max(creditActor.hp, Number(msg.attackerHp)));
+      } else {
+        creditActor.hp = Math.min(creditActor.maxHp, creditActor.hp + Number(msg.lifestealHeal));
+      }
+      if (msg.attackerShieldHp !== undefined && Number(msg.attackerShieldHp) >= 0) {
+        creditActor.shieldHp = Number(msg.attackerShieldHp);
+      }
+      if (NS.engine.ui) {
+        NS.engine.ui.spawnFloatingText(
+          { x: creditActor.x + (NS.utils.prng() - 0.5) * 0.45, y: 2.35, z: creditActor.z },
+          '+' + Math.round(msg.lifestealHeal),
+          'heal'
+        );
+      }
+      spawnVfxMesh('ring', { x: creditActor.x, z: creditActor.z, color: 0x34d399, targetRadius: 1.45, life: 0.24 });
     }
     if (msg.dummyReset && NS.engine.ui) {
       NS.engine.ui.spawnFloatingText({ x: enemy.x, y: 2.9, z: enemy.z }, '木樁重置 +HP', 'heal');
@@ -7575,6 +7674,9 @@
       actor.postDodgeCritBuff = true;
     }
     actor.postDodgeShadowTimer = 1.6;
+    if (actor.weaponId === 'melee_dualblade' && actor.computedMods && ((actor.computedMods.dbCritLifestealPct || 0) > 0 || actor.computedMods.activeT2Id === 'mel_t2_dualblade')) {
+      actor.postDodgeCritBonusTimer = 1.8;
+    }
     if (actor.computedMods && actor.computedMods.postDodgeHasteSec > 0) {
       actor.postDodgeHasteTimer = actor.computedMods.postDodgeHasteSec;
     }
@@ -8594,6 +8696,7 @@
 
   // ==================== ENEMY AI, SEPARATION & TELEGRAPHS ====================
 
+  var _activeTelegraphOwnerId = '';
   function spawnTelegraph(opts) {
     if (!_scene) return null;
     var tgId = opts.id || ('tg_' + (++_telegraphSeq));
@@ -8603,6 +8706,7 @@
     _scene.add(mesh);
     var tg = {
       id: tgId,
+      ownerId: opts.ownerId || _activeTelegraphOwnerId || '',
       type: opts.type,
       x: opts.x,
       z: opts.z,
@@ -8619,11 +8723,12 @@
     };
     NS.state.telegraphs.push(tg);
     if (NS.engine.audio) NS.engine.audio.playWarning();
-    // Phase 3B.3: Broadcast enemy/Boss telegraph immediately from HOST to GUEST so red warnings appear with zero lag!
+    // Phase 3B.3 / 6.2: Broadcast enemy/Boss telegraph immediately from HOST to GUEST over fast P2P/WS channel!
     if (!opts.fromNetwork && NS.engine.net && NS.engine.net.isCoopActive() && NS.engine.net.isHost() && NS.engine.net.broadcastEnemyTelegraph) {
       var qFn = NS.engine.net.q;
       var tgPayload = {
         id: tgId,
+        oid: tg.ownerId || '',
         tgType: tg.type,
         x: qFn(tg.x),
         z: qFn(tg.z),
@@ -8654,8 +8759,21 @@
     if (!msg || !NS.engine.net) return null;
     var dq = NS.engine.net.dq;
     var id = msg.id || ('ntg_' + (++_telegraphSeq));
-    var rem = msg.rem !== undefined ? dq(msg.rem) : (msg.dur !== undefined ? dq(msg.dur) : 0.85);
-    if (rem <= 0.03) return null;
+    var rawRem = msg.rem !== undefined ? dq(msg.rem) : (msg.dur !== undefined ? dq(msg.dur) : 0.85);
+    // Phase 6.2: Compensate remaining telegraph windup by estimated one-way latency (half EMA RTT, clamped <= 0.18s)
+    var pingM = NS.engine.net.getPingMetrics ? NS.engine.net.getPingMetrics() : null;
+    var oneWaySec = (pingM && pingM.emaMs > 0) ? Math.min(0.18, (pingM.emaMs * 0.5) / 1000) : 0;
+    var rem = Math.max(0.06, rawRem - oneWaySec);
+    if (rawRem <= 0.03) return null;
+    // Sync attacking enemy windup pose immediately on Guest so enemy animation matches ground red telegraph!
+    if (msg.oid) {
+      var ownerEn = findEnemyById(msg.oid);
+      if (ownerEn && ownerEn.hp > 0) {
+        ownerEn.aiState = 'WINDUP';
+        ownerEn._windupSyncTimer = Math.max(ownerEn._windupSyncTimer || 0, rem);
+        if (msg.f !== undefined) ownerEn.facing = dq(msg.f);
+      }
+    }
     for (var i = 0; i < NS.state.telegraphs.length; i++) {
       if (NS.state.telegraphs[i].id === id) {
         NS.state.telegraphs[i].remaining = Math.min(NS.state.telegraphs[i].remaining, rem);
@@ -8680,6 +8798,7 @@
     }
     return spawnTelegraph({
       id: id,
+      ownerId: msg.oid || '',
       fromNetwork: true,
       type: msg.tgType || msg.kind || 'circle',
       x: dq(msg.x),
@@ -8790,6 +8909,7 @@
     boss.laserActive = 0;
     boss.gravityActive = false;
     spawnTelegraph({
+      ownerId: boss.id,
       type: 'circle',
       x: boss.x,
       z: boss.z,
@@ -10851,9 +10971,11 @@
       activeAimZ = inp.aimZ;
     }
 
-    // Phase 3C: Decay post-dodge shadow timer & Common T3 Dual Resonance dynamic buff
+    // Phase 3C / 6.2: Decay post-dodge shadow/crit timers & Common T3 Dual Resonance dynamic buff
     if (p.postDodgeShadowTimer > 0) p.postDodgeShadowTimer = Math.max(0, p.postDodgeShadowTimer - dt);
+    if (p.postDodgeCritBonusTimer > 0) p.postDodgeCritBonusTimer = Math.max(0, p.postDodgeCritBonusTimer - dt);
     if (partner && partner.postDodgeShadowTimer > 0) partner.postDodgeShadowTimer = Math.max(0, partner.postDodgeShadowTimer - dt);
+    if (partner && partner.postDodgeCritBonusTimer > 0) partner.postDodgeCritBonusTimer = Math.max(0, partner.postDodgeCritBonusTimer - dt);
     if (NS.state.run && NS.state.run.resonanceTimer > 0) {
       NS.state.run.resonanceTimer = Math.max(0, NS.state.run.resonanceTimer - dt);
     }
@@ -11106,7 +11228,12 @@
       if (!en.isDummy && (!coopActiveRun || (net && net.isHost()))) {
         var prevEnX = en.x;
         var prevEnZ = en.z;
-        stepDungeonEnemy(en, dt);
+        _activeTelegraphOwnerId = en.id;
+        try {
+          stepDungeonEnemy(en, dt);
+        } finally {
+          _activeTelegraphOwnerId = '';
+        }
         en.vx = dt > 0.0001 ? NS.utils.clamp((en.x - prevEnX) / dt, -18, 18) : 0;
         en.vz = dt > 0.0001 ? NS.utils.clamp((en.z - prevEnZ) / dt, -18, 18) : 0;
         if (en.hp <= 0) {
@@ -11115,25 +11242,32 @@
           continue;
         }
       } else if (!en.isDummy && coopActiveRun && net && net.isGuest() && en._netTarget) {
-        // Phase 3B.3: Guest bounded dead-reckoning (<= 0.08s, obstacle-clamped) + exponential damping + shortest-angle turn!
+        // Phase 6.2: Guest adaptive velocity-buffered interpolation (60ms P2P / 90ms WS) + obstacle-clamped lead + windup sync!
         var nt = en._netTarget;
-        var lead = NS.utils.clamp((NS.state.elapsedSec || 0) - nt.ts, 0, 0.08);
+        var pmInterp = net.getPingMetrics ? net.getPingMetrics() : null;
+        var isP2pMode = !!(pmInterp && pmInterp.p2p);
+        var maxLeadSec = isP2pMode ? 0.06 : 0.09;
+        var lead = NS.utils.clamp((NS.state.elapsedSec || 0) - nt.ts, 0, maxLeadSec);
         var px = nt.x + (nt.vx || 0) * lead;
         var pz = nt.z + (nt.vz || 0) * lead;
         var clampedE = resolveCircleAgainstObstacles(px, pz, en.radius || 0.65);
         var edist = NS.utils.dist2D(en.x, en.z, clampedE.x, clampedE.z);
-        var snapD = (NS.config && NS.config.COOP_LERP_SNAP_DIST) || 1.8;
+        var snapD = (NS.config && NS.config.COOP_LERP_SNAP_DIST) || 4.5;
         if (edist >= snapD) {
           en.x = clampedE.x;
           en.z = clampedE.z;
-        } else if (edist > 0.005) {
-          var eAlpha = 1 - Math.exp(-15 * dt);
+        } else if (edist > 0.004) {
+          var eRate = isP2pMode ? 20 : 15;
+          var eAlpha = 1 - Math.exp(-eRate * dt);
           en.x = NS.utils.lerp(en.x, clampedE.x, eAlpha);
           en.z = NS.utils.lerp(en.z, clampedE.z, eAlpha);
         }
-        var eyAlpha = 1 - Math.exp(-18 * dt);
+        var eyAlpha = 1 - Math.exp(-(isP2pMode ? 22 : 18) * dt);
         en.facing = NS.utils.lerpAngle(en.facing || 0, nt.yaw || 0, eyAlpha);
-        if (en.stunTimer <= 0 && en.frozenTimer <= 0) {
+        if (en._windupSyncTimer > 0) {
+          en._windupSyncTimer = Math.max(0, en._windupSyncTimer - dt);
+          en.aiState = 'WINDUP';
+        } else if (en.stunTimer <= 0 && en.frozenTimer <= 0) {
           var spdSq = (nt.vx || 0) * (nt.vx || 0) + (nt.vz || 0) * (nt.vz || 0);
           en.aiState = (spdSq > 0.09 || edist > 0.08) ? 'CHASE' : 'IDLE';
         }
@@ -12113,6 +12247,8 @@
     spawnTurretSummon: spawnTurretSummon,
     triggerChainLightning: triggerChainLightning,
     spawnEnemyFromDef: spawnEnemyFromDef,
+    spawnTelegraph: spawnTelegraph,
+    applyLifestealToActor: applyLifestealToActor,
     applyDamageToEnemy: applyDamageToEnemy,
     applyDamageToActor: applyDamageToActor,
     startBossChannel: startBossChannel,

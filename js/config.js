@@ -3,7 +3,7 @@
 
   var NS = window.__DUOCRYPT__ = window.__DUOCRYPT__ || {};
 
-  NS.VERSION = '0.6.1';
+  NS.VERSION = '0.6.2';
 
   // Strict local-only dev guard: public domains (e.g. Vercel) ALWAYS lock out ?debug=1 & scene jump tools!
   function detectLocalDev() {
@@ -132,9 +132,19 @@
     COOP_MOVE_ACTIVE_HZ: 10,
     COOP_MOVE_IDLE_HZ: 2,
     COOP_SYNC_HZ: 6,
+    COOP_P2P_MOVE_HZ: 30,
+    COOP_P2P_SYNC_HZ: 30,
+    COOP_WS_SYNC_HZ: 10,
     COOP_MAX_OUTBOUND_HZ: 15,
     COOP_HIT_BATCH_MS: 70,
     COOP_PING_INTERVAL_SEC: 2.5,
+    COOP_PING_UI_INTERVAL_SEC: 1.0,
+    COOP_INTERP_BUFFER_P2P_MS: 60,
+    COOP_INTERP_BUFFER_WS_MS: 90,
+    WEBRTC_ICE_SERVERS: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ],
     COOP_ACK_RETRY_MS: 400,
     COOP_ACK_MAX_RETRIES: 5,
     COOP_HEARTBEAT_TIMEOUT_SEC: 6.0,

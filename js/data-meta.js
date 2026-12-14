@@ -342,9 +342,9 @@
           costs: T3_COSTS,
           gatePts: 9,
           weaponId: 'melee_dualblade',
-          desc: '暴擊回復造成傷害的 7%/11%/15% 生命；溢補回復自動轉化為短暫血盾（最高 30% 最大生命）',
-          levelTexts: ['暴擊吸血 7%（溢補轉盾）', '暴擊吸血 11%（溢補轉盾）', '暴擊吸血 15%（溢補轉盾）'],
-          tierValues: [0.07, 0.11, 0.15]
+          desc: '暴擊回復造成傷害的 9%/14%/20% 生命（小數累積保底，溢補轉血盾最高 30% 最大生命），閃避後 1.8s 暴擊率 +25%',
+          levelTexts: ['暴擊吸血 9%＋閃避暴擊銜接', '暴擊吸血 14%＋閃避暴擊銜接', '暴擊吸血 20%＋閃避暴擊銜接'],
+          tierValues: [0.09, 0.14, 0.20]
         },
         {
           id: 'mel_t3_db_shadow',
@@ -1083,8 +1083,13 @@
       }
     }
 
-    // 1. Common Tree (always applies to all roles)
+    // 1. Common Tree (always applies to all roles; auto-fallback if selected common_t3 has lv === 0 while sibling is invested!)
     var comNodes = TREE_MAP.common.nodes;
+    var activeComT3Id = ak.common_t3;
+    if (!activeComT3Id || !TALENTS[activeComT3Id] || ((t[activeComT3Id] | 0) <= 0)) {
+      if ((t.com_t3_oath | 0) > 0 && (t.com_t3_oath | 0) >= (t.com_t3_resonance | 0)) activeComT3Id = 'com_t3_oath';
+      else if ((t.com_t3_resonance | 0) > 0) activeComT3Id = 'com_t3_resonance';
+    }
     for (var ci = 0; ci < comNodes.length; ci++) {
       var cn = comNodes[ci];
       var clv = Math.min(cn.maxLevel, Math.max(0, (t[cn.id] | 0)));
@@ -1092,7 +1097,7 @@
       if (cn.tier <= 2) {
         addPerLevel(cn, clv);
       } else if (cn.tier === 3) {
-        if (ak.common_t3 !== cn.id) continue;
+        if (activeComT3Id !== cn.id) continue;
         if (cn.id === 'com_t3_oath') {
           out.roomStartShieldPct = cn.tierValues[clv - 1] || 0.12;
           if (clv >= 3) out.deathDefyOnce = true;
@@ -1119,11 +1124,20 @@
       if (rlv > 0) addPerLevel(rn, rlv);
     }
 
-    // 3. Strictly Weapon-Gated Tier 2 & Tier 3 Keystones!
-    // Must match: (a) currently selected branch in tree (activeKeystones) AND (b) actor's currently equipped weaponId!
+    // 3. Weapon-Matched Tier 2 & Tier 3 Keystones (Phase 6.2 fix: if selected T2 has lv===0, auto-activate invested T2/T3 for equipped weapon!)
     var selectedT2Id = treeId === 'ranged' ? ak.ranged_t2 : ak.melee_t2;
     var t2Def = selectedT2Id && TALENTS[selectedT2Id];
     var t2Lv = t2Def ? Math.min(t2Def.maxLevel, Math.max(0, (t[t2Def.id] | 0))) : 0;
+    if (!t2Def || t2Lv <= 0) {
+      for (var t2i = 0; t2i < roleTree.nodes.length; t2i++) {
+        var candT2 = roleTree.nodes[t2i];
+        if (candT2.tier === 2 && candT2.weaponId === wepId && (t[candT2.id] | 0) > 0) {
+          t2Def = candT2;
+          t2Lv = Math.min(candT2.maxLevel, Math.max(0, (t[candT2.id] | 0)));
+          break;
+        }
+      }
+    }
     if (t2Def && t2Def.weaponId === wepId && t2Lv > 0) {
       out.activeT2Id = t2Def.id;
       addPerLevel(t2Def, t2Lv);
@@ -1131,6 +1145,22 @@
       var selectedT3Id = getActiveT3NodeForWeapon(meta, wepId);
       var t3Def = selectedT3Id && TALENTS[selectedT3Id];
       var t3Lv = t3Def ? Math.min(t3Def.maxLevel, Math.max(0, (t[t3Def.id] | 0))) : 0;
+      if (!t3Def || t3Def.weaponId !== wepId || t3Lv <= 0) {
+        var bestT3 = null;
+        var bestT3Lv = 0;
+        for (var t3i = 0; t3i < roleTree.nodes.length; t3i++) {
+          var candT3 = roleTree.nodes[t3i];
+          if (candT3.tier === 3 && candT3.weaponId === wepId) {
+            var cl = Math.min(candT3.maxLevel, Math.max(0, (t[candT3.id] | 0)));
+            if (cl > bestT3Lv) {
+              bestT3 = candT3;
+              bestT3Lv = cl;
+            }
+          }
+        }
+        t3Def = bestT3;
+        t3Lv = bestT3Lv;
+      }
       if (t3Def && t3Def.weaponId === wepId && t3Lv > 0) {
         out.activeT3Id = t3Def.id;
         if (t3Def.id === 'mel_t3_sh_thorns') {
@@ -1148,7 +1178,7 @@
           out.bonusBurnSec += [1.5, 2.5, 3.5][t3Lv - 1];
           out.gsInfernoLv = t3Lv;
         } else if (t3Def.id === 'mel_t3_db_vamp') {
-          out.dbCritLifestealPct = [0.07, 0.11, 0.15][t3Lv - 1];
+          out.dbCritLifestealPct = [0.09, 0.14, 0.20][t3Lv - 1];
         } else if (t3Def.id === 'mel_t3_db_shadow') {
           out.dbBleedDps = [16, 26, 38][t3Lv - 1];
           out.dbShadowCdrSec = [0.35, 0.55, 0.80][t3Lv - 1];
@@ -1156,7 +1186,7 @@
           out.lbSniperLv = t3Lv;
         } else if (t3Def.id === 'rng_t3_lb_starfall') {
           out.lbStarfallLv = t3Lv;
-          out.cdrPct += [0.08, 0.14, 0.20][t3Lv - 1];
+          out.cdrPct += [0.12, 0.20, 0.28][t3Lv - 1];
         } else if (t3Def.id === 'rng_t3_cb_turret') {
           out.cbTurretLv = t3Lv;
           out.cbTurretMaxCount = t3Lv >= 3 ? 2 : 1;
@@ -1177,6 +1207,88 @@
     }
 
     return out;
+  }
+
+  function syncActiveKeystoneForWeapon(meta, weaponId) {
+    if (!meta || !meta.talents || !weaponId) return false;
+    var arch = (NS.data.weapons && NS.data.weapons.getWeaponArchetype)
+      ? NS.data.weapons.getWeaponArchetype(weaponId)
+      : (String(weaponId).indexOf('ranged_') === 0 ? 'ranged' : 'melee');
+    var treeId = arch === 'ranged' ? 'ranged' : 'melee';
+    var tree = TREE_MAP[treeId];
+    if (!tree) return false;
+    if (!meta.activeKeystones) meta.activeKeystones = NS.createDefaultMetaSave().activeKeystones;
+    var changed = false;
+    for (var i = 0; i < tree.nodes.length; i++) {
+      var n = tree.nodes[i];
+      if (n.tier === 2 && n.weaponId === weaponId && (meta.talents[n.id] | 0) > 0) {
+        var key2 = treeId === 'ranged' ? 'ranged_t2' : 'melee_t2';
+        if (meta.activeKeystones[key2] !== n.id) {
+          meta.activeKeystones[key2] = n.id;
+          changed = true;
+        }
+        var map3Key = treeId === 'ranged' ? 'ranged_t3' : 'melee_t3';
+        if (!meta.activeKeystones[map3Key]) meta.activeKeystones[map3Key] = {};
+        var cur3 = meta.activeKeystones[map3Key][weaponId];
+        if (!cur3 || (meta.talents[cur3] | 0) <= 0) {
+          for (var j = 0; j < tree.nodes.length; j++) {
+            var n3 = tree.nodes[j];
+            if (n3.tier === 3 && n3.weaponId === weaponId && (meta.talents[n3.id] | 0) > 0) {
+              meta.activeKeystones[map3Key][weaponId] = n3.id;
+              changed = true;
+              break;
+            }
+          }
+        }
+        break;
+      }
+    }
+    return changed;
+  }
+
+  function getActiveTalentSummaryList(meta, activeWeaponId, extraOpts) {
+    var items = [];
+    if (!meta || !meta.talents) return items;
+    var t = meta.talents;
+    var bon = computeMetaBonuses(meta, activeWeaponId, extraOpts);
+    var arch = (NS.data.weapons && NS.data.weapons.getWeaponArchetype)
+      ? NS.data.weapons.getWeaponArchetype(activeWeaponId)
+      : (String(activeWeaponId || '').indexOf('ranged_') === 0 ? 'ranged' : 'melee');
+    var treeId = arch === 'ranged' ? 'ranged' : 'melee';
+
+    // Common T1/T2
+    var comNodes = TREE_MAP.common.nodes;
+    for (var ci = 0; ci < comNodes.length; ci++) {
+      var cn = comNodes[ci];
+      var clv = Math.min(cn.maxLevel, Math.max(0, (t[cn.id] | 0)));
+      if (clv <= 0) continue;
+      if (cn.tier === 3) {
+        if (cn.id === 'com_t3_oath' && bon.roomStartShieldPct > 0) {
+          items.push({ id: cn.id, name: cn.name, lv: clv, max: cn.maxLevel, group: 'common', detail: cn.levelTexts[clv - 1] });
+        } else if (cn.id === 'com_t3_resonance' && bon.resonancePct > 0) {
+          items.push({ id: cn.id, name: cn.name, lv: clv, max: cn.maxLevel, group: 'common', detail: cn.levelTexts[clv - 1] });
+        }
+      } else {
+        items.push({ id: cn.id, name: cn.name, lv: clv, max: cn.maxLevel, group: 'common', detail: cn.perLevelText });
+      }
+    }
+    // Role T1 + active weapon T2/T3
+    var rTree = TREE_MAP[treeId];
+    if (rTree) {
+      for (var ri = 0; ri < rTree.nodes.length; ri++) {
+        var rn = rTree.nodes[ri];
+        var rlv = Math.min(rn.maxLevel, Math.max(0, (t[rn.id] | 0)));
+        if (rlv <= 0) continue;
+        if (rn.tier === 1) {
+          items.push({ id: rn.id, name: rn.name, lv: rlv, max: rn.maxLevel, group: treeId, detail: rn.perLevelText });
+        } else if (rn.tier === 2 && bon.activeT2Id === rn.id) {
+          items.push({ id: rn.id, name: rn.name, lv: rlv, max: rn.maxLevel, group: treeId, detail: rn.perLevelText });
+        } else if (rn.tier === 3 && bon.activeT3Id === rn.id) {
+          items.push({ id: rn.id, name: rn.name, lv: rlv, max: rn.maxLevel, group: treeId, detail: (rn.levelTexts && rn.levelTexts[rlv - 1]) || rn.desc });
+        }
+      }
+    }
+    return items;
   }
 
   // ==================== 6. 18 套武器外觀、光效與成就進度評估 ====================
@@ -1301,6 +1413,8 @@
     getActiveT3NodeForWeapon: getActiveT3NodeForWeapon,
     getActiveBranchBuildLabel: getActiveBranchBuildLabel,
     computeMetaBonuses: computeMetaBonuses,
+    syncActiveKeystoneForWeapon: syncActiveKeystoneForWeapon,
+    getActiveTalentSummaryList: getActiveTalentSummaryList,
     getSkinUnlockStatus: getSkinUnlockStatus,
     getWeaponAuraStatus: getWeaponAuraStatus,
     getAchievementProgress: getAchievementProgress,

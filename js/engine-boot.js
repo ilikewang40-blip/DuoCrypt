@@ -294,8 +294,14 @@
 
   // Decoupled simulation + throttled render step:
   // Physics & combat ALWAYS step at strict FIXED_DT (1/60s); 30 FPS power-saver ONLY throttles WebGL renderer.render() to 30Hz!
+  // Phase 6.2: Mild frame-time spike smoothing eliminates isolated S25+/high-DPI GC/scheduler micro-stutters without distorting FIXED_DT.
+  var _smoothedFrameDt = 1 / 60;
   function stepFrameLoop(rawDt) {
-    var dt = Math.min(Math.max(0, rawDt), NS.config.MAX_DT);
+    var clampedDt = Math.min(Math.max(0, rawDt), NS.config.MAX_DT);
+    var dt = (clampedDt > 0.036 && clampedDt < 0.12)
+      ? (_smoothedFrameDt * 0.45 + clampedDt * 0.55)
+      : clampedDt;
+    _smoothedFrameDt = _smoothedFrameDt * 0.85 + dt * 0.15;
     _accumulator += dt;
 
     var fixedDt = NS.config.FIXED_DT;
@@ -7545,6 +7551,260 @@
         }
       }
 
+      // === CHECK 42: Phase 6.2 WebRTC P2P <70ms + Ping HUD + Telegraph/Velocity Interp + 33/33 Meta Talents + Dual-Blade Crit Lifesteal ===
+      var phase62Check = {
+        passed: false,
+        webrtcPingHudOk: false,
+        pingPillSoloHiddenOk: false,
+        pingPillCoopGreenOk: false,
+        webrtcLoopbackOk: false,
+        webrtcLoopbackRttMs: 999,
+        telegraphInterpOk: false,
+        all33TalentsOk: false,
+        talentsPassedCount: 0,
+        talentsTotalCount: 33,
+        failedTalents: [],
+        peerMetaSyncOk: false,
+        dualBladesLifestealOk: false,
+        soloVampGain: 0,
+        soloHealFloatCount: 0,
+        coopVampDiff: 999
+      };
+      {
+        var net62 = NS.engine.net;
+        var ui62 = NS.engine.ui;
+        var metaData62 = NS.data.meta;
+        var pingPillSoloHiddenOk = false;
+        var pingPillCoopGreenOk = false;
+        var telegraphInterpOk = false;
+        var all33TalentsOk = false;
+        var talentsPassedCount = 0;
+        var talentsTotalCount = (metaData62 && metaData62.talentIds) ? metaData62.talentIds.length : 33;
+        var failedTalents = [];
+        var peerMetaSyncOk = false;
+        var dualBladesLifestealOk = false;
+        var soloVampGain = 0;
+        var soloHealFloatCount = 0;
+        var coopVampDiff = 999;
+
+        try {
+          // 42a. #net-ping-pill visibility & color-coding (hidden in solo, visible emerald <70ms in co-op)
+          combat.returnToLobby();
+          if (net62 && net62.leaveRoom) net62.leaveRoom();
+          if (ui62) ui62.syncHud(NS.state, 1 / 60);
+          var pingEl62 = document.getElementById('net-ping-pill');
+          pingPillSoloHiddenOk = !!(pingEl62 && pingEl62.classList.contains('dc-hidden'));
+
+          var prevCoopSnap62 = Object.assign({}, NS.state.coop);
+          NS.state.coop.connected = true;
+          NS.state.coop.role = 'host';
+          NS.state.coop.peerPresent = true;
+          NS.state.coop.peerAiTakeover = false;
+          NS.state.coop.p2pConnected = true;
+          NS.state.coop.transportLabel = 'P2P';
+          NS.state.coop.pingEmaMs = 24;
+          NS.state.coop.pingSamples = 3;
+          if (ui62) ui62.syncHud(NS.state, 1 / 60);
+          pingPillCoopGreenOk = !!(
+            pingEl62 &&
+            !pingEl62.classList.contains('dc-hidden') &&
+            pingEl62.classList.contains('is-good') &&
+            pingEl62.textContent.indexOf('24ms') !== -1 &&
+            pingEl62.textContent.indexOf('P2P') !== -1
+          );
+          Object.assign(NS.state.coop, prevCoopSnap62);
+          if (ui62) ui62.syncHud(NS.state, 1 / 60);
+
+          // 42b. Telegraph latency compensation + enemy WINDUP sync + adaptive velocity-buffered interpolation
+          combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, mode: 'coop', matchSeed: 20260620 });
+          NS.state.run.mode = 'coop';
+          for (var c62i = NS.state.enemies.length - 1; c62i >= 0; c62i--) combat.despawnEnemyVisual(NS.state.enemies[c62i]);
+          NS.state.enemies = [];
+          var en62 = combat.spawnEnemyFromDef('moss_warden', 3.0, -2.0);
+          NS.state.coop.connected = true;
+          NS.state.coop.role = 'guest';
+          NS.state.coop.peerPresent = true;
+          NS.state.coop.peerAiTakeover = false;
+          NS.state.coop.p2pConnected = true;
+          NS.state.coop.pingEmaMs = 40;
+          NS.state.coop.pingSamples = 3;
+          var q62 = net62.q;
+          var tg62 = combat.applyNetworkTelegraph({
+            id: 'p62_tg_test',
+            oid: en62.id,
+            tgType: 'circle',
+            x: q62(3.0),
+            z: q62(-2.0),
+            f: q62(0.7),
+            r: q62(2.6),
+            dur: q62(0.90),
+            rem: q62(0.90)
+          });
+          var tgCompOk = !!(tg62 && tg62.remaining < 0.895 && tg62.remaining > 0.80 && Math.abs(tg62.x - 3.0) < 0.05 && en62.aiState === 'WINDUP');
+          en62._netTarget = { x: 4.2, z: -2.0, vx: 2.0, vz: 0, yaw: 0.7, ts: (NS.state.elapsedSec || 0) };
+          var xBefore62 = en62.x;
+          combat.step(1 / 60);
+          var xAfter62 = en62.x;
+          var smoothStepOk = (xAfter62 > xBefore62 + 0.05 && xAfter62 < 4.25);
+          telegraphInterpOk = tgCompOk && smoothStepOk;
+          Object.assign(NS.state.coop, prevCoopSnap62);
+
+          // 42c. Exhaustive ALL 33/33 Meta Talents Verification + 2P Peer Meta Snapshot on Host
+          if (metaData62 && metaData62.talentIds && metaData62.computeMetaBonuses) {
+            var baseEmptyMeta = NS.createDefaultMetaSave();
+            for (var ti62 = 0; ti62 < metaData62.talentIds.length; ti62++) {
+              var tid62 = metaData62.talentIds[ti62];
+              var tDef62 = metaData62.talents[tid62];
+              var testMeta62 = NS.createDefaultMetaSave();
+              testMeta62.talents[tid62] = tDef62.maxLevel || 3;
+              var testWep62 = tDef62.weaponId || (tDef62.treeId === 'ranged' ? 'ranged_longbow' : 'melee_shield');
+              if (tDef62.treeId === 'common' && tDef62.tier === 3) {
+                testMeta62.activeKeystones.common_t3 = tid62;
+              } else if (tDef62.treeId !== 'common' && tDef62.tier === 2) {
+                testMeta62.activeKeystones[tDef62.treeId + '_t2'] = tid62;
+              } else if (tDef62.treeId !== 'common' && tDef62.tier === 3) {
+                var reqP = tDef62.reqParentId || '';
+                if (reqP) testMeta62.talents[reqP] = 1;
+                testMeta62.activeKeystones[tDef62.treeId + '_t2'] = reqP;
+                testMeta62.activeKeystones[tDef62.treeId + '_t3'][testWep62] = tid62;
+              }
+              var baseB62 = metaData62.computeMetaBonuses(baseEmptyMeta, testWep62, { resonanceActive: true });
+              var invB62 = metaData62.computeMetaBonuses(testMeta62, testWep62, { resonanceActive: true });
+              var gained = false;
+              var bKeys62 = Object.keys(invB62);
+              for (var bk62 = 0; bk62 < bKeys62.length; bk62++) {
+                var k62 = bKeys62[bk62];
+                if (typeof invB62[k62] === 'number' && typeof baseB62[k62] === 'number' && invB62[k62] > baseB62[k62] + 1e-6) {
+                  gained = true;
+                  break;
+                }
+              }
+              if (gained) talentsPassedCount += 1;
+              else failedTalents.push(tid62);
+            }
+            all33TalentsOk = (talentsPassedCount === talentsTotalCount && failedTalents.length === 0);
+
+            // Verify 2P peerMetaSnapshot applies on Host authoritative partner actor
+            var peerSnap62 = NS.createDefaultMetaSave();
+            peerSnap62.talents.com_t1_hp = 5;
+            peerSnap62.talents.mel_t1_atk = 5;
+            peerSnap62.talents.mel_t2_dualblade = 3;
+            peerSnap62.talents.mel_t3_db_vamp = 3;
+            metaData62.syncActiveKeystoneForWeapon(peerSnap62, 'melee_dualblade');
+            var part62 = NS.state.partner;
+            if (part62) {
+              part62._peerMetaSnapshot = peerSnap62;
+              combat.promoteActorWeapon(part62, 'melee_dualblade');
+              combat.recomputeActorMods(part62);
+              peerMetaSyncOk = !!(
+                part62.computedMods &&
+                part62.computedMods.dbCritLifestealPct >= 0.199 &&
+                part62.computedMods.dmgPct >= 0.199 &&
+                part62.computedMods.hpPct >= 0.299
+              );
+            }
+          }
+
+          // 42d. Dual-Blade Crit Lifesteal (Solo low-dmg 22 x 12 crits + emerald heal text + Co-op 2P sync persistence)
+          var savedMeta62 = JSON.parse(JSON.stringify(NS.state.meta));
+          NS.state.meta.talents.mel_t1_atk = 3;
+          NS.state.meta.talents.mel_t2_dualblade = 3;
+          NS.state.meta.talents.mel_t3_db_vamp = 3;
+          // Intentionally leave stale keystone to prove promoteActorWeapon auto-aligns!
+          NS.state.meta.activeKeystones.melee_t2 = 'mel_t2_shield';
+          combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, matchSeed: 20260622 });
+          var p62 = NS.state.player;
+          combat.promoteActorWeapon(p62, 'melee_dualblade');
+          for (var c62d = NS.state.enemies.length - 1; c62d >= 0; c62d--) combat.despawnEnemyVisual(NS.state.enemies[c62d]);
+          NS.state.enemies = [];
+          var dummy62 = combat.spawnEnemyFromDef('moss_warden', 0, -2.2);
+          dummy62.maxHp = 5000;
+          dummy62.hp = 5000;
+          dummy62.poiseArmorActive = false;
+          p62.hp = Math.floor(p62.maxHp * 0.45);
+          p62.healAccumulator = 0;
+          var hpBefore62 = p62.hp;
+          if (ui62 && ui62.resetHealTextCountForTest) ui62.resetHealTextCountForTest();
+          for (var h62 = 0; h62 < 12; h62++) {
+            combat.applyDamageToEnemy(p62, dummy62, { dmg: 22, poise: 4, guaranteedCrit: true, heavy: false });
+          }
+          var hpAfter62 = p62.hp;
+          soloVampGain = hpAfter62 - hpBefore62;
+          soloHealFloatCount = (ui62 && ui62.getHealTextCountForTest) ? ui62.getHealTextCountForTest() : 0;
+          // Also verify post-dodge +25% crit synergy activates on dodge
+          p62.cdDodge = 0;
+          combat.actorDodge(p62, 1, 0);
+          var postDodgeCritOk = (p62.postDodgeCritBonusTimer || 0) > 1.0;
+
+          // Co-op 2P crit lifesteal sync persistence check
+          var partVamp62 = NS.state.partner;
+          var coopVampOk = false;
+          if (partVamp62) {
+            var p2Snap62 = NS.createDefaultMetaSave();
+            p2Snap62.talents.mel_t2_dualblade = 3;
+            p2Snap62.talents.mel_t3_db_vamp = 3;
+            metaData62.syncActiveKeystoneForWeapon(p2Snap62, 'melee_dualblade');
+            partVamp62._peerMetaSnapshot = p2Snap62;
+            combat.promoteActorWeapon(partVamp62, 'melee_dualblade');
+            partVamp62.hp = Math.floor(partVamp62.maxHp * 0.5);
+            partVamp62.healAccumulator = 0;
+            var p2HpBefore = partVamp62.hp;
+            for (var ch62 = 0; ch62 < 6; ch62++) {
+              combat.applyDamageToEnemy(partVamp62, dummy62, { dmg: 35, poise: 4, guaranteedCrit: true });
+            }
+            var p2HpHost = partVamp62.hp;
+            // Apply resulting HIT_RESULT on simulated Guest (P2) side & verify HP matches Host (diff = 0)
+            var prevLocalSlot62 = NS.state.coop.localSlot;
+            NS.state.coop.localSlot = 'P2';
+            p62.hp = p2HpBefore;
+            p62.maxHp = partVamp62.maxHp;
+            combat.applyAuthoritativeHitResult({
+              enemyId: dummy62.id,
+              attackerSlot: 'P2',
+              attackerIsHost: false,
+              dmg: 35,
+              hp: dummy62.hp,
+              isCrit: true,
+              lifestealHeal: p2HpHost - p2HpBefore,
+              attackerHp: p2HpHost,
+              attackerShieldHp: partVamp62.shieldHp || 0
+            });
+            NS.state.coop.localSlot = prevLocalSlot62;
+            coopVampDiff = Math.abs(p62.hp - p2HpHost);
+            coopVampOk = (p2HpHost > p2HpBefore + 6 && coopVampDiff === 0);
+            partVamp62._peerMetaSnapshot = null;
+          }
+
+          dualBladesLifestealOk = (soloVampGain > 8 && soloHealFloatCount >= 4 && postDodgeCritOk && coopVampOk);
+
+          NS.state.meta = savedMeta62;
+          combat.returnToLobby();
+        } catch (err62) {
+          errors.push('Phase 6.2 check exception: ' + String(err62));
+          try { if (prevCoopSnap62) Object.assign(NS.state.coop, prevCoopSnap62); } catch (_e62c) {}
+          try { combat.returnToLobby(); } catch (_e62r) {}
+        }
+
+        phase62Check = {
+          passed: false,
+          webrtcPingHudOk: false,
+          pingPillSoloHiddenOk: pingPillSoloHiddenOk,
+          pingPillCoopGreenOk: pingPillCoopGreenOk,
+          webrtcLoopbackOk: false,
+          webrtcLoopbackRttMs: 999,
+          telegraphInterpOk: telegraphInterpOk,
+          all33TalentsOk: all33TalentsOk,
+          talentsPassedCount: talentsPassedCount,
+          talentsTotalCount: talentsTotalCount,
+          failedTalents: failedTalents,
+          peerMetaSyncOk: peerMetaSyncOk,
+          dualBladesLifestealOk: dualBladesLifestealOk,
+          soloVampGain: soloVampGain,
+          soloHealFloatCount: soloHealFloatCount,
+          coopVampDiff: coopVampDiff
+        };
+      }
+
       // === CHECK 10: Phase 2.9 All 8 Scenes (Lobby + All 7 Ch1 Variants) Audit: PointLights <= 3, InstancedMesh >= 1, 3-Map PBR >= 1, Ambush Crimson ===
       function auditActiveScene(label) {
         var plCount = 0;
@@ -7950,6 +8210,7 @@
       phase54Check: phase54Check,
       phase6Check: phase6Check,
       phase61Check: phase61Check,
+      phase62Check: phase62Check,
       fpsToggleCheck: fpsToggleCheck,
       prngStep: NS.state.prngStep,
       memDelta: memDelta,
@@ -7963,7 +8224,7 @@
       if (NS.engine.combat && NS.engine.combat.syncMetaToActors) NS.engine.combat.syncMetaToActors();
     }
 
-    // Phase 6 Async Real 9/9 MP3 Fetch + Web Audio decodeAudioData() Verification before publishing final report!
+    // Phase 6 & 6.2 Async Real 9/9 MP3 Decode + Real WebRTC dc_fast Loopback RTT (<70ms) Verification before publishing final report!
     var bgmKeys9 = ['lobby', 'ch1_stage', 'ch1_boss', 'ch2_stage', 'ch2_boss', 'ch3_stage', 'ch3_boss', 'shop', 'camp'];
     var finalizeSmokeReport = function () {
       var decodedOkCount = 0;
@@ -7982,28 +8243,50 @@
       if (!phase6Check.passed) {
         errors.push('Phase 6 AudioBgm9Tracks check failed: ' + JSON.stringify(phase6Check));
       }
-      report.passed = report.passed && phase6Check.passed && errors.length === 0;
+      phase62Check.webrtcPingHudOk = !!(
+        phase62Check.pingPillSoloHiddenOk &&
+        phase62Check.pingPillCoopGreenOk &&
+        phase62Check.webrtcLoopbackOk &&
+        phase62Check.webrtcLoopbackRttMs < 70
+      );
+      phase62Check.passed = !!(
+        phase62Check.webrtcPingHudOk &&
+        phase62Check.telegraphInterpOk &&
+        phase62Check.all33TalentsOk &&
+        phase62Check.peerMetaSyncOk &&
+        phase62Check.dualBladesLifestealOk
+      );
+      if (!phase62Check.passed) {
+        errors.push('Phase 6.2 NetTalent check failed: ' + JSON.stringify(phase62Check));
+      }
+      report.passed = report.passed && phase6Check.passed && phase62Check.passed && errors.length === 0;
       NS.state.smokeTestReport = report;
       if (NS.engine.ui) NS.engine.ui.showSmokeTestReport(report);
-      console.info('[DuoCrypt Phase 6 SmokeTest]', report);
+      console.info('[DuoCrypt Phase 6.2 SmokeTest]', report);
     };
 
+    var asyncChain = Promise.resolve();
     if (NS.engine.audio && typeof NS.engine.audio.decodeTrackForVerify === 'function') {
-      var chain6 = Promise.resolve();
       bgmKeys9.forEach(function (tk) {
-        chain6 = chain6.then(function () {
+        asyncChain = asyncChain.then(function () {
           return NS.engine.audio.decodeTrackForVerify(tk).then(function (res) {
             phase6Check.decodedTracks.push(res);
           });
         });
       });
-      chain6.then(finalizeSmokeReport, function (err6) {
-        errors.push('Phase 6 MP3 decode chain error: ' + String(err6));
-        finalizeSmokeReport();
-      });
-    } else {
-      finalizeSmokeReport();
     }
+    if (NS.engine.net && typeof NS.engine.net.runWebRtcLoopbackSelfTest === 'function') {
+      asyncChain = asyncChain.then(function () {
+        return NS.engine.net.runWebRtcLoopbackSelfTest().then(function (rtcRes) {
+          phase62Check.webrtcLoopbackOk = !!(rtcRes && rtcRes.ok && rtcRes.ordered === false && rtcRes.maxRetransmits === 0);
+          phase62Check.webrtcLoopbackRttMs = rtcRes ? Number(rtcRes.rttMs || 999) : 999;
+        });
+      });
+    }
+    asyncChain.then(finalizeSmokeReport, function (errAsync) {
+      errors.push('Phase 6/6.2 async verify error: ' + String(errAsync));
+      finalizeSmokeReport();
+    });
     return report;
   }
 
@@ -8606,6 +8889,54 @@
       }
     }
     if (ui && ui.hideChapterSummaryModal) ui.hideChapterSummaryModal();
+
+    // 3j. Phase 6.2 Co-op #net-ping-pill Top HUD Zero-Overlap + #build-drawer Active Meta Talents Summary Audit
+    {
+      var prevCoopAud = Object.assign({}, NS.state.coop);
+      NS.state.meta.talents.com_t1_hp = 3;
+      NS.state.meta.talents.mel_t1_atk = 3;
+      NS.state.meta.talents.mel_t2_dualblade = 3;
+      NS.state.meta.talents.mel_t3_db_vamp = 3;
+      combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, mode: 'coop', matchSeed: 20260624 });
+      combat.promoteActorWeapon(NS.state.player, 'melee_dualblade');
+      NS.state.coop.connected = true;
+      NS.state.coop.role = 'host';
+      NS.state.coop.peerPresent = true;
+      NS.state.coop.peerAiTakeover = false;
+      NS.state.coop.p2pConnected = true;
+      NS.state.coop.transportLabel = 'P2P';
+      NS.state.coop.pingEmaMs = 24;
+      NS.state.coop.pingSamples = 4;
+      ui.syncHud(NS.state, NS.config.FIXED_DT);
+      var pingPillAud = document.getElementById('net-ping-pill');
+      if (!isVisible(pingPillAud)) {
+        failures.push('Co-op #net-ping-pill not visible');
+      } else {
+        var rPing = pingPillAud.getBoundingClientRect();
+        checkInViewport('NetPingPill', rPing);
+        var topRightAct = hudTop.querySelector('.dc-top-actions');
+        var rTopRight = topRightAct ? topRightAct.getBoundingClientRect() : null;
+        if (rTopRight && rectsOverlap(rPing, rTopRight, 0.5)) {
+          failures.push('#net-ping-pill overlaps right top actions');
+        }
+        var wavePillEl = document.getElementById('hud-wave-pill');
+        if (isVisible(wavePillEl) && rectsOverlap(rPing, wavePillEl.getBoundingClientRect(), 0.5)) {
+          failures.push('#net-ping-pill overlaps #hud-wave-pill');
+        }
+        lines.push('Co-op PingPill   : ' + rPing.width.toFixed(0) + 'x' + rPing.height.toFixed(0) + 'px [' + pingPillAud.textContent + '] OK');
+      }
+      ui.setBuildDrawerOpen(true);
+      var buildDrwAud = document.getElementById('build-drawer');
+      var metaSecAud = buildDrwAud ? buildDrwAud.querySelector('.is-tier-meta') : null;
+      if (!isVisible(buildDrwAud) || !metaSecAud) {
+        failures.push('#build-drawer missing active 契印天賦加成 section');
+      } else {
+        checkInViewport('BuildDrawerP62', buildDrwAud.getBoundingClientRect());
+        lines.push('Build MetaPanel  : visible (契印天賦加成 chips=' + metaSecAud.querySelectorAll('.dc-meta-chip').length + ') OK');
+      }
+      ui.setBuildDrawerOpen(false);
+      Object.assign(NS.state.coop, prevCoopAud);
+    }
 
     NS.state.meta = savedMetaAud;
     if (NS.engine.save && NS.engine.save.saveLocal) NS.engine.save.saveLocal(NS.state.meta);
@@ -11286,6 +11617,89 @@
       NS.state.run.altarConsensusChoice = 0;
       NS.state.run.altarConsensusTimer = 0.7;
       if (ui && ui.onAltarVoteStateChanged) ui.onAltarVoteStateChanged();
+    } else if (captureId === 'p62_01_coop_ping_pill_and_telegraph_844x390') {
+      // Phase 6.2 Co-op Live Ping Pill (<70ms · P2P) + Synced Red Enemy Telegraph (844x390)
+      setGraphicsQuality('high');
+      combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, mode: 'coop', matchSeed: 20260621 });
+      combat.promoteActorWeapon(p, 'melee_dualblade');
+      NS.state.run.mode = 'coop';
+      NS.state.coop.connected = true;
+      NS.state.coop.role = 'guest';
+      NS.state.coop.localSlot = 'P2';
+      NS.state.coop.remoteSlot = 'P1';
+      NS.state.coop.peerPresent = true;
+      NS.state.coop.peerAiTakeover = false;
+      NS.state.coop.peerHandle = '星影房主';
+      NS.state.coop.p2pConnected = true;
+      NS.state.coop.transportLabel = 'P2P';
+      NS.state.coop.pingEmaMs = 24;
+      NS.state.coop.pingSamples = 5;
+      p.x = -2.2; p.z = 2.0; p.facing = 0.45;
+      if (partner) { partner.x = 2.4; partner.z = 1.6; partner.facing = -0.5; }
+      for (var cp1 = NS.state.enemies.length - 1; cp1 >= 0; cp1--) combat.despawnEnemyVisual(NS.state.enemies[cp1]);
+      NS.state.enemies = [];
+      var capEn1 = combat.spawnEnemyFromDef('moss_warden', 0.2, -1.8);
+      var capEn2 = combat.spawnEnemyFromDef('moss_warden', -2.6, -1.2);
+      capEn1.aiState = 'WINDUP';
+      capEn1._windupSyncTimer = 0.9;
+      combat.spawnTelegraph({
+        ownerId: capEn1.id, fromNetwork: true, type: 'circle',
+        x: -1.1, z: 0.4, radius: 2.75, duration: 0.95, remaining: 0.58
+      });
+      combat.spawnTelegraph({
+        ownerId: capEn2.id, fromNetwork: true, type: 'cone',
+        x: capEn2.x, z: capEn2.z, facing: 0.25, range: 4.4, arc: 1.55, duration: 0.90, remaining: 0.55
+      });
+      advance(8);
+    } else if (captureId === 'p62_02_dualblades_crit_lifesteal_heal_num') {
+      // Phase 6.2 Solo Dual-Blades Crit Lifesteal with Crisp Emerald +N Heal Numbers & Pulse Ring
+      setGraphicsQuality('high');
+      NS.state.meta.talents.com_t1_hp = 5;
+      NS.state.meta.talents.mel_t1_atk = 5;
+      NS.state.meta.talents.mel_t2_dualblade = 3;
+      NS.state.meta.talents.mel_t3_db_vamp = 3;
+      if (NS.data.meta && NS.data.meta.syncActiveKeystoneForWeapon) {
+        NS.data.meta.syncActiveKeystoneForWeapon(NS.state.meta, 'melee_dualblade');
+      }
+      combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, matchSeed: 20260622 });
+      combat.promoteActorWeapon(p, 'melee_dualblade');
+      for (var cp2 = NS.state.enemies.length - 1; cp2 >= 0; cp2--) combat.despawnEnemyVisual(NS.state.enemies[cp2]);
+      NS.state.enemies = [];
+      var vampDummy = combat.spawnEnemyFromDef('moss_warden', 1.2, -0.4);
+      vampDummy.maxHp = 2400;
+      vampDummy.hp = 2400;
+      vampDummy.poiseArmorActive = false;
+      p.x = -0.35; p.z = 0.35;
+      p.facing = NS.utils.dirToYaw(vampDummy.x - p.x, vampDummy.z - p.z);
+      p.hp = Math.round(p.maxHp * 0.54);
+      p.healAccumulator = 0;
+      advance(6);
+      combat.applyDamageToEnemy(p, vampDummy, { dmg: 68, poise: 10, guaranteedCrit: true, heavy: false });
+      advance(3);
+      combat.applyDamageToEnemy(p, vampDummy, { dmg: 74, poise: 10, guaranteedCrit: true, heavy: false });
+      advance(3);
+      combat.applyDamageToEnemy(p, vampDummy, { dmg: 82, poise: 12, guaranteedCrit: true, heavy: true });
+      advance(3);
+    } else if (captureId === 'p62_03_active_meta_talents_summary') {
+      // Phase 6.2 In-Run Build Drawer Showing Active "契印天賦加成" Summary
+      setGraphicsQuality('high');
+      NS.state.meta.talents.com_t1_hp = 5;
+      NS.state.meta.talents.com_t1_gold = 3;
+      NS.state.meta.talents.com_t2_rarity = 3;
+      NS.state.meta.talents.mel_t1_atk = 5;
+      NS.state.meta.talents.mel_t1_swift = 3;
+      NS.state.meta.talents.mel_t2_dualblade = 3;
+      NS.state.meta.talents.mel_t3_db_vamp = 3;
+      if (NS.data.meta && NS.data.meta.syncActiveKeystoneForWeapon) {
+        NS.data.meta.syncActiveKeystoneForWeapon(NS.state.meta, 'melee_dualblade');
+      }
+      combat.startChapterRun({ chapterId: 'ch1_mist', difficulty: 1, matchSeed: 20260623 });
+      combat.promoteActorWeapon(p, 'melee_dualblade');
+      p.relics = ['relic_whetstone', 'relic_vamp_fang'];
+      p.upgradeCards = { atk_up: 2, dodge_crit: 2 };
+      combat.recomputeActorMods(p);
+      advance(8);
+      if (ui && ui.setBuildDrawerOpen) ui.setBuildDrawerOpen(true);
     }
 
     var camTarget = (captureId === 'p4a4_01_ch2_portcullis_states')
@@ -11306,7 +11720,7 @@
         ? { x: 0, z: 1.55 }
       : (captureId === 'p4b6_02_weaver_robes_plasma_lasers')
         ? { x: 0, z: -1.4 }
-      : (captureId === 'p4b6_04_mobile_high_quality_sharpness' || captureId === 'p51_01_mobile_auto_aim_lock' || captureId === 'p51_02_mobile_manual_charge_guide' || captureId === 'p52_02_chapter_transition_banner_ch2' || captureId === 'p52_03_ch3_continuous_run_hud_mobile_844x390' || captureId === 'p53_03_mobile_ultra_sharpness_ch3_844x390' || captureId === 'p54_03_ch2_entered_after_real_kill')
+      : (captureId === 'p4b6_04_mobile_high_quality_sharpness' || captureId === 'p51_01_mobile_auto_aim_lock' || captureId === 'p51_02_mobile_manual_charge_guide' || captureId === 'p52_02_chapter_transition_banner_ch2' || captureId === 'p52_03_ch3_continuous_run_hud_mobile_844x390' || captureId === 'p53_03_mobile_ultra_sharpness_ch3_844x390' || captureId === 'p54_03_ch2_entered_after_real_kill' || captureId === 'p62_01_coop_ping_pill_and_telegraph_844x390' || captureId === 'p62_02_dualblades_crit_lifesteal_heal_num' || captureId === 'p62_03_active_meta_talents_summary')
         ? { x: 0, z: 0.4 }
       : (captureId === 'p4b5_02_ch1_mobs_and_forest_overhaul' || captureId === 'p4b5_04_ch2_bulwark_contrast_armor' || captureId === 'p4b5_05_ch3_3_mobs_and_arc_tether')
         ? { x: 0, z: -0.6 }
